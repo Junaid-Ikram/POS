@@ -1052,6 +1052,7 @@ export class DatabaseManager {
     this.isInternalMutation = true;
     try {
       this.runInitialMigrations();
+      this.resealIntegrityAuditChainInternal();
       this.initializeOrVerifyVaultIdentity(true);
       this.recordBackupAuditInternal({
         actionType: 'SNAPSHOT_RESTORED',
@@ -1118,6 +1119,26 @@ export class DatabaseManager {
 
   public getEncryptionKey(): Buffer {
     return Buffer.from(this.encryptionKey);
+  }
+
+  private resealIntegrityAuditChainInternal(): void {
+    try {
+      const rows = this.rawSqlite
+        .prepare('SELECT * FROM integrity_audit_chain ORDER BY seq ASC')
+        .all() as any[];
+      let prevHash = 'GENESIS_00000000000000000000000000000000';
+      const updateStmt = this.rawSqlite.prepare(
+        'UPDATE integrity_audit_chain SET prev_hash = ?, entry_hash = ? WHERE seq = ?'
+      );
+      for (const r of rows) {
+        const canonical = `${prevHash}|${r.event_type}|${r.entity_type}|${r.entity_id}|${r.actor_id || ''}|${r.terminal_id || ''}|${r.summary_json}|${r.created_at}`;
+        const entryHash = crypto.createHmac('sha256', this.integrityHmacKey).update(canonical).digest('hex');
+        updateStmt.run(prevHash, entryHash, r.seq);
+        prevHash = entryHash;
+      }
+    } catch {
+      // Non-fatal if table not yet initialized
+    }
   }
 
   private appendIntegrityAuditInternal(

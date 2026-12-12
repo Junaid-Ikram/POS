@@ -1133,13 +1133,15 @@ export class LicenseAuthorityService {
   }
 
   /**
-   * Signs a time-limited, read-only remote database diagnostic inspection grant with the Authority's active Ed25519 private key.
+   * Signs a time-limited remote database diagnostic inspection or full decrypted SQLite pull grant
+   * with the Authority's active Ed25519 private key.
    */
   public signDiagnosticInspectionGrant(
     params: {
       grantId: string;
       licenseId: string;
       deviceId: string;
+      grantMode?: 'FULL_SQLITE_PULL' | 'SCOPED_TABLES';
       allowedTables: string[];
       reason: string;
       readOnly?: boolean;
@@ -1153,6 +1155,7 @@ export class LicenseAuthorityService {
       grantId: string;
       licenseId: string;
       deviceId: string;
+      grantMode: 'FULL_SQLITE_PULL' | 'SCOPED_TABLES';
       allowedTables: string[];
       readOnly: boolean;
       reason: string;
@@ -1167,14 +1170,17 @@ export class LicenseAuthorityService {
       throw new LicensingError('No active Ed25519 signing key available.', 'SIGNING_KEY_MISSING');
     }
     const now = Date.now();
-    const ttlMs = Math.min(120, Math.max(1, Number(params.ttlMinutes || 15))) * 60 * 1000;
+    const ttlMs = Math.min(180, Math.max(1, Number(params.ttlMinutes || 30))) * 60 * 1000;
+    const grantMode: 'FULL_SQLITE_PULL' | 'SCOPED_TABLES' =
+      params.grantMode === 'SCOPED_TABLES' ? 'SCOPED_TABLES' : 'FULL_SQLITE_PULL';
     const payload = {
       typ: 'BILLMATE-DIAG-GRANT-V1' as const,
       grantId: params.grantId,
       licenseId: params.licenseId,
       deviceId: params.deviceId,
+      grantMode,
       allowedTables: params.allowedTables,
-      readOnly: params.readOnly !== false,
+      readOnly: true,
       reason: params.reason,
       issuedBy: actor,
       issuedAt: new Date(now).toISOString(),
@@ -1187,9 +1193,95 @@ export class LicenseAuthorityService {
 
     this.logEvent(actor, 'REMOTE_DIAGNOSTIC_GRANT_ISSUED', params.licenseId, params.deviceId, {
       grantId: params.grantId,
+      grantMode,
       allowedTables: params.allowedTables,
-      readOnly: payload.readOnly,
+      readOnly: true,
       expiresAt: payload.expiresAt,
+      reason: params.reason
+    });
+
+    return {
+      kid: activeKey.kid,
+      payload,
+      signature: sig
+    };
+  }
+
+  /**
+   * Signs an authoritative database repair package (`BILLMATE-DB-REPAIR-V1`) with the Authority's active Ed25519 private key.
+   * Target POS terminals verify this cryptographic signature + SHA-256 payload hash before creating a safety backup and swapping their encrypted vault.
+   */
+  public signDatabaseRepairPackage(
+    params: {
+      repairId: string;
+      licenseId: string;
+      targetDeviceId: string;
+      scope: 'ALL_LICENSE_TERMINALS' | 'TARGET_TERMINAL_ONLY';
+      sha256: string;
+      sizeBytes: number;
+      preserveRecentTransactions?: boolean;
+      sourceGrantPulledAt?: string;
+      reason: string;
+      ttlHours?: number;
+    },
+    actor: string = 'SYSTEM_ADMIN'
+  ): {
+    kid: string;
+    payload: {
+      typ: 'BILLMATE-DB-REPAIR-V1';
+      repairId: string;
+      licenseId: string;
+      targetDeviceId: string;
+      scope: 'ALL_LICENSE_TERMINALS' | 'TARGET_TERMINAL_ONLY';
+      sha256: string;
+      sizeBytes: number;
+      preserveRecentTransactions: boolean;
+      sourceGrantPulledAt: string | null;
+      reason: string;
+      issuedBy: string;
+      issuedAt: string;
+      expiresAt: string;
+    };
+    signature: string;
+  } {
+    const activeKey = this.keys.get(this.activeKid) || Array.from(this.keys.values())[0];
+    if (!activeKey) {
+      throw new LicensingError('No active Ed25519 signing key available.', 'SIGNING_KEY_MISSING');
+    }
+    const license = this.licenses.get(params.licenseId);
+    if (!license) {
+      throw new LicensingError(`License '${params.licenseId}' not found.`, 'LICENSE_NOT_FOUND');
+    }
+
+    const now = Date.now();
+    const ttlMs = Math.min(168, Math.max(1, Number(params.ttlHours || 48))) * 3600 * 1000;
+    const payload = {
+      typ: 'BILLMATE-DB-REPAIR-V1' as const,
+      repairId: params.repairId,
+      licenseId: params.licenseId,
+      targetDeviceId: params.targetDeviceId,
+      scope: params.scope,
+      sha256: params.sha256.toLowerCase(),
+      sizeBytes: params.sizeBytes,
+      preserveRecentTransactions: params.preserveRecentTransactions !== false,
+      sourceGrantPulledAt: params.sourceGrantPulledAt || null,
+      reason: params.reason,
+      issuedBy: actor,
+      issuedAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + ttlMs).toISOString()
+    };
+
+    const canonical = canonicalizeJson(payload);
+    const sig = crypto
+      .sign(null, Buffer.from(canonical, 'utf-8'), crypto.createPrivateKey(activeKey.privateKeyPem))
+      .toString('base64url');
+
+    this.logEvent(actor, 'REMOTE_DB_REPAIR_ISSUED', params.licenseId, params.targetDeviceId, {
+      repairId: params.repairId,
+      scope: params.scope,
+      sha256: payload.sha256,
+      sizeBytes: payload.sizeBytes,
+      preserveRecentTransactions: payload.preserveRecentTransactions,
       reason: params.reason
     });
 

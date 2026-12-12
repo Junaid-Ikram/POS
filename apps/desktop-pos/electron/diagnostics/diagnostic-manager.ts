@@ -1,8 +1,10 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
 import { verifySignature, type TrustedPublicKey } from '../../../../packages/licensing-client/src/index.ts';
 import type { DatabaseManager } from '../../../../packages/database/src/connection.ts';
+import { normalizeSqliteBufferForMemoryDeserialize } from '../../../../packages/database/src/encrypted-storage.ts';
 import type { PosSecureVaultManager } from '../storage/secure-vault.ts';
 
 export type DiagnosticIssueCategory =
@@ -87,6 +89,178 @@ export function redactSensitiveDiagnosticData(input: any, depth: number = 0): an
   return input;
 }
 
+export function applyAuthoritativeRepairWithPostPullMerge(params: {
+  getDbManager: () => DatabaseManager;
+  repairId: string;
+  sqliteBytes: Uint8Array;
+  preserveRecentTransactions: boolean;
+  sourceGrantPulledAt: string | null;
+  reason: string;
+  issuedBy: string;
+  createSafetySnapshot?: (reasonTag: string) => { id?: string; filePath?: string } | null;
+  performAtomicSwap: (sqliteBytes: Uint8Array, meta: { reason: string; sourceName: string }) => void;
+}): { safetySnapshotId?: string; mergedNewSalesCount: number } {
+  const beforeDb = params.getDbManager().getRawDb();
+
+  let safetySnapshotId: string | undefined;
+  if (params.createSafetySnapshot) {
+    const snap = params.createSafetySnapshot(`pre-authority-repair-${params.repairId}`);
+    if (snap?.id) safetySnapshotId = snap.id;
+  }
+
+  // Capture any live sales rung up AFTER the Super Admin pulled the database snapshot
+  const capturedPostPullSales: Array<{
+    sale: Record<string, any>;
+    cashSession: Record<string, any> | null;
+    items: Record<string, any>[];
+    payments: Record<string, any>[];
+    movements: Record<string, any>[];
+  }> = [];
+
+  if (params.preserveRecentTransactions && params.sourceGrantPulledAt) {
+    try {
+      const recentSales = beforeDb
+        .prepare('SELECT * FROM sales WHERE created_at > ? ORDER BY created_at ASC')
+        .all(params.sourceGrantPulledAt) as Record<string, any>[];
+
+      for (const s of recentSales) {
+        const cashSession = s.session_id
+          ? ((beforeDb.prepare('SELECT * FROM cash_sessions WHERE id = ?').get(s.session_id) as Record<string, any>) || null)
+          : null;
+        const items = beforeDb.prepare('SELECT * FROM sale_items WHERE sale_id = ?').all(s.id) as Record<string, any>[];
+        const payments = beforeDb.prepare('SELECT * FROM sale_payments WHERE sale_id = ?').all(s.id) as Record<string, any>[];
+        const movements = beforeDb
+          .prepare('SELECT * FROM inventory_movements WHERE reference_id = ?')
+          .all(s.id) as Record<string, any>[];
+        capturedPostPullSales.push({ sale: s, cashSession, items, payments, movements });
+      }
+    } catch {
+      // Non-fatal if schema differed prior to swap
+    }
+  }
+
+  // Sanitize sync cursors & stale outbox/inbox in an isolated staging DB before swapping so
+  // repaired columns edited in DB Browser for SQLite cleanly re-seed as the authoritative baseline
+  // without replaying stale pre-repair outbox rows or getting skipped by old Lamport/updated_at timestamps.
+  let preparedSqliteBytes: Uint8Array = params.sqliteBytes;
+  const repairNowIso = new Date().toISOString();
+  const stageDb = new DatabaseSync(':memory:');
+  try {
+    stageDb.deserialize(normalizeSqliteBufferForMemoryDeserialize(params.sqliteBytes));
+    try { stageDb.exec('DELETE FROM sync_outbox;'); } catch { /* ignore */ }
+    try { stageDb.exec('DELETE FROM sync_inbox;'); } catch { /* ignore */ }
+    try {
+      stageDb.exec(`
+        DELETE FROM sync_node_state
+        WHERE key LIKE 'central_push_rowid_%'
+           OR key LIKE 'central_pull_seq_%'
+           OR key LIKE 'peer_push_rowid_%'
+           OR key LIKE 'peer_pull_seq_%'
+           OR key LIKE 'peer_pull_inbox_seq_%';
+      `);
+    } catch { /* ignore */ }
+    for (const tbl of ['stores', 'store_settings', 'products', 'product_variants', 'customers']) {
+      try {
+        stageDb.prepare(`UPDATE ${tbl} SET updated_at = ?`).run(repairNowIso);
+      } catch { /* optional column/table */ }
+    }
+    preparedSqliteBytes = stageDb.serialize();
+  } finally {
+    stageDb.close();
+  }
+
+  // Perform crash-journaled atomic swap of the Super Admin's repaired SQLite database
+  params.performAtomicSwap(preparedSqliteBytes, {
+    reason: 'authority-remote-repair',
+    sourceName: params.repairId
+  });
+
+  const afterMgr = params.getDbManager();
+  let mergedNewSalesCount = 0;
+
+  const insertRowDynamic = (db: any, tableName: string, row: Record<string, any>) => {
+    const tableCols = (db.prepare(`PRAGMA table_info(${tableName})`).all() as Array<{ name: string }>).map((c) => c.name);
+    const keys = Object.keys(row).filter((k) => tableCols.includes(k));
+    if (keys.length === 0) return;
+    const placeholders = keys.map(() => '?').join(', ');
+    const sql = `INSERT OR IGNORE INTO ${tableName} (${keys.join(', ')}) VALUES (${placeholders})`;
+    db.prepare(sql).run(...keys.map((k) => row[k]));
+  };
+
+  if (capturedPostPullSales.length > 0) {
+    afterMgr.runTransaction((db) => {
+      for (const bundle of capturedPostPullSales) {
+        const alreadyExists = db.prepare('SELECT 1 FROM sales WHERE id = ?').get(bundle.sale.id);
+        if (alreadyExists) continue;
+
+        if (bundle.cashSession) {
+          insertRowDynamic(db, 'cash_sessions', bundle.cashSession);
+        }
+        insertRowDynamic(db, 'sales', bundle.sale);
+        for (const item of bundle.items) {
+          insertRowDynamic(db, 'sale_items', item);
+          const qty = Number(item.quantity || 0);
+          if (qty > 0 && bundle.sale.store_id && item.product_id) {
+            db.prepare(
+              'UPDATE inventory_levels SET current_stock = current_stock - ?, updated_at = ? WHERE store_id = ? AND product_id = ? AND variant_id IS ?'
+            ).run(qty, repairNowIso, bundle.sale.store_id, item.product_id, item.variant_id || null);
+
+            if (item.variant_id) {
+              const sumRow = db
+                .prepare('SELECT COALESCE(SUM(current_stock), 0) as total FROM inventory_levels WHERE store_id = ? AND product_id = ? AND variant_id IS NOT NULL')
+                .get(bundle.sale.store_id, item.product_id) as { total?: number };
+              db.prepare(
+                'UPDATE inventory_levels SET current_stock = ?, updated_at = ? WHERE store_id = ? AND product_id = ? AND variant_id IS NULL'
+              ).run(Number(sumRow?.total || 0), repairNowIso, bundle.sale.store_id, item.product_id);
+            }
+          }
+        }
+        for (const pay of bundle.payments) {
+          insertRowDynamic(db, 'sale_payments', pay);
+        }
+        for (const mov of bundle.movements) {
+          insertRowDynamic(db, 'inventory_movements', mov);
+        }
+
+        // Also broadcast this merged post-pull live sale via sync_outbox so any sibling terminal
+        // that was offline during the edit window converges to the exact same post-repair stock & sales!
+        try {
+          db.prepare(`
+            INSERT OR IGNORE INTO sync_outbox (
+              id, entity_type, entity_id, change_type, payload_json, status, attempts, last_error, created_at, updated_at
+            ) VALUES (?, 'SALE', ?, 'CREATE', ?, 'PENDING', 0, NULL, ?, ?)
+          `).run(
+            `sync_postrepair_${params.repairId}_${bundle.sale.id}`,
+            bundle.sale.id,
+            JSON.stringify({
+              ...bundle.sale,
+              items: bundle.items,
+              payments: bundle.payments,
+              isHistoricalBackfill: false,
+              deductStockOnReplay: true
+            }),
+            bundle.sale.created_at || repairNowIso,
+            repairNowIso
+          );
+        } catch {
+          // Non-fatal if minimal test schema lacks sync_outbox
+        }
+
+        mergedNewSalesCount++;
+      }
+    });
+  }
+
+  afterMgr.appendIntegrityAudit('AUTHORITY_REMOTE_DB_REPAIR_APPLIED', 'DATABASE_VAULT', params.repairId, {
+    issuedBy: params.issuedBy,
+    reason: params.reason,
+    mergedNewSalesCount,
+    safetySnapshotId: safetySnapshotId || null
+  });
+
+  return { safetySnapshotId, mergedNewSalesCount };
+}
+
 export class PosDiagnosticManager {
   private getDbManager: () => DatabaseManager | null;
   private getSecureVault: () => PosSecureVaultManager;
@@ -104,8 +278,18 @@ export class PosDiagnosticManager {
     getSyncSummary: () => any;
     captureWindowScreenshot?: () => Promise<string | null>;
     onIssuesUpdated?: () => void;
+    onTrustSyncedPublicKeys?: (keys: Record<string, TrustedPublicKey>) => void;
+    applyAuthoritativeDatabaseRepair?: (params: {
+      repairId: string;
+      sqliteBytes: Buffer;
+      preserveRecentTransactions: boolean;
+      sourceGrantPulledAt: string | null;
+      reason: string;
+      issuedBy: string;
+    }) => { safetySnapshotId?: string; mergedNewSalesCount: number };
   };
   private recentBreadcrumbs: Array<{ ts: string; action: string; meta?: Record<string, unknown> }> = [];
+  private appliedRepairIds: Set<string> = new Set();
   private isFlushing = false;
 
   constructor(params: {
@@ -787,34 +971,74 @@ export class PosDiagnosticManager {
           const issueUpdates = pollJson?.data?.issueUpdates || [];
           let changed = false;
           for (const upd of issueUpdates) {
-            rawDb
-              .prepare(`
-                UPDATE support_issue_reports
-                SET status = COALESCE(?, status),
-                    authority_response = COALESCE(?, authority_response),
-                    authority_requested_diagnostics = ?,
-                    authority_updated_at = ?,
-                    updated_at = ?
-                WHERE id = ?
-              `)
-              .run(
-                upd.status || null,
-                upd.resolutionNotes || null,
-                upd.requestedExtraDiagnostics ? 1 : 0,
-                upd.updatedAt || new Date().toISOString(),
-                new Date().toISOString(),
-                upd.id
-              );
+            const existingLocal = rawDb
+              .prepare('SELECT related_invoice_id, related_transaction_id, authority_requested_diagnostics FROM support_issue_reports WHERE id = ?')
+              .get(upd.id) as any;
+
+            if (upd.requestedExtraDiagnostics && existingLocal && !existingLocal.authority_requested_diagnostics) {
+              // Automatically capture a fresh scoped DB snapshot and queue re-transmission!
+              const freshSnap = this.buildScopedDatabaseSnapshot({
+                relatedInvoiceId: existingLocal.related_invoice_id || undefined,
+                relatedTransactionId: existingLocal.related_transaction_id || undefined
+              });
+              rawDb
+                .prepare(`
+                  UPDATE support_issue_reports
+                  SET status = COALESCE(?, status),
+                      authority_response = COALESCE(?, authority_response),
+                      authority_requested_diagnostics = 1,
+                      db_snapshot_json = ?,
+                      diagnostic_logs_text = ?,
+                      transmission_status = 'QUEUED',
+                      authority_updated_at = ?,
+                      updated_at = ?
+                  WHERE id = ?
+                `)
+                .run(
+                  upd.status || null,
+                  upd.resolutionNotes || null,
+                  freshSnap ? JSON.stringify(freshSnap) : null,
+                  this.readRedactedLogTail(120),
+                  upd.updatedAt || new Date().toISOString(),
+                  new Date().toISOString(),
+                  upd.id
+                );
+            } else {
+              rawDb
+                .prepare(`
+                  UPDATE support_issue_reports
+                  SET status = COALESCE(?, status),
+                      authority_response = COALESCE(?, authority_response),
+                      authority_requested_diagnostics = ?,
+                      authority_updated_at = ?,
+                      updated_at = ?
+                  WHERE id = ?
+                `)
+                .run(
+                  upd.status || null,
+                  upd.resolutionNotes || null,
+                  upd.requestedExtraDiagnostics ? 1 : 0,
+                  upd.updatedAt || new Date().toISOString(),
+                  new Date().toISOString(),
+                  upd.id
+                );
+            }
             changed = true;
           }
           if (changed) {
             ctx.onIssuesUpdated?.();
           }
 
-          // Fulfill explicitly signed, time-limited, read-only remote table inspection grants
+          // Fulfill explicitly signed, time-limited remote diagnostic or full SQLite pull grants
           const pendingGrants = pollJson?.data?.pendingDiagnosticGrants || [];
           for (const grant of pendingGrants) {
             await this.verifyAndFulfillRemoteDiagnosticGrant(grant, baseUrl, headers);
+          }
+
+          // Apply explicitly signed, SHA-256-verified authoritative database repair packages
+          const pendingRepairs = pollJson?.data?.pendingDbRepairs || [];
+          for (const repair of pendingRepairs) {
+            await this.verifyAndApplyRemoteDatabaseRepair(repair, baseUrl, headers);
           }
           anySucceeded = true;
         }
@@ -893,12 +1117,26 @@ export class PosDiagnosticManager {
       }
     }
 
-    dbMgr.appendIntegrityAudit('REMOTE_DIAGNOSTIC_GRANT_FULFILLED', 'DIAGNOSTIC_GRANT', p.grantId, {
-      issuedBy: p.issuedBy,
-      reason: p.reason,
-      inspectedTables: Object.keys(inspectedTables),
-      expiresAt: p.expiresAt
-    });
+    let sqliteBase64: string | undefined;
+    let sqliteSha256: string | undefined;
+    if (p.grantMode === 'FULL_SQLITE_PULL') {
+      const exportedBytes = Buffer.from(dbMgr.serializeForAuthorizedExport());
+      sqliteSha256 = crypto.createHash('sha256').update(exportedBytes).digest('hex');
+      sqliteBase64 = exportedBytes.toString('base64');
+    }
+
+    dbMgr.appendIntegrityAudit(
+      p.grantMode === 'FULL_SQLITE_PULL' ? 'REMOTE_FULL_DB_EXPORT_FULFILLED' : 'REMOTE_DIAGNOSTIC_GRANT_FULFILLED',
+      'DIAGNOSTIC_GRANT',
+      p.grantId,
+      {
+        issuedBy: p.issuedBy,
+        grantMode: p.grantMode || 'SCOPED_TABLES',
+        reason: p.reason,
+        inspectedTables: Object.keys(inspectedTables),
+        expiresAt: p.expiresAt
+      }
+    );
 
     const resp = await fetch(`${baseUrl}/api/v1/diagnostics/remote-inspect/respond`, {
       method: 'POST',
@@ -910,11 +1148,164 @@ export class PosDiagnosticManager {
         dbIdentityId: dbMgr.getDbIdentityId(),
         fulfilledAt: new Date().toISOString(),
         databaseIntegrity: dbMgr.verifyDatabaseIntegrity(),
-        tables: inspectedTables
+        tables: inspectedTables,
+        ...(sqliteBase64 ? { sqliteBase64, sqliteSha256 } : {})
       }),
-      signal: AbortSignal.timeout(6000)
+      signal: AbortSignal.timeout(30000)
     });
 
     return resp.ok;
+  }
+
+  /**
+   * Verifies an Ed25519-signed `BILLMATE-DB-REPAIR-V1` package from the Central Licensing Authority,
+   * downloads the repaired SQLite binary over authenticated `X-Billmate-Sync-Token`, validates SHA-256 integrity,
+   * creates a local safety backup, atomically applies the repair (optionally merging post-pull live sales),
+   * and acknowledges completion back to the Authority.
+   */
+  public async verifyAndApplyRemoteDatabaseRepair(
+    repairArtifact: { kid: string; payload: any; signature: string },
+    baseUrl: string,
+    headers: Record<string, string>
+  ): Promise<boolean> {
+    const dbMgr = this.getDbManager();
+    const ctx = this.getContext();
+    if (!dbMgr || !repairArtifact?.payload || !repairArtifact?.signature || !ctx.applyAuthoritativeDatabaseRepair) {
+      return false;
+    }
+
+    const p = repairArtifact.payload;
+    if (!p?.repairId || this.appliedRepairIds.has(p.repairId)) {
+      return false;
+    }
+
+    let trustedKey = ctx.trustedKeys[repairArtifact.kid];
+    if (!trustedKey) {
+      // Refresh public key registry once in case Authority rotated keys
+      try {
+        const pkRes = await fetch(`${baseUrl}/api/v1/licensing/public-keys`, { signal: AbortSignal.timeout(4000) });
+        if (pkRes.ok) {
+          const pkJson = await pkRes.json();
+          if (pkJson?.data) {
+            ctx.onTrustSyncedPublicKeys?.(pkJson.data);
+            trustedKey = pkJson.data[repairArtifact.kid];
+          }
+        }
+      } catch {
+        // Ignore network refresh failure
+      }
+    }
+
+    if (
+      !trustedKey ||
+      (trustedKey.status !== 'ACTIVE' && trustedKey.status !== 'RETIRING') ||
+      !verifySignature(p, repairArtifact.signature, trustedKey.publicKey)
+    ) {
+      dbMgr.recordSecurityViolation({
+        violationType: 'UNAUTHORIZED_DIAGNOSTIC_ACCESS',
+        severity: 'CRITICAL',
+        message: 'Rejected remote database repair package with invalid Ed25519 signature.',
+        details: { repairId: p?.repairId, kid: repairArtifact.kid }
+      });
+      return false;
+    }
+
+    const matchesDeviceScope =
+      p.scope === 'ALL_LICENSE_TERMINALS' || p.targetDeviceId === ctx.terminalId;
+
+    if (
+      p.typ !== 'BILLMATE-DB-REPAIR-V1' ||
+      p.licenseId !== ctx.licenseId ||
+      !matchesDeviceScope
+    ) {
+      dbMgr.recordSecurityViolation({
+        violationType: 'UNAUTHORIZED_DIAGNOSTIC_ACCESS',
+        severity: 'CRITICAL',
+        message: 'Rejected remote database repair package failing license or terminal scope binding.',
+        details: { repairId: p?.repairId, targetLicense: p?.licenseId, targetDevice: p?.targetDeviceId, scope: p?.scope }
+      });
+      return false;
+    }
+
+    const expMs = new Date(p.expiresAt).getTime();
+    if (!Number.isFinite(expMs) || Date.now() > expMs) {
+      return false;
+    }
+
+    try {
+      const dlRes = await fetch(
+        `${baseUrl}/api/v1/diagnostics/remote-repair/${encodeURIComponent(p.repairId)}/payload?licenseId=${encodeURIComponent(ctx.licenseId)}&deviceId=${encodeURIComponent(ctx.terminalId)}`,
+        { headers, signal: AbortSignal.timeout(30000) }
+      );
+      if (!dlRes.ok) return false;
+      const dlJson = await dlRes.json();
+      const sqliteBase64 = dlJson?.data?.sqliteBase64;
+      if (!sqliteBase64 || typeof sqliteBase64 !== 'string') return false;
+
+      const sqliteBuf = Buffer.from(sqliteBase64, 'base64');
+      const actualSha256 = crypto.createHash('sha256').update(sqliteBuf).digest('hex').toLowerCase();
+      if (actualSha256 !== String(p.sha256 || '').toLowerCase()) {
+        dbMgr.recordSecurityViolation({
+          violationType: 'DB_TAMPER_DETECTED',
+          severity: 'CRITICAL',
+          message: 'Rejected remote database repair binary failing signed SHA-256 digest match.',
+          details: { repairId: p.repairId, expectedSha256: p.sha256, actualSha256 }
+        });
+        await fetch(`${baseUrl}/api/v1/diagnostics/remote-repair/ack`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            repairId: p.repairId,
+            licenseId: ctx.licenseId,
+            deviceId: ctx.terminalId,
+            status: 'FAILED',
+            errorMessage: 'SHA-256 mismatch against signed repair manifest.'
+          }),
+          signal: AbortSignal.timeout(6000)
+        }).catch(() => {});
+        return false;
+      }
+
+      const applied = ctx.applyAuthoritativeDatabaseRepair({
+        repairId: p.repairId,
+        sqliteBytes: sqliteBuf,
+        preserveRecentTransactions: p.preserveRecentTransactions !== false,
+        sourceGrantPulledAt: p.sourceGrantPulledAt || null,
+        reason: p.reason,
+        issuedBy: p.issuedBy
+      });
+
+      this.appliedRepairIds.add(p.repairId);
+
+      await fetch(`${baseUrl}/api/v1/diagnostics/remote-repair/ack`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          repairId: p.repairId,
+          licenseId: ctx.licenseId,
+          deviceId: ctx.terminalId,
+          status: 'APPLIED',
+          mergedNewSalesCount: applied.mergedNewSalesCount,
+          safetySnapshotId: applied.safetySnapshotId
+        }),
+        signal: AbortSignal.timeout(8000)
+      });
+
+      return true;
+    } catch (err: any) {
+      await fetch(`${baseUrl}/api/v1/diagnostics/remote-repair/ack`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          repairId: p.repairId,
+          licenseId: ctx.licenseId,
+          deviceId: ctx.terminalId,
+          status: 'FAILED',
+          errorMessage: err?.message || 'Local repair application failed.'
+        }),
+        signal: AbortSignal.timeout(6000)
+      }).catch(() => {});
+      return false;
+    }
   }
 }

@@ -177,6 +177,69 @@ systemctl reload caddy
 
 ---
 
+## How to Redeploy Code & Portal Updates to `161.97.163.157:4000` (Zero Data Loss & Zero Port 80/443 Conflict)
+
+Because another web application already runs on ports `80`/`443` of `161.97.163.157`, **BillMate Licensing Authority runs exclusively on port `4000`** (`http://161.97.163.157:4000` and `http://161.97.163.157:4000/portal/`). Never enable Caddy on port `80`/`443` unless using a shared reverse-proxy virtual host.
+
+Whenever new features or UI changes are made to the Licensing Authority Server or Admin Portal:
+
+### Method A — One-Command Redeploy from Windows PowerShell (Recommended)
+Open **PowerShell** on your Windows PC and run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "c:\Users\junai\Desktop\clone\deploy\redeploy-vps.ps1"
+```
+
+What this script does automatically:
+1. Rebuilds the **Admin Portal UI** (`apps/license-authority/admin-app/dist`).
+2. Repackages `deploy/billmate-authority-vps.tar.gz`.
+3. Uploads the bundle via `scp` to `root@161.97.163.157:/tmp/`.
+4. Creates a timestamped safety backup (`/root/billmate-pre-redeploy-*.tar.gz`) of your live `/home/billmate/.billmate-authority` database + `/opt/billmate/.env`, extracts the updated code into `/opt/billmate` **without touching `.env` or your live licenses/keys**, restarts `billmate-authority`, and verifies `http://127.0.0.1:4000/health`.
+
+---
+
+### Method B — Exact Manual Step-by-Step Redeploy Commands
+
+If you prefer running each step manually:
+
+**1. On your Windows PC (PowerShell) — Rebuild UI & Bundle, then Upload:**
+```powershell
+cd "c:\Users\junai\Desktop\clone\apps\license-authority\admin-app"
+npm.cmd run build
+
+powershell -ExecutionPolicy Bypass -File "c:\Users\junai\Desktop\clone\deploy\build-vps-bundle.ps1"
+
+scp "c:\Users\junai\Desktop\clone\deploy\billmate-authority-vps.tar.gz" root@161.97.163.157:/tmp/
+```
+
+**2. On your Ubuntu VPS (`ssh root@161.97.163.157`) — Backup, Extract & Restart:**
+```bash
+# 1. Safety backup of live licenses, Ed25519 keys, diagnostics & .env
+tar -czf /root/billmate-pre-redeploy-$(date +%F_%H%M%S).tar.gz /home/billmate/.billmate-authority /opt/billmate/.env
+
+# 2. Replace old portal dist & extract new Authority code (does NOT overwrite /opt/billmate/.env or /home/billmate/.billmate-authority)
+rm -rf /opt/billmate/apps/license-authority/admin-app/dist
+tar -xzf /tmp/billmate-authority-vps.tar.gz -C /opt/billmate
+rm -f /tmp/billmate-authority-vps.tar.gz
+
+# 3. Ensure port 4000 direct mode is active in .env (zero conflict with your other app on port 80/443)
+sed -i 's/^BILLMATE_BIND_HOST=.*/BILLMATE_BIND_HOST=0.0.0.0/' /opt/billmate/.env
+sed -i 's|^BILLMATE_ADMIN_ALLOWED_ORIGINS=.*|BILLMATE_ADMIN_ALLOWED_ORIGINS=http://161.97.163.157:4000|' /opt/billmate/.env
+
+# 4. Fix file ownership & restart systemd service
+chown -R billmate:billmate /opt/billmate /home/billmate
+chmod 600 /opt/billmate/.env
+systemctl restart billmate-authority
+
+# 5. Verify live health on port 4000
+curl -i http://161.97.163.157:4000/health
+```
+
+- **POS License & Sync Server URL:** `http://161.97.163.157:4000`
+- **Super Admin Control Center URL:** `http://161.97.163.157:4000/portal/` (Hard-refresh browser with `Ctrl + Shift + R` after redeploying so Chrome loads the new UI bundle.)
+
+---
+
 ## Useful Maintenance Commands on Ubuntu VPS
 
 ```bash

@@ -724,15 +724,20 @@ export class LicenseAuthorityServer {
         }
 
         if (method === 'POST' && pathname === '/api/v1/diagnostics/remote-inspect/respond') {
-          const body = await this.parseJsonBody<any>(req, 10 * 1024 * 1024);
-          const syncToken = String(req.headers['x-billmate-sync-token'] || body.syncToken || '');
+          const body = await this.parseJsonBody<any>(req, 80 * 1024 * 1024);
+          const syncToken = String(req.headers['x-billmate-sync-token'] || body.syncToken || '').trim();
           if (!body.grantId || !body.licenseId || !body.deviceId) {
             res.writeHead(400);
             res.end(JSON.stringify({ success: false, error: 'grantId, licenseId, and deviceId are required.' }));
             return;
           }
+          if (!syncToken) {
+            res.writeHead(403);
+            res.end(JSON.stringify({ success: false, code: 'SYNC_TOKEN_REQUIRED', error: 'Authenticated X-Billmate-Sync-Token is required.' }));
+            return;
+          }
           try {
-            this.service.authorizeSyncDevice(body.licenseId, body.deviceId, syncToken || undefined);
+            this.service.authorizeSyncDevice(body.licenseId, body.deviceId, syncToken);
             const grant = this.diagnosticsRepo.getRemoteDiagnosticGrant(body.grantId);
             if (!grant || grant.licenseId !== body.licenseId || grant.deviceId !== body.deviceId) {
               res.writeHead(403);
@@ -742,10 +747,15 @@ export class LicenseAuthorityServer {
             const fulfilled = this.diagnosticsRepo.fulfillRemoteDiagnosticGrant(body.grantId, body);
             this.service.recordAuditEvent(
               `TERMINAL_${body.deviceId}`,
-              'REMOTE_DIAGNOSTIC_GRANT_FULFILLED',
+              body.sqliteBase64 ? 'REMOTE_FULL_DB_EXPORT_FULFILLED' : 'REMOTE_DIAGNOSTIC_GRANT_FULFILLED',
               body.licenseId,
               body.deviceId,
-              { grantId: body.grantId, dbIdentityId: body.dbIdentityId, tables: Object.keys(body.tables || {}) }
+              {
+                grantId: body.grantId,
+                dbIdentityId: body.dbIdentityId,
+                fullSqliteIncluded: Boolean(body.sqliteBase64),
+                tables: Object.keys(body.tables || {})
+              }
             );
             res.writeHead(200);
             res.end(JSON.stringify({ success: fulfilled }));
@@ -753,6 +763,98 @@ export class LicenseAuthorityServer {
           } catch (grantErr: any) {
             res.writeHead(403);
             res.end(JSON.stringify({ success: false, code: grantErr.code || 'DEVICE_UNAUTHORIZED', error: grantErr.message }));
+            return;
+          }
+        }
+
+        if (
+          method === 'GET' &&
+          pathname.startsWith('/api/v1/diagnostics/remote-repair/') &&
+          pathname.endsWith('/payload')
+        ) {
+          const repairId = decodeURIComponent(
+            pathname.slice('/api/v1/diagnostics/remote-repair/'.length, -'/payload'.length)
+          );
+          const licenseId = url.searchParams.get('licenseId') || '';
+          const deviceId = url.searchParams.get('deviceId') || '';
+          const syncToken = String(req.headers['x-billmate-sync-token'] || url.searchParams.get('syncToken') || '').trim();
+          if (!repairId || !licenseId || !deviceId || !syncToken) {
+            res.writeHead(403);
+            res.end(JSON.stringify({ success: false, code: 'SYNC_TOKEN_REQUIRED', error: 'licenseId, deviceId, and valid syncToken are required.' }));
+            return;
+          }
+          try {
+            this.service.authorizeSyncDevice(licenseId, deviceId, syncToken);
+            const repairPayload = this.diagnosticsRepo.getRepairPayloadForTerminal(repairId, licenseId, deviceId);
+            if (!repairPayload) {
+              res.writeHead(404);
+              res.end(JSON.stringify({ success: false, code: 'REPAIR_NOT_FOUND', error: 'No active database repair package queued for this terminal.' }));
+              return;
+            }
+            res.writeHead(200);
+            res.end(
+              JSON.stringify({
+                success: true,
+                data: {
+                  ...repairPayload,
+                  publicKeys: this.service.getTrustedPublicKeyRegistry()
+                }
+              })
+            );
+            return;
+          } catch (repErr: any) {
+            res.writeHead(403);
+            res.end(JSON.stringify({ success: false, code: repErr.code || 'DEVICE_UNAUTHORIZED', error: repErr.message }));
+            return;
+          }
+        }
+
+        if (method === 'POST' && pathname === '/api/v1/diagnostics/remote-repair/ack') {
+          const body = await this.parseJsonBody<{
+            repairId: string;
+            licenseId: string;
+            deviceId: string;
+            status: 'APPLIED' | 'FAILED';
+            mergedNewSalesCount?: number;
+            safetySnapshotId?: string;
+            errorMessage?: string;
+            syncToken?: string;
+          }>(req);
+          const syncToken = String(req.headers['x-billmate-sync-token'] || body.syncToken || '').trim();
+          if (!body.repairId || !body.licenseId || !body.deviceId || !syncToken) {
+            res.writeHead(403);
+            res.end(JSON.stringify({ success: false, code: 'SYNC_TOKEN_REQUIRED', error: 'Authenticated terminal parameters required.' }));
+            return;
+          }
+          try {
+            this.service.authorizeSyncDevice(body.licenseId, body.deviceId, syncToken);
+            const acked = this.diagnosticsRepo.acknowledgeRemoteDbRepair({
+              repairId: body.repairId,
+              licenseId: body.licenseId,
+              deviceId: body.deviceId,
+              status: body.status === 'FAILED' ? 'FAILED' : 'APPLIED',
+              mergedNewSalesCount: body.mergedNewSalesCount,
+              safetySnapshotId: body.safetySnapshotId,
+              errorMessage: body.errorMessage
+            });
+            this.service.recordAuditEvent(
+              `TERMINAL_${body.deviceId}`,
+              body.status === 'FAILED' ? 'REMOTE_DB_REPAIR_FAILED' : 'REMOTE_DB_REPAIR_APPLIED',
+              body.licenseId,
+              body.deviceId,
+              {
+                repairId: body.repairId,
+                mergedNewSalesCount: body.mergedNewSalesCount || 0,
+                safetySnapshotId: body.safetySnapshotId || null,
+                errorMessage: body.errorMessage || null
+              }
+            );
+            res.writeHead(200);
+            res.end(JSON.stringify({ success: acked }));
+            return;
+          } catch (ackErr: any) {
+            res.writeHead(403);
+            res.end(JSON.stringify({ success: false, code: ackErr.code || 'DEVICE_UNAUTHORIZED', error: ackErr.message }));
             return;
           }
         }
@@ -1217,12 +1319,64 @@ export class LicenseAuthorityServer {
           return;
         }
 
+        if (
+          method === 'GET' &&
+          pathname.startsWith('/api/v1/licensing/admin/remote-inspect/') &&
+          pathname.endsWith('/tables')
+        ) {
+          if (!requireSuperAdmin()) return;
+          const grantId = decodeURIComponent(
+            pathname.slice('/api/v1/licensing/admin/remote-inspect/'.length, -'/tables'.length)
+          );
+          const structured = this.diagnosticsRepo.inspectGrantTablesStructured(grantId);
+          if (!structured) {
+            res.writeHead(404);
+            res.end(JSON.stringify({ success: false, code: 'GRANT_NOT_FOUND', error: 'Diagnostic grant not found.' }));
+            return;
+          }
+          res.writeHead(200);
+          res.end(JSON.stringify({ success: true, data: structured }));
+          return;
+        }
+
+        if (
+          method === 'GET' &&
+          pathname.startsWith('/api/v1/licensing/admin/remote-inspect/') &&
+          pathname.endsWith('/download-sqlite')
+        ) {
+          if (!requireSuperAdmin()) return;
+          const grantId = decodeURIComponent(
+            pathname.slice('/api/v1/licensing/admin/remote-inspect/'.length, -'/download-sqlite'.length)
+          );
+          const found = this.diagnosticsRepo.getGrantSqliteBuffer(grantId);
+          if (!found) {
+            res.writeHead(404);
+            res.end(JSON.stringify({ success: false, code: 'SQLITE_BINARY_NOT_AVAILABLE', error: 'Full SQLite binary is not available for this grant.' }));
+            return;
+          }
+          const safeFileName = `billmate-${found.grant.licenseId}-${found.grant.deviceId}-${grantId}.sqlite`.replace(/[^a-zA-Z0-9._-]/g, '_');
+          this.service.recordAuditEvent(
+            auth.actor,
+            'REMOTE_DIAGNOSTIC_SQLITE_DOWNLOADED',
+            found.grant.licenseId,
+            found.grant.deviceId,
+            { grantId, sizeBytes: found.buffer.length }
+          );
+          res.setHeader('Content-Type', 'application/vnd.sqlite3');
+          res.setHeader('Content-Length', String(found.buffer.length));
+          res.setHeader('Content-Disposition', `attachment; filename="${safeFileName}"`);
+          res.writeHead(200);
+          res.end(found.buffer);
+          return;
+        }
+
         if (method === 'POST' && pathname === '/api/v1/licensing/admin/remote-inspect') {
           if (!requireSuperAdmin()) return;
           const body = await this.parseJsonBody<{
             licenseId: string;
             deviceId: string;
-            allowedTables: string[];
+            grantMode?: 'FULL_SQLITE_PULL' | 'SCOPED_TABLES';
+            allowedTables?: string[];
             reason: string;
             ttlMinutes?: number;
           }>(req);
@@ -1232,21 +1386,102 @@ export class LicenseAuthorityServer {
             return;
           }
           const grantId = `diag_${crypto.randomBytes(8).toString('hex')}`;
+          const grantMode = body.grantMode === 'SCOPED_TABLES' ? 'SCOPED_TABLES' : 'FULL_SQLITE_PULL';
           const signedGrant = this.service.signDiagnosticInspectionGrant(
             {
               grantId,
               licenseId: body.licenseId,
               deviceId: body.deviceId,
+              grantMode,
               allowedTables: Array.isArray(body.allowedTables) && body.allowedTables.length > 0
                 ? body.allowedTables
-                : ['sales', 'transaction_execution_traces', 'inventory_conflicts', 'sync_outbox'],
+                : ['sales', 'sale_items', 'products', 'inventory_levels', 'inventory_conflicts', 'transaction_execution_traces', 'sync_outbox'],
               reason: body.reason.trim(),
               readOnly: true,
-              ttlMinutes: body.ttlMinutes || 15
+              ttlMinutes: body.ttlMinutes || 30
             },
             auth.actor
           );
           const saved = this.diagnosticsRepo.saveRemoteDiagnosticGrant(signedGrant);
+          res.writeHead(201);
+          res.end(JSON.stringify({ success: true, data: saved }));
+          return;
+        }
+
+        if (method === 'GET' && pathname === '/api/v1/licensing/admin/remote-repairs') {
+          const licenseId = url.searchParams.get('licenseId') || undefined;
+          res.writeHead(200);
+          res.end(JSON.stringify({ success: true, data: this.diagnosticsRepo.listRemoteDbRepairs(licenseId) }));
+          return;
+        }
+
+        if (method === 'POST' && pathname === '/api/v1/licensing/admin/remote-repairs') {
+          if (!requireSuperAdmin()) return;
+          const body = await this.parseJsonBody<{
+            licenseId: string;
+            targetDeviceId: string;
+            scope?: 'ALL_LICENSE_TERMINALS' | 'TARGET_TERMINAL_ONLY';
+            preserveRecentTransactions?: boolean;
+            sourceGrantId?: string;
+            reason: string;
+            sqliteBase64: string;
+            ttlHours?: number;
+          }>(req, 80 * 1024 * 1024);
+
+          if (!body.licenseId || !body.targetDeviceId || !body.reason?.trim() || !body.sqliteBase64) {
+            res.writeHead(400);
+            res.end(JSON.stringify({ success: false, error: 'licenseId, targetDeviceId, audit reason, and sqliteBase64 file are required.' }));
+            return;
+          }
+
+          const rawBuf = Buffer.from(body.sqliteBase64, 'base64');
+          const validated = this.diagnosticsRepo.validateUploadedRepairSqlite(rawBuf, body.licenseId);
+
+          const scope = body.scope === 'TARGET_TERMINAL_ONLY' ? 'TARGET_TERMINAL_ONLY' : 'ALL_LICENSE_TERMINALS';
+          const activeDevicesForLicense = this.service
+            .getDevicesForLicense(body.licenseId)
+            .filter((d) => d.isActive)
+            .map((d) => d.deviceId);
+
+          const targetDeviceIds =
+            scope === 'ALL_LICENSE_TERMINALS'
+              ? Array.from(new Set([...activeDevicesForLicense, body.targetDeviceId]))
+              : [body.targetDeviceId];
+
+          const sourceGrant = body.sourceGrantId
+            ? this.diagnosticsRepo.getRemoteDiagnosticGrant(body.sourceGrantId)
+            : null;
+
+          const repairId = `rep_${crypto.randomBytes(8).toString('hex')}`;
+          const signedRepair = this.service.signDatabaseRepairPackage(
+            {
+              repairId,
+              licenseId: body.licenseId,
+              targetDeviceId: body.targetDeviceId,
+              scope,
+              sha256: validated.sha256,
+              sizeBytes: validated.sizeBytes,
+              preserveRecentTransactions: body.preserveRecentTransactions !== false,
+              sourceGrantPulledAt: sourceGrant?.fulfilledAt || undefined,
+              reason: body.reason.trim(),
+              ttlHours: body.ttlHours || 48
+            },
+            auth.actor
+          );
+
+          // If repairing all terminals across the license, clear stale Central Sync Relay envelopes so broken history cannot replay
+          if (scope === 'ALL_LICENSE_TERMINALS') {
+            this.syncRelay.clearLicenseData(body.licenseId);
+          }
+
+          const saved = this.diagnosticsRepo.saveRemoteDbRepair({
+            signedRepair,
+            normalizedSqliteBytes: validated.normalizedBytes,
+            targetDeviceIds,
+            tableCounts: validated.tableCounts,
+            sourceGrantId: body.sourceGrantId
+          });
+
           res.writeHead(201);
           res.end(JSON.stringify({ success: true, data: saved }));
           return;

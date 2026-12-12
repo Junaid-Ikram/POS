@@ -15,6 +15,7 @@ import {
   Users,
   Lock,
   Trash2,
+  Upload,
   X
 } from 'lucide-react';
 import { DashboardView } from './components/DashboardView.tsx';
@@ -77,6 +78,15 @@ export default function App() {
   const [newAdminFullName, setNewAdminFullName] = useState('');
   const [newAdminPassword, setNewAdminPassword] = useState('');
   const [newAdminRole, setNewAdminRole] = useState<'SUPER_ADMIN' | 'OPERATOR' | 'AUDITOR'>('OPERATOR');
+  const [remoteDbPrefill, setRemoteDbPrefill] = useState<{ licenseId: string; deviceId: string; reason: string } | null>(null);
+
+  const [publishedUpdates, setPublishedUpdates] = useState<any[]>([]);
+  const [updVersion, setUpdVersion] = useState('1.0.1');
+  const [updChannel, setUpdChannel] = useState<'stable' | 'beta'>('stable');
+  const [updSummary, setUpdSummary] = useState('');
+  const [updFileName, setUpdFileName] = useState('');
+  const [updFileBase64, setUpdFileBase64] = useState('');
+  const [publishingUpdate, setPublishingUpdate] = useState(false);
 
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [targetCustomerId, setTargetCustomerId] = useState<string | undefined>();
@@ -126,7 +136,7 @@ export default function App() {
     try {
       const ov = await AuthorityApiClient.getOverview();
       setServerError(null);
-      const [lic, dev, keys, logs, cust, biz, sync, users] = await Promise.all([
+      const [lic, dev, keys, logs, cust, biz, sync, users, upds] = await Promise.all([
         AuthorityApiClient.getLicenses().catch(() => []),
         AuthorityApiClient.getDevices().catch(() => []),
         AuthorityApiClient.getSigningKeys().catch(() => []),
@@ -134,7 +144,8 @@ export default function App() {
         AuthorityApiClient.getCustomers().catch(() => []),
         AuthorityApiClient.getBusinesses().catch(() => []),
         AuthorityApiClient.getSyncStatus().catch(() => ({ totalEnvelopes: 0, totalLicensesSynced: 0, tenants: [] })),
-        currentAdmin.role === 'SUPER_ADMIN' ? AuthorityApiClient.listAdminUsers().catch(() => []) : Promise.resolve([])
+        currentAdmin.role === 'SUPER_ADMIN' ? AuthorityApiClient.listAdminUsers().catch(() => []) : Promise.resolve([]),
+        AuthorityApiClient.getPublishedUpdates().catch(() => [])
       ]);
       setOverview(ov || {});
       setLicenses(lic || []);
@@ -145,6 +156,7 @@ export default function App() {
       setBusinesses(biz || []);
       setSyncStats(sync || { totalEnvelopes: 0, totalLicensesSynced: 0, tenants: [] });
       setAdminUsers(users || []);
+      setPublishedUpdates(upds || []);
     } catch (err: any) {
       if (err?.status !== 401) {
         setServerError(err?.message || 'Unable to connect to License Authority Server.');
@@ -576,6 +588,10 @@ export default function App() {
               licenses={licenses}
               businesses={businesses}
               adminRole={currentAdmin.role}
+              onJumpToRemoteDb={(target) => {
+                setRemoteDbPrefill(target);
+                setActiveTab('security');
+              }}
               onNotify={notify}
             />
           )}
@@ -584,7 +600,11 @@ export default function App() {
             <SecurityAndDiagnosticsView
               licenses={licenses}
               devices={devices}
+              businesses={businesses}
               adminRole={currentAdmin.role}
+              initialSubTab="remote"
+              prefillRemoteTarget={remoteDbPrefill}
+              onClearPrefill={() => setRemoteDbPrefill(null)}
               onNotify={notify}
             />
           )}
@@ -777,6 +797,154 @@ export default function App() {
                             </td>
                           </tr>
                         ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* Signed POS Software Update Publisher (SUPER_ADMIN only) */}
+              {isSuperAdmin && (
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.35fr', gap: '20px' }}>
+                  <div style={{ padding: '20px', backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', borderRadius: '10px' }}>
+                    <h3 style={{ fontSize: '15px', fontWeight: 700, marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <Upload size={15} /> Publish Signed POS Software Update (.exe)
+                    </h3>
+                    <p style={{ fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '14px' }}>
+                      Upload a built <code className="mono">Billmate POS Setup 1.x.x.exe</code> installer. The Authority automatically computes SHA-256 and signs the release manifest with Ed25519 so all connected POS terminals can download and install it.
+                    </p>
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        if (!updFileBase64 || !updFileName || !updVersion.trim()) {
+                          notify('error', 'Select an installer .exe binary and enter a semantic version (e.g. 1.0.1).');
+                          return;
+                        }
+                        setPublishingUpdate(true);
+                        try {
+                          const pub = await AuthorityApiClient.publishSoftwareUpdate({
+                            version: updVersion.trim(),
+                            channel: updChannel,
+                            fileName: updFileName,
+                            fileBase64: updFileBase64,
+                            releaseNotes: {
+                              summary: updSummary.trim() || `Billmate POS v${updVersion.trim()} commercial release.`
+                            }
+                          });
+                          setUpdFileBase64('');
+                          setUpdFileName('');
+                          setUpdSummary('');
+                          notify('success', `Published Ed25519-signed Billmate POS v${pub.version} (${pub.channel})!`);
+                          await loadData();
+                        } catch (err: any) {
+                          notify('error', `Publish failed: ${err.message}`);
+                        } finally {
+                          setPublishingUpdate(false);
+                        }
+                      }}
+                    >
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '10px' }}>
+                        <div className="form-group">
+                          <label className="form-label">New Version (Semver)</label>
+                          <input
+                            type="text"
+                            className="form-input mono"
+                            value={updVersion}
+                            onChange={(e) => setUpdVersion(e.target.value)}
+                            placeholder="1.0.1"
+                            required
+                          />
+                        </div>
+                        <div className="form-group">
+                          <label className="form-label">Channel</label>
+                          <select
+                            className="form-input"
+                            value={updChannel}
+                            onChange={(e) => setUpdChannel(e.target.value as 'stable' | 'beta')}
+                          >
+                            <option value="stable">stable (All POS Stores)</option>
+                            <option value="beta">beta</option>
+                          </select>
+                        </div>
+                      </div>
+                      <div className="form-group" style={{ marginBottom: '10px' }}>
+                        <label className="form-label">Select Installer File (Billmate POS Setup 1.x.x.exe)</label>
+                        <input
+                          type="file"
+                          accept=".exe"
+                          className="form-input"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (!f) return;
+                            setUpdFileName(f.name);
+                            const reader = new FileReader();
+                            reader.onload = () => {
+                              const bytes = new Uint8Array(reader.result as ArrayBuffer);
+                              let bin = '';
+                              const chunk = 0x8000;
+                              for (let i = 0; i < bytes.length; i += chunk) {
+                                bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+                              }
+                              setUpdFileBase64(btoa(bin));
+                            };
+                            reader.readAsArrayBuffer(f);
+                          }}
+                          required
+                        />
+                      </div>
+                      <div className="form-group" style={{ marginBottom: '14px' }}>
+                        <label className="form-label">Release Notes Summary</label>
+                        <input
+                          type="text"
+                          className="form-input"
+                          value={updSummary}
+                          onChange={(e) => setUpdSummary(e.target.value)}
+                          placeholder="e.g. Performance, security & receipt printing improvements"
+                          required
+                        />
+                      </div>
+                      <button type="submit" className="btn btn-primary" disabled={publishingUpdate}>
+                        {publishingUpdate ? 'Uploading & Signing (.exe)...' : 'Sign & Publish POS Software Update'}
+                      </button>
+                    </form>
+                  </div>
+
+                  <div className="table-container">
+                    <div style={{ padding: '14px 16px', borderBottom: '1px solid var(--border-subtle)', fontWeight: 700, fontSize: '13px' }}>
+                      Published Ed25519-Signed Releases ({publishedUpdates.length})
+                    </div>
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Version</th>
+                          <th>Channel</th>
+                          <th>File Name</th>
+                          <th>SHA-256</th>
+                          <th>Published</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {publishedUpdates.length === 0 ? (
+                          <tr>
+                            <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '24px' }}>
+                              No update releases published yet. All POS terminals are on baseline v1.0.0.
+                            </td>
+                          </tr>
+                        ) : (
+                          publishedUpdates.map((rel: any) => (
+                            <tr key={`${rel.channel}-${rel.version}`}>
+                              <td className="mono" style={{ fontWeight: 700 }}>v{rel.version}</td>
+                              <td><span className="badge badge-plan">{rel.channel}</span></td>
+                              <td className="mono" style={{ fontSize: '11px' }}>{rel.fileName}</td>
+                              <td className="mono" style={{ fontSize: '10px', color: 'var(--text-muted)' }}>
+                                {String(rel.sha256 || '').slice(0, 14)}...
+                              </td>
+                              <td className="mono" style={{ fontSize: '10px', color: 'var(--text-muted)' }}>
+                                {new Date(rel.publishedAt).toLocaleString()}
+                              </td>
+                            </tr>
+                          ))
+                        )}
                       </tbody>
                     </table>
                   </div>

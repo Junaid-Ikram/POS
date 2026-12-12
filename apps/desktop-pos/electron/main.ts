@@ -60,7 +60,11 @@ import {
 } from '../../../packages/shared-types/src/index.ts';
 import { DesktopLicenseCache } from './storage/license-cache.ts';
 import { PosSecureVaultManager } from './storage/secure-vault.ts';
-import { PosDiagnosticManager, type SubmitCustomerIssueDTO } from './diagnostics/diagnostic-manager.ts';
+import {
+  PosDiagnosticManager,
+  applyAuthoritativeRepairWithPostPullMerge,
+  type SubmitCustomerIssueDTO
+} from './diagnostics/diagnostic-manager.ts';
 import {
   LanSyncDaemon,
   SyncWorker,
@@ -576,15 +580,47 @@ function initDatabase() {
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('pos:sync:replicated', { issuesUpdated: true });
           }
+        },
+        onTrustSyncedPublicKeys: (keys) => {
+          const current = licenseCache.getTrustStore(BOOTSTRAP_PUBLIC_KEYS);
+          licenseCache.saveTrustStore({ ...current, ...keys });
+        },
+        applyAuthoritativeDatabaseRepair: (repairParams) => {
+          const applied = applyAuthoritativeRepairWithPostPullMerge({
+            getDbManager: () => dbManager,
+            repairId: repairParams.repairId,
+            sqliteBytes: repairParams.sqliteBytes,
+            preserveRecentTransactions: repairParams.preserveRecentTransactions,
+            sourceGrantPulledAt: repairParams.sourceGrantPulledAt,
+            reason: repairParams.reason,
+            issuedBy: repairParams.issuedBy,
+            createSafetySnapshot: (reasonTag) => {
+              try {
+                return updateManager ? updateManager.createDatabaseBackup(reasonTag) : null;
+              } catch {
+                return null;
+              }
+            },
+            performAtomicSwap: (bytes, meta) => {
+              rehydrateDatabaseFromValidatedBytes(bytes, meta);
+            }
+          });
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('pos:sync:replicated', {
+              restored: true,
+              authorityRepairId: repairParams.repairId
+            });
+          }
+          return applied;
         }
       };
     }
   });
 
-  // Periodic background diagnostic & security-violation flush every 30s
+  // Periodic background diagnostic, remote DB pull & signed repair poll every 12s
   setInterval(() => {
     diagnosticManager?.flushTelemetryToAuthority().catch(() => {});
-  }, 30000);
+  }, 12000);
 }
 
 function enqueueSyncEvent(entityType: string, entityId: string, changeType: string, payload: any): void {

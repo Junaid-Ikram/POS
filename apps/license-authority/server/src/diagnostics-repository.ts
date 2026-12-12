@@ -14,8 +14,25 @@ export type SupportIssueStatus =
   | 'RESOLVED'
   | 'CLOSED';
 
+function normalizeSqliteBufferForMemory(raw: Buffer | Uint8Array): Buffer {
+  const buf = Buffer.from(raw);
+  if (buf.length < 100 || buf.toString('utf-8', 0, 15) !== 'SQLite format 3') {
+    const err: any = new Error('Uploaded file is not a valid decrypted SQLite 3 database ("SQLite format 3" header missing).');
+    err.code = 'INVALID_SQLITE_FILE';
+    throw err;
+  }
+  if (buf[18] === 2 || buf[19] === 2) {
+    buf[18] = 1;
+    buf[19] = 1;
+  }
+  return buf;
+}
+
 export class AuthorityDiagnosticsRepository {
   private db: DatabaseSync;
+  private isMemoryOnly: boolean;
+  private blobsDir: string | null = null;
+  private memoryBlobs: Map<string, Buffer> = new Map();
 
   constructor(storagePath?: string) {
     let resolved = storagePath;
@@ -29,8 +46,38 @@ export class AuthorityDiagnosticsRepository {
       resolved = path.join(baseDir, 'authority-diagnostics.db');
     }
 
+    this.isMemoryOnly = resolved === ':memory:';
+    if (!this.isMemoryOnly) {
+      this.blobsDir = path.join(path.dirname(resolved), 'diagnostic-blobs');
+      if (!fs.existsSync(this.blobsDir)) {
+        fs.mkdirSync(this.blobsDir, { recursive: true });
+      }
+    }
+
     this.db = new DatabaseSync(resolved);
     this.initSchema();
+  }
+
+  private saveBinaryBlob(blobKey: string, data: Buffer): void {
+    const safeKey = blobKey.replace(/[^a-zA-Z0-9._-]/g, '_');
+    if (this.isMemoryOnly || !this.blobsDir) {
+      this.memoryBlobs.set(safeKey, Buffer.from(data));
+      return;
+    }
+    const targetPath = path.join(this.blobsDir, `${safeKey}.sqlite`);
+    const tmpPath = `${targetPath}.tmp_${Date.now()}`;
+    fs.writeFileSync(tmpPath, data);
+    fs.renameSync(tmpPath, targetPath);
+  }
+
+  private readBinaryBlob(blobKey: string): Buffer | null {
+    const safeKey = blobKey.replace(/[^a-zA-Z0-9._-]/g, '_');
+    if (this.isMemoryOnly || !this.blobsDir) {
+      return this.memoryBlobs.get(safeKey) || null;
+    }
+    const targetPath = path.join(this.blobsDir, `${safeKey}.sqlite`);
+    if (!fs.existsSync(targetPath)) return null;
+    return fs.readFileSync(targetPath);
   }
 
   private initSchema(): void {
@@ -154,6 +201,7 @@ export class AuthorityDiagnosticsRepository {
         grant_id TEXT PRIMARY KEY,
         license_id TEXT NOT NULL,
         device_id TEXT NOT NULL,
+        grant_mode TEXT NOT NULL DEFAULT 'FULL_SQLITE_PULL',
         allowed_tables_json TEXT NOT NULL,
         read_only INTEGER NOT NULL DEFAULT 1,
         reason TEXT NOT NULL,
@@ -164,10 +212,64 @@ export class AuthorityDiagnosticsRepository {
         expires_at TEXT NOT NULL,
         fulfilled_at TEXT,
         response_payload_json TEXT,
+        has_sqlite_binary INTEGER NOT NULL DEFAULT 0,
+        sqlite_size_bytes INTEGER,
+        sqlite_sha256 TEXT,
         created_at TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_auth_diag_grants ON authority_remote_diagnostic_grants(license_id, device_id, status);
+
+      CREATE TABLE IF NOT EXISTS authority_remote_db_repairs (
+        repair_id TEXT PRIMARY KEY,
+        license_id TEXT NOT NULL,
+        target_device_id TEXT NOT NULL,
+        scope TEXT NOT NULL DEFAULT 'ALL_LICENSE_TERMINALS',
+        source_grant_id TEXT,
+        sha256 TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        preserve_recent_tx INTEGER NOT NULL DEFAULT 1,
+        reason TEXT NOT NULL,
+        issued_by TEXT NOT NULL,
+        kid TEXT NOT NULL,
+        signed_repair_json TEXT NOT NULL,
+        table_counts_json TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'QUEUED',
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_auth_db_repairs ON authority_remote_db_repairs(license_id, status, created_at);
+
+      CREATE TABLE IF NOT EXISTS authority_remote_db_repair_deliveries (
+        id TEXT PRIMARY KEY,
+        repair_id TEXT NOT NULL,
+        license_id TEXT NOT NULL,
+        device_id TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'QUEUED',
+        merged_new_sales_count INTEGER NOT NULL DEFAULT 0,
+        safety_snapshot_id TEXT,
+        error_message TEXT,
+        applied_at TEXT,
+        updated_at TEXT NOT NULL,
+        UNIQUE(repair_id, device_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_auth_repair_deliv ON authority_remote_db_repair_deliveries(license_id, device_id, status);
     `);
+
+    // Seamless online migration for pre-existing VPS databases
+    const alterCols = [
+      `ALTER TABLE authority_remote_diagnostic_grants ADD COLUMN grant_mode TEXT NOT NULL DEFAULT 'SCOPED_TABLES'`,
+      `ALTER TABLE authority_remote_diagnostic_grants ADD COLUMN has_sqlite_binary INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE authority_remote_diagnostic_grants ADD COLUMN sqlite_size_bytes INTEGER`,
+      `ALTER TABLE authority_remote_diagnostic_grants ADD COLUMN sqlite_sha256 TEXT`
+    ];
+    for (const sql of alterCols) {
+      try {
+        this.db.exec(sql);
+      } catch {
+        // Column already exists
+      }
+    }
   }
 
   private inferAutomaticCategory(dto: any): string {
@@ -186,7 +288,6 @@ export class AuthorityDiagnosticsRepository {
     const reportCode = dto.reportCode || `RPT-${Date.now().toString(36).toUpperCase().slice(-5)}`;
     const autoCategory = this.inferAutomaticCategory(dto);
 
-    // Duplicate detection within same license for identical invoice or identical runtime error message
     let duplicateOfId: string | null = null;
     if (dto.licenseId && (dto.relatedInvoiceId || dto.errorMessage)) {
       const dup = this.db
@@ -225,6 +326,7 @@ export class AuthorityDiagnosticsRepository {
           db_snapshot_json = COALESCE(excluded.db_snapshot_json, authority_support_issues.db_snapshot_json),
           diagnostic_logs = COALESCE(excluded.diagnostic_logs, authority_support_issues.diagnostic_logs),
           screenshot_data_url = COALESCE(excluded.screenshot_data_url, authority_support_issues.screenshot_data_url),
+          requested_extra_diagnostics = 0,
           updated_at = excluded.updated_at
       `)
       .run(
@@ -400,7 +502,6 @@ export class AuthorityDiagnosticsRepository {
       .prepare('SELECT * FROM authority_issue_timeline WHERE issue_id = ? ORDER BY created_at ASC')
       .all(r.id) as any[];
 
-    // Gather sibling terminal snapshots under the same license for cross-terminal diagnostic comparison!
     const peerSnapshots = r.license_id
       ? (this.db
           .prepare(`
@@ -534,6 +635,7 @@ export class AuthorityDiagnosticsRepository {
   public getTerminalPollPayload(licenseId: string, deviceId: string): {
     issueUpdates: any[];
     pendingDiagnosticGrants: any[];
+    pendingDbRepairs: any[];
   } {
     const issueRows = this.db
       .prepare(`
@@ -548,12 +650,25 @@ export class AuthorityDiagnosticsRepository {
     this.db
       .prepare(`UPDATE authority_remote_diagnostic_grants SET status = 'EXPIRED' WHERE status = 'PENDING' AND expires_at < ?`)
       .run(nowIso);
+    this.db
+      .prepare(`UPDATE authority_remote_db_repairs SET status = 'EXPIRED', updated_at = ? WHERE status = 'QUEUED' AND expires_at < ?`)
+      .run(nowIso, nowIso);
 
     const grantRows = this.db
       .prepare(`
         SELECT signed_grant_json FROM authority_remote_diagnostic_grants
         WHERE license_id = ? AND device_id = ? AND status = 'PENDING' AND expires_at >= ?
         ORDER BY created_at ASC LIMIT 5
+      `)
+      .all(licenseId, deviceId, nowIso) as any[];
+
+    const repairRows = this.db
+      .prepare(`
+        SELECT r.signed_repair_json
+        FROM authority_remote_db_repair_deliveries d
+        JOIN authority_remote_db_repairs r ON d.repair_id = r.repair_id
+        WHERE d.license_id = ? AND d.device_id = ? AND d.status = 'QUEUED' AND r.expires_at >= ?
+        ORDER BY r.created_at ASC LIMIT 3
       `)
       .all(licenseId, deviceId, nowIso) as any[];
 
@@ -565,11 +680,15 @@ export class AuthorityDiagnosticsRepository {
         requestedExtraDiagnostics: Boolean(r.requested_extra_diagnostics),
         updatedAt: r.updated_at
       })),
-      pendingDiagnosticGrants: grantRows.map((g) => JSON.parse(g.signed_grant_json))
+      pendingDiagnosticGrants: grantRows.map((g) => JSON.parse(g.signed_grant_json)),
+      pendingDbRepairs: repairRows.map((r) => JSON.parse(r.signed_repair_json))
     };
   }
 
-  public ingestSecurityViolations(events: any[], fallbackCtx: { licenseId?: string; businessId?: string; terminalId?: string; clientIp?: string }): number {
+  public ingestSecurityViolations(
+    events: any[],
+    fallbackCtx: { licenseId?: string; businessId?: string; terminalId?: string; clientIp?: string }
+  ): number {
     const now = new Date().toISOString();
     let count = 0;
     const stmt = this.db.prepare(`
@@ -620,7 +739,10 @@ export class AuthorityDiagnosticsRepository {
     }));
   }
 
-  public ingestSyncConflicts(conflicts: any[], fallbackCtx: { licenseId?: string; businessId?: string; terminalId?: string }): number {
+  public ingestSyncConflicts(
+    conflicts: any[],
+    fallbackCtx: { licenseId?: string; businessId?: string; terminalId?: string }
+  ): number {
     const now = new Date().toISOString();
     let count = 0;
     const stmt = this.db.prepare(`
@@ -710,7 +832,10 @@ export class AuthorityDiagnosticsRepository {
     }));
   }
 
-  public ingestBackupEvents(events: any[], fallbackCtx: { licenseId?: string; businessId?: string; dbIdentityId?: string; terminalId?: string }): number {
+  public ingestBackupEvents(
+    events: any[],
+    fallbackCtx: { licenseId?: string; businessId?: string; dbIdentityId?: string; terminalId?: string }
+  ): number {
     const now = new Date().toISOString();
     let count = 0;
     const stmt = this.db.prepare(`
@@ -764,19 +889,24 @@ export class AuthorityDiagnosticsRepository {
     }));
   }
 
+  // ===========================================================================
+  // Remote Full Decrypted SQLite Pull & Visual Table Explorer
+  // ===========================================================================
+
   public saveRemoteDiagnosticGrant(signedGrant: { kid: string; payload: any; signature: string }): any {
     const p = signedGrant.payload;
     this.db
       .prepare(`
         INSERT INTO authority_remote_diagnostic_grants (
-          grant_id, license_id, device_id, allowed_tables_json, read_only, reason,
+          grant_id, license_id, device_id, grant_mode, allowed_tables_json, read_only, reason,
           issued_by, kid, signed_grant_json, status, expires_at, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)
       `)
       .run(
         p.grantId,
         p.licenseId,
         p.deviceId,
+        p.grantMode || 'FULL_SQLITE_PULL',
         JSON.stringify(p.allowedTables || []),
         p.readOnly ? 1 : 0,
         p.reason,
@@ -794,25 +924,59 @@ export class AuthorityDiagnosticsRepository {
       .prepare('SELECT * FROM authority_remote_diagnostic_grants WHERE grant_id = ?')
       .get(grantId) as any;
     if (!existing) return false;
+
+    let hasSqlite = 0;
+    let sqliteSize: number | null = null;
+    let sqliteSha256: string | null = null;
+
+    if (typeof responsePayload?.sqliteBase64 === 'string' && responsePayload.sqliteBase64.length > 0) {
+      const rawBuf = Buffer.from(responsePayload.sqliteBase64, 'base64');
+      const normalized = normalizeSqliteBufferForMemory(rawBuf);
+      sqliteSha256 = crypto.createHash('sha256').update(normalized).digest('hex');
+      if (responsePayload.sqliteSha256 && responsePayload.sqliteSha256.toLowerCase() !== sqliteSha256) {
+        // Note: if WAL bytes 18-19 were normalized from 2->1, verify against rawBuf hash first
+        const rawSha = crypto.createHash('sha256').update(rawBuf).digest('hex');
+        if (responsePayload.sqliteSha256.toLowerCase() !== rawSha) {
+          throw new Error('Uploaded SQLite image failed SHA-256 transport integrity check.');
+        }
+      }
+      this.saveBinaryBlob(`grant_${grantId}`, normalized);
+      hasSqlite = 1;
+      sqliteSize = normalized.length;
+    }
+
+    // Strip huge sqliteBase64 from JSON column so SQLite row stays fast & compact
+    const cleanMetaPayload = { ...responsePayload };
+    delete cleanMetaPayload.sqliteBase64;
+
     this.db
       .prepare(`
         UPDATE authority_remote_diagnostic_grants
         SET status = 'FULFILLED',
             fulfilled_at = ?,
-            response_payload_json = ?
+            response_payload_json = ?,
+            has_sqlite_binary = ?,
+            sqlite_size_bytes = ?,
+            sqlite_sha256 = ?
         WHERE grant_id = ?
       `)
-      .run(new Date().toISOString(), JSON.stringify(responsePayload || {}), grantId);
+      .run(
+        new Date().toISOString(),
+        JSON.stringify(cleanMetaPayload || {}),
+        hasSqlite,
+        sqliteSize,
+        sqliteSha256,
+        grantId
+      );
     return true;
   }
 
-  public getRemoteDiagnosticGrant(grantId: string): any | null {
-    const r = this.db.prepare('SELECT * FROM authority_remote_diagnostic_grants WHERE grant_id = ?').get(grantId) as any;
-    if (!r) return null;
+  private mapGrantRow(r: any) {
     return {
       grantId: r.grant_id,
       licenseId: r.license_id,
       deviceId: r.device_id,
+      grantMode: r.grant_mode || 'SCOPED_TABLES',
       allowedTables: JSON.parse(r.allowed_tables_json || '[]'),
       readOnly: Boolean(r.read_only),
       reason: r.reason,
@@ -820,29 +984,379 @@ export class AuthorityDiagnosticsRepository {
       status: r.status,
       expiresAt: r.expires_at,
       fulfilledAt: r.fulfilled_at,
+      hasSqliteBinary: Boolean(r.has_sqlite_binary),
+      sqliteSizeBytes: r.sqlite_size_bytes ?? null,
+      sqliteSha256: r.sqlite_sha256 ?? null,
       responsePayload: r.response_payload_json ? JSON.parse(r.response_payload_json) : null,
       createdAt: r.created_at
     };
+  }
+
+  public getRemoteDiagnosticGrant(grantId: string): any | null {
+    const r = this.db.prepare('SELECT * FROM authority_remote_diagnostic_grants WHERE grant_id = ?').get(grantId) as any;
+    return r ? this.mapGrantRow(r) : null;
   }
 
   public listRemoteDiagnosticGrants(licenseId?: string): any[] {
     const rows = licenseId
       ? (this.db.prepare('SELECT * FROM authority_remote_diagnostic_grants WHERE license_id = ? ORDER BY created_at DESC LIMIT 100').all(licenseId) as any[])
       : (this.db.prepare('SELECT * FROM authority_remote_diagnostic_grants ORDER BY created_at DESC LIMIT 100').all() as any[]);
-    return rows.map((r) => ({
-      grantId: r.grant_id,
+    return rows.map((r) => this.mapGrantRow(r));
+  }
+
+  public getGrantSqliteBuffer(grantId: string): { buffer: Buffer; grant: any } | null {
+    const grant = this.getRemoteDiagnosticGrant(grantId);
+    if (!grant || !grant.hasSqliteBinary) return null;
+    const buf = this.readBinaryBlob(`grant_${grantId}`);
+    if (!buf) return null;
+    return { buffer: buf, grant };
+  }
+
+  /**
+   * Builds a clean, structured spreadsheet-style table preview for the Authority Portal UI
+   * so Super Admin can browse real columns & rows visually (or download the .sqlite file for DB Browser for SQLite).
+   */
+  public inspectGrantTablesStructured(grantId: string): {
+    grantId: string;
+    hasSqliteBinary: boolean;
+    sqliteSizeBytes: number | null;
+    dbIdentityId: string | null;
+    databaseIntegrity: any;
+    tables: Array<{ name: string; totalCount: number; columns: string[]; rows: Record<string, unknown>[] }>;
+  } | null {
+    const grant = this.getRemoteDiagnosticGrant(grantId);
+    if (!grant) return null;
+
+    if (grant.hasSqliteBinary) {
+      const buf = this.readBinaryBlob(`grant_${grantId}`);
+      if (buf) {
+        const mem = new DatabaseSync(':memory:');
+        try {
+          mem.deserialize(normalizeSqliteBufferForMemory(buf));
+          const tblRows = mem
+            .prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC`)
+            .all() as Array<{ name: string }>;
+
+          const tables: Array<{ name: string; totalCount: number; columns: string[]; rows: Record<string, unknown>[] }> = [];
+          for (const { name } of tblRows) {
+            if (!/^[a-zA-Z0-9_]+$/.test(name)) continue;
+            try {
+              const cnt = Number((mem.prepare(`SELECT COUNT(*) as c FROM ${name}`).get() as any)?.c || 0);
+              const colInfo = mem.prepare(`PRAGMA table_info(${name})`).all() as Array<{ name: string }>;
+              const columns = colInfo.map((c) => c.name);
+              const rawRows = mem.prepare(`SELECT * FROM ${name} ORDER BY rowid DESC LIMIT 120`).all() as Record<string, unknown>[];
+              const safeRows = rawRows.map((row) => {
+                const copy: Record<string, unknown> = {};
+                for (const [k, v] of Object.entries(row)) {
+                  copy[k] = /^(pin_hash|password_hash|salt)$/i.test(k) && v ? '[HASHED]' : v;
+                }
+                return copy;
+              });
+              tables.push({ name, totalCount: cnt, columns, rows: safeRows });
+            } catch {
+              // Skip unreadable virtual/system table
+            }
+          }
+          return {
+            grantId,
+            hasSqliteBinary: true,
+            sqliteSizeBytes: grant.sqliteSizeBytes,
+            dbIdentityId: grant.responsePayload?.dbIdentityId || null,
+            databaseIntegrity: grant.responsePayload?.databaseIntegrity || { valid: true },
+            tables
+          };
+        } finally {
+          mem.close();
+        }
+      }
+    }
+
+    // Fallback for SCOPED_TABLES JSON payload
+    const rawTables = grant.responsePayload?.tables || {};
+    const tables = Object.entries(rawTables).map(([name, rowsVal]) => {
+      const rows = Array.isArray(rowsVal) ? (rowsVal as Record<string, unknown>[]) : [];
+      const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
+      return {
+        name,
+        totalCount: rows.length,
+        columns,
+        rows
+      };
+    });
+
+    return {
+      grantId,
+      hasSqliteBinary: false,
+      sqliteSizeBytes: null,
+      dbIdentityId: grant.responsePayload?.dbIdentityId || null,
+      databaseIntegrity: grant.responsePayload?.databaseIntegrity || null,
+      tables
+    };
+  }
+
+  // ===========================================================================
+  // Authoritative Repaired SQLite Validation & Multi-Terminal Push Delivery
+  // ===========================================================================
+
+  public validateUploadedRepairSqlite(
+    rawSqliteBuffer: Buffer,
+    expectedLicenseId: string
+  ): {
+    normalizedBytes: Buffer;
+    sha256: string;
+    sizeBytes: number;
+    tableCounts: Record<string, number>;
+  } {
+    const normalizedBytes = normalizeSqliteBufferForMemory(rawSqliteBuffer);
+    const sandbox = new DatabaseSync(':memory:');
+    try {
+      sandbox.deserialize(normalizedBytes);
+      const qc = sandbox.prepare('PRAGMA quick_check;').get() as { quick_check?: string } | undefined;
+      if (!qc || qc.quick_check !== 'ok') {
+        const err: any = new Error(`Uploaded SQLite database failed PRAGMA quick_check (${qc?.quick_check || 'corrupted'}).`);
+        err.code = 'SQLITE_CORRUPT';
+        throw err;
+      }
+
+      const requiredTables = ['stores', 'products', 'sales'];
+      for (const reqTbl of requiredTables) {
+        const exists = sandbox
+          .prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name = ?`)
+          .get(reqTbl) as any;
+        if (!exists) {
+          const err: any = new Error(`Uploaded SQLite database is missing core BillMate POS table "${reqTbl}".`);
+          err.code = 'INVALID_BILLMATE_SCHEMA';
+          throw err;
+        }
+      }
+
+      // Guardrail: prevent accidentally uploading Customer A's .sqlite file to Customer B's license!
+      const hasVaultId = sandbox
+        .prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name='vault_identity'`)
+        .get() as any;
+      if (hasVaultId) {
+        const vi = sandbox.prepare('SELECT license_id FROM vault_identity WHERE id = 1').get() as any;
+        if (vi?.license_id && vi.license_id !== expectedLicenseId) {
+          const err: any = new Error(
+            `Safety Block: Uploaded SQLite file belongs to license "${vi.license_id}", not target license "${expectedLicenseId}". Upload aborted to prevent cross-business overwrite.`
+          );
+          err.code = 'DB_OWNERSHIP_MISMATCH';
+          throw err;
+        }
+      } else {
+        const matchStore = sandbox
+          .prepare('SELECT COUNT(*) as c FROM stores WHERE license_id = ?')
+          .get(expectedLicenseId) as any;
+        const foreignStore = sandbox
+          .prepare(`SELECT license_id FROM stores WHERE license_id != '' AND license_id != ? LIMIT 1`)
+          .get(expectedLicenseId) as any;
+        if (Number(matchStore?.c || 0) === 0 && foreignStore?.license_id) {
+          const err: any = new Error(
+            `Safety Block: Uploaded SQLite file stores belong to license "${foreignStore.license_id}", not "${expectedLicenseId}".`
+          );
+          err.code = 'DB_OWNERSHIP_MISMATCH';
+          throw err;
+        }
+      }
+
+      const tableCounts: Record<string, number> = {};
+      for (const t of ['stores', 'products', 'sales', 'customers', 'users']) {
+        try {
+          tableCounts[t] = Number((sandbox.prepare(`SELECT COUNT(*) as c FROM ${t}`).get() as any)?.c || 0);
+        } catch {
+          tableCounts[t] = 0;
+        }
+      }
+
+      const sha256 = crypto.createHash('sha256').update(normalizedBytes).digest('hex');
+      return {
+        normalizedBytes,
+        sha256,
+        sizeBytes: normalizedBytes.length,
+        tableCounts
+      };
+    } finally {
+      sandbox.close();
+    }
+  }
+
+  public saveRemoteDbRepair(params: {
+    signedRepair: { kid: string; payload: any; signature: string };
+    normalizedSqliteBytes: Buffer;
+    targetDeviceIds: string[];
+    tableCounts: Record<string, number>;
+    sourceGrantId?: string;
+  }): any {
+    const p = params.signedRepair.payload;
+    const now = new Date().toISOString();
+    this.saveBinaryBlob(`repair_${p.repairId}`, params.normalizedSqliteBytes);
+
+    this.db
+      .prepare(`
+        INSERT INTO authority_remote_db_repairs (
+          repair_id, license_id, target_device_id, scope, source_grant_id, sha256, size_bytes,
+          preserve_recent_tx, reason, issued_by, kid, signed_repair_json, table_counts_json,
+          status, expires_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?, ?)
+      `)
+      .run(
+        p.repairId,
+        p.licenseId,
+        p.targetDeviceId,
+        p.scope,
+        params.sourceGrantId || null,
+        p.sha256,
+        p.sizeBytes,
+        p.preserveRecentTransactions ? 1 : 0,
+        p.reason,
+        p.issuedBy,
+        params.signedRepair.kid,
+        JSON.stringify(params.signedRepair),
+        JSON.stringify(params.tableCounts || {}),
+        p.expiresAt,
+        p.issuedAt,
+        now
+      );
+
+    const uniqueDevices = Array.from(new Set(params.targetDeviceIds.filter(Boolean)));
+    const delivStmt = this.db.prepare(`
+      INSERT OR REPLACE INTO authority_remote_db_repair_deliveries (
+        id, repair_id, license_id, device_id, status, updated_at
+      ) VALUES (?, ?, ?, ?, 'QUEUED', ?)
+    `);
+    for (const devId of uniqueDevices) {
+      delivStmt.run(`rdel_${crypto.randomBytes(8).toString('hex')}`, p.repairId, p.licenseId, devId, now);
+    }
+
+    return this.getRemoteDbRepair(p.repairId);
+  }
+
+  public getRepairPayloadForTerminal(
+    repairId: string,
+    licenseId: string,
+    deviceId: string
+  ): { signedRepair: any; sqliteBase64: string } | null {
+    const deliv = this.db
+      .prepare(`
+        SELECT r.signed_repair_json, r.expires_at
+        FROM authority_remote_db_repair_deliveries d
+        JOIN authority_remote_db_repairs r ON d.repair_id = r.repair_id
+        WHERE d.repair_id = ? AND d.license_id = ? AND d.device_id = ?
+      `)
+      .get(repairId, licenseId, deviceId) as any;
+    if (!deliv) return null;
+    if (new Date(deliv.expires_at).getTime() < Date.now()) return null;
+
+    const buf = this.readBinaryBlob(`repair_${repairId}`);
+    if (!buf) return null;
+
+    return {
+      signedRepair: JSON.parse(deliv.signed_repair_json),
+      sqliteBase64: buf.toString('base64')
+    };
+  }
+
+  public acknowledgeRemoteDbRepair(params: {
+    repairId: string;
+    licenseId: string;
+    deviceId: string;
+    status: 'APPLIED' | 'FAILED';
+    mergedNewSalesCount?: number;
+    safetySnapshotId?: string;
+    errorMessage?: string;
+  }): boolean {
+    const now = new Date().toISOString();
+    const res = this.db
+      .prepare(`
+        UPDATE authority_remote_db_repair_deliveries
+        SET status = ?,
+            merged_new_sales_count = ?,
+            safety_snapshot_id = ?,
+            error_message = ?,
+            applied_at = CASE WHEN ? = 'APPLIED' THEN ? ELSE applied_at END,
+            updated_at = ?
+        WHERE repair_id = ? AND license_id = ? AND device_id = ?
+      `)
+      .run(
+        params.status,
+        Number(params.mergedNewSalesCount || 0),
+        params.safetySnapshotId || null,
+        params.errorMessage || null,
+        params.status,
+        now,
+        now,
+        params.repairId,
+        params.licenseId,
+        params.deviceId
+      );
+    if (res.changes === 0) return false;
+
+    const counts = this.db
+      .prepare(`
+        SELECT
+          COUNT(*) as total,
+          SUM(CASE WHEN status = 'APPLIED' THEN 1 ELSE 0 END) as applied,
+          SUM(CASE WHEN status = 'FAILED' THEN 1 ELSE 0 END) as failed
+        FROM authority_remote_db_repair_deliveries
+        WHERE repair_id = ?
+      `)
+      .get(params.repairId) as any;
+
+    let parentStatus = 'PARTIALLY_APPLIED';
+    if (Number(counts?.applied || 0) === Number(counts?.total || 0)) {
+      parentStatus = 'APPLIED';
+    } else if (Number(counts?.failed || 0) > 0 && Number(counts?.applied || 0) === 0) {
+      parentStatus = 'FAILED';
+    }
+
+    this.db
+      .prepare('UPDATE authority_remote_db_repairs SET status = ?, updated_at = ? WHERE repair_id = ?')
+      .run(parentStatus, now, params.repairId);
+    return true;
+  }
+
+  private mapRepairRow(r: any): any {
+    const deliveries = this.db
+      .prepare('SELECT * FROM authority_remote_db_repair_deliveries WHERE repair_id = ? ORDER BY device_id ASC')
+      .all(r.repair_id) as any[];
+    return {
+      repairId: r.repair_id,
       licenseId: r.license_id,
-      deviceId: r.device_id,
-      allowedTables: JSON.parse(r.allowed_tables_json || '[]'),
-      readOnly: Boolean(r.read_only),
+      targetDeviceId: r.target_device_id,
+      scope: r.scope,
+      sourceGrantId: r.source_grant_id,
+      sha256: r.sha256,
+      sizeBytes: r.size_bytes,
+      preserveRecentTransactions: Boolean(r.preserve_recent_tx),
       reason: r.reason,
       issuedBy: r.issued_by,
       status: r.status,
+      tableCounts: JSON.parse(r.table_counts_json || '{}'),
       expiresAt: r.expires_at,
-      fulfilledAt: r.fulfilled_at,
-      responsePayload: r.response_payload_json ? JSON.parse(r.response_payload_json) : null,
-      createdAt: r.created_at
-    }));
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      deliveries: deliveries.map((d) => ({
+        deviceId: d.device_id,
+        status: d.status,
+        mergedNewSalesCount: d.merged_new_sales_count,
+        safetySnapshotId: d.safety_snapshot_id,
+        errorMessage: d.error_message,
+        appliedAt: d.applied_at,
+        updatedAt: d.updated_at
+      }))
+    };
+  }
+
+  public getRemoteDbRepair(repairId: string): any | null {
+    const r = this.db.prepare('SELECT * FROM authority_remote_db_repairs WHERE repair_id = ?').get(repairId) as any;
+    return r ? this.mapRepairRow(r) : null;
+  }
+
+  public listRemoteDbRepairs(licenseId?: string): any[] {
+    const rows = licenseId
+      ? (this.db.prepare('SELECT * FROM authority_remote_db_repairs WHERE license_id = ? ORDER BY created_at DESC LIMIT 50').all(licenseId) as any[])
+      : (this.db.prepare('SELECT * FROM authority_remote_db_repairs ORDER BY created_at DESC LIMIT 50').all() as any[]);
+    return rows.map((r) => this.mapRepairRow(r));
   }
 
   public getDiagnosticsSummaryCounts(): {

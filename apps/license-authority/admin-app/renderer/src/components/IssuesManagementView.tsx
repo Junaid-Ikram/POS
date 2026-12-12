@@ -10,7 +10,8 @@ import {
   Clock,
   Send,
   GitCompare,
-  Layers
+  Layers,
+  Download
 } from 'lucide-react';
 import { AuthorityApiClient } from '../api/authority-api.ts';
 
@@ -18,6 +19,7 @@ interface IssuesManagementViewProps {
   licenses: any[];
   businesses: any[];
   adminRole: 'SUPER_ADMIN' | 'OPERATOR' | 'AUDITOR';
+  onJumpToRemoteDb?: (target: { licenseId: string; deviceId: string; reason: string }) => void;
   onNotify: (type: 'success' | 'error', message: string) => void;
 }
 
@@ -48,6 +50,7 @@ export const IssuesManagementView: React.FC<IssuesManagementViewProps> = ({
   licenses,
   businesses,
   adminRole,
+  onJumpToRemoteDb,
   onNotify
 }) => {
   const [issues, setIssues] = useState<any[]>([]);
@@ -353,17 +356,49 @@ export const IssuesManagementView: React.FC<IssuesManagementViewProps> = ({
                   License: {selectedDetails.licenseId || 'N/A'} • Terminal: {selectedDetails.terminalId || 'N/A'} • Vault: {selectedDetails.dbIdentityId || 'N/A'}
                 </div>
               </div>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                style={{ padding: '4px 10px', fontSize: '11px' }}
-                onClick={() => {
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexShrink: 0 }}>
+                {adminRole === 'SUPER_ADMIN' && selectedDetails.licenseId && selectedDetails.terminalId && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    style={{ padding: '5px 10px', fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                    onClick={async () => {
+                      try {
+                        const created = await AuthorityApiClient.createRemoteDiagnosticGrant({
+                          licenseId: selectedDetails.licenseId,
+                          deviceId: selectedDetails.terminalId,
+                          grantMode: 'FULL_SQLITE_PULL',
+                          reason: `Issue ${selectedDetails.reportCode}: ${selectedDetails.title}`
+                        });
+                        onNotify(
+                          'success',
+                          `Requested full decrypted .sqlite DB (${created.grantId}) from terminal ${selectedDetails.terminalId}. Opening Remote DB Explorer...`
+                        );
+                        onJumpToRemoteDb?.({
+                          licenseId: selectedDetails.licenseId,
+                          deviceId: selectedDetails.terminalId,
+                          reason: `Issue ${selectedDetails.reportCode}`
+                        });
+                      } catch (err: any) {
+                        onNotify('error', `Could not request full DB pull: ${err.message}`);
+                      }
+                    }}
+                  >
+                    <Download size={12} /> Pull Full .sqlite DB
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ padding: '4px 10px', fontSize: '11px' }}
+                  onClick={() => {
                   setSelectedIssueId(null);
                   setSelectedDetails(null);
                 }}
               >
                 Close
               </button>
+              </div>
             </div>
 
             {/* Sub-Tabs */}
@@ -587,21 +622,77 @@ export const IssuesManagementView: React.FC<IssuesManagementViewProps> = ({
                       </div>
                     )}
 
-                    <div style={{ fontSize: '11px', fontWeight: 700 }}>Recent Transaction Execution Traces (Initiated → Committed / Rolled Back)</div>
-                    <pre
-                      className="mono"
-                      style={{
-                        padding: '10px',
-                        borderRadius: '8px',
-                        backgroundColor: 'var(--bg-app)',
-                        border: '1px solid var(--border-subtle)',
-                        fontSize: '10px',
-                        overflowX: 'auto',
-                        whiteSpace: 'pre-wrap'
-                      }}
-                    >
-                      {JSON.stringify(selectedDetails.dbSnapshot, null, 2)}
-                    </pre>
+                    {selectedDetails.dbSnapshot.tableCounts && (
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px' }}>
+                        {Object.entries(selectedDetails.dbSnapshot.tableCounts).map(([k, v]) => (
+                          <div
+                            key={k}
+                            style={{
+                              padding: '8px 10px',
+                              borderRadius: '6px',
+                              backgroundColor: 'var(--bg-app)',
+                              border: '1px solid var(--border-subtle)',
+                              fontSize: '11px'
+                            }}
+                          >
+                            <div style={{ color: 'var(--text-muted)', fontSize: '10px', textTransform: 'uppercase' }}>{k}</div>
+                            <div className="mono" style={{ fontWeight: 700, fontSize: '14px' }}>{String(v)}</div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {Array.isArray(selectedDetails.dbSnapshot.recentSalesSummary) && selectedDetails.dbSnapshot.recentSalesSummary.length > 0 && (
+                      <div className="table-container">
+                        <div style={{ padding: '8px 12px', borderBottom: '1px solid var(--border-subtle)', fontSize: '11px', fontWeight: 700 }}>
+                          Recent Sales on Terminal ({selectedDetails.dbSnapshot.recentSalesSummary.length})
+                        </div>
+                        <table>
+                          <thead>
+                            <tr>
+                              <th>Invoice #</th>
+                              <th>Status</th>
+                              <th>Total (PKR)</th>
+                              <th>Items</th>
+                              <th>Mode</th>
+                              <th>Time</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {selectedDetails.dbSnapshot.recentSalesSummary.map((s: any) => (
+                              <tr key={s.id}>
+                                <td className="mono" style={{ fontSize: '11px', fontWeight: 700 }}>{s.invoice_number}</td>
+                                <td><span className="badge badge-active" style={{ fontSize: '9px' }}>{s.status}</span></td>
+                                <td className="mono" style={{ fontSize: '11px' }}>{((Number(s.total_cents || 0)) / 100).toFixed(2)}</td>
+                                <td className="mono" style={{ fontSize: '11px' }}>{s.items_count}</td>
+                                <td className="mono" style={{ fontSize: '10px' }}>{s.created_offline ? 'OFFLINE' : 'ONLINE'}</td>
+                                <td className="mono" style={{ fontSize: '10px', color: 'var(--text-muted)' }}>{new Date(s.created_at).toLocaleString()}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+
+                    <details>
+                      <summary style={{ cursor: 'pointer', fontSize: '11px', fontWeight: 700, color: 'var(--text-secondary)', padding: '6px 0' }}>
+                        Show Raw Technical Trace JSON
+                      </summary>
+                      <pre
+                        className="mono"
+                        style={{
+                          padding: '10px',
+                          borderRadius: '8px',
+                          backgroundColor: 'var(--bg-app)',
+                          border: '1px solid var(--border-subtle)',
+                          fontSize: '10px',
+                          overflowX: 'auto',
+                          whiteSpace: 'pre-wrap'
+                        }}
+                      >
+                        {JSON.stringify(selectedDetails.dbSnapshot, null, 2)}
+                      </pre>
+                    </details>
                   </>
                 )}
               </div>

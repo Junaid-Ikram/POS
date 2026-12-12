@@ -226,10 +226,71 @@ export const AuthorityApiClient = {
   createRemoteDiagnosticGrant: (dto: {
     licenseId: string;
     deviceId: string;
-    allowedTables: string[];
+    grantMode?: 'FULL_SQLITE_PULL' | 'SCOPED_TABLES';
+    allowedTables?: string[];
     reason: string;
     ttlMinutes?: number;
   }) => fetchAdmin<any>('/admin/remote-inspect', 'POST', dto),
+  getRemoteGrantTables: (grantId: string) =>
+    fetchAdmin<{
+      grantId: string;
+      hasSqliteBinary: boolean;
+      sqliteSizeBytes: number | null;
+      dbIdentityId: string | null;
+      databaseIntegrity: any;
+      tables: Array<{ name: string; totalCount: number; columns: string[]; rows: Record<string, unknown>[] }>;
+    }>(`/admin/remote-inspect/${encodeURIComponent(grantId)}/tables`),
+  downloadRemoteGrantSqlite: async (grantId: string, suggestedFileName?: string): Promise<void> => {
+    const baseUrl = getServerBaseUrl();
+    const token = getStoredAdminToken();
+    const res = await fetch(`${baseUrl}/admin/remote-inspect/${encodeURIComponent(grantId)}/download-sqlite`, {
+      method: 'GET',
+      headers: token ? { Authorization: `Bearer ${token}` } : {}
+    });
+    if (!res.ok) {
+      let msg = `Download failed (HTTP ${res.status})`;
+      try {
+        const j = await res.json();
+        if (j?.error) msg = j.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = suggestedFileName || `billmate-customer-${grantId}.sqlite`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  },
+  listRemoteDbRepairs: (licenseId?: string) =>
+    fetchAdmin<any[]>(`/admin/remote-repairs${licenseId ? `?licenseId=${encodeURIComponent(licenseId)}` : ''}`),
+  pushRemoteDbRepair: (dto: {
+    licenseId: string;
+    targetDeviceId: string;
+    scope: 'ALL_LICENSE_TERMINALS' | 'TARGET_TERMINAL_ONLY';
+    preserveRecentTransactions: boolean;
+    sourceGrantId?: string;
+    reason: string;
+    sqliteBase64: string;
+  }) => fetchAdmin<any>('/admin/remote-repairs', 'POST', dto),
+  getPublishedUpdates: () => fetchAdmin<any[]>('/admin/updates'),
+  publishSoftwareUpdate: (dto: {
+    version: string;
+    channel: 'stable' | 'beta';
+    mandatory?: boolean;
+    fileName: string;
+    fileBase64: string;
+    releaseNotes: {
+      summary: string;
+      features?: string[];
+      fixes?: string[];
+    };
+  }) => fetchAdmin<any>('/admin/updates/publish', 'POST', dto),
 
   // Keys, Audit, Sync & Connection Config
   getSyncStatus: () => fetchAdmin<any>('/admin/sync-status'),

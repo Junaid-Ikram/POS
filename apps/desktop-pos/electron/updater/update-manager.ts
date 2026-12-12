@@ -289,12 +289,27 @@ export class DesktopUpdateManager {
     return { ...this.settings };
   }
 
+  private isTrustedAuthorityOrigin(targetUrl: string): boolean {
+    try {
+      const authRaw = (this.opts.getAuthorityUrl() || '').trim();
+      if (!authRaw) return false;
+      return new URL(targetUrl).origin === new URL(authRaw).origin;
+    } catch {
+      return false;
+    }
+  }
+
   public saveSettings(partial: Partial<UpdateSettings>): UpdateSettings {
     if (partial.customUpdateUrl !== undefined && partial.customUpdateUrl.trim()) {
       const candidate = partial.customUpdateUrl.trim();
       const parsed = new URL(candidate);
-      if (parsed.protocol !== 'https:' && !isLocalOrPrivateNetworkUrl(candidate) && !this.opts.allowInsecureRemoteHttp) {
-        throw new Error('Remote public update servers must use secure HTTPS connections.');
+      if (
+        parsed.protocol !== 'https:' &&
+        !isLocalOrPrivateNetworkUrl(candidate) &&
+        !this.isTrustedAuthorityOrigin(candidate) &&
+        !this.opts.allowInsecureRemoteHttp
+      ) {
+        throw new Error('Remote public update servers must use secure HTTPS connections (or match your bound Authority endpoint).');
       }
     }
 
@@ -323,8 +338,13 @@ export class DesktopUpdateManager {
   private resolveBaseFeedUrl(): string {
     const raw = (this.settings.customUpdateUrl || this.opts.getAuthorityUrl() || 'http://localhost:4000').trim().replace(/\/+$/, '');
     const parsed = new URL(raw);
-    if (parsed.protocol !== 'https:' && !isLocalOrPrivateNetworkUrl(raw) && !this.opts.allowInsecureRemoteHttp) {
-      throw new Error('Insecure HTTP update feed blocked for non-LAN host. Configure an HTTPS update endpoint.');
+    if (
+      parsed.protocol !== 'https:' &&
+      !isLocalOrPrivateNetworkUrl(raw) &&
+      !this.isTrustedAuthorityOrigin(raw) &&
+      !this.opts.allowInsecureRemoteHttp
+    ) {
+      throw new Error('Insecure HTTP update feed blocked for untrusted non-LAN host. Configure an HTTPS update endpoint.');
     }
     return raw;
   }
@@ -566,8 +586,13 @@ export class DesktopUpdateManager {
     }
 
     const parsedUrl = new URL(downloadUrl);
-    if (parsedUrl.protocol !== 'https:' && !isLocalOrPrivateNetworkUrl(downloadUrl) && !this.opts.allowInsecureRemoteHttp) {
-      throw new Error('Download blocked: non-LAN update URL must use HTTPS.');
+    if (
+      parsedUrl.protocol !== 'https:' &&
+      !isLocalOrPrivateNetworkUrl(downloadUrl) &&
+      !this.isTrustedAuthorityOrigin(downloadUrl) &&
+      !this.opts.allowInsecureRemoteHttp
+    ) {
+      throw new Error('Download blocked: untrusted non-LAN update URL must use HTTPS.');
     }
 
     if (!this.verifyReleaseManifestSignature(release)) {

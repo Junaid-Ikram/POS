@@ -18,7 +18,9 @@ import { SaleRepository } from '../../database/src/repositories/sale.repository.
 import { SettingsRepository } from '../../database/src/repositories/settings.repository.ts';
 import { PaymentMethod, TaxType } from '../../shared-types/src/index.ts';
 import { InboundReplayer } from '../src/inbound-replayer.ts';
+import { LamportClock } from '../src/lamport-clock.ts';
 import { enqueueLocalStateBackfill } from '../src/state-backfill.ts';
+import { SyncWorker } from '../src/sync-worker.ts';
 import {
   InMemoryAuthorityRepository,
   LicenseAuthorityService
@@ -34,7 +36,10 @@ import {
 } from '../../licensing-client/src/index.ts';
 import { PosSecureVaultManager, type SafeStorageLike } from '../../../apps/desktop-pos/electron/storage/secure-vault.ts';
 import { DesktopUpdateManager } from '../../../apps/desktop-pos/electron/updater/update-manager.ts';
-import { PosDiagnosticManager } from '../../../apps/desktop-pos/electron/diagnostics/diagnostic-manager.ts';
+import {
+  applyAuthoritativeRepairWithPostPullMerge,
+  PosDiagnosticManager
+} from '../../../apps/desktop-pos/electron/diagnostics/diagnostic-manager.ts';
 
 function createTempDir(prefix: string): string {
   const dir = path.join(
@@ -1292,6 +1297,493 @@ describe('BillMate POS – Section 13 Security Hardening, Sync Conflict, Offline
       dbMgr.close();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // ===========================================================================
+  // 6. FULL DECRYPTED .SQLITE PULL -> VISUAL BROWSE -> EDIT -> MULTI-TERMINAL PUSH
+  // ===========================================================================
+  it('13.6: executes 1-click Full .sqlite Pull -> Visual Table Explorer -> SQLite Edit -> Multi-Terminal Signed Push while preserving live post-pull sales and blocking RBAC/cross-license/forged loopholes', async () => {
+    const dirT1 = createTempDir('full_pull_t1');
+    const dirT2 = createTempDir('full_pull_t2');
+    const dirEdit = createTempDir('full_pull_edit');
+    const repo = new InMemoryAuthorityRepository();
+    const service = new LicenseAuthorityService('bmt_key_2026_01', repo);
+    const server = new LicenseAuthorityServer(service, 0, 'bmt_admin_secret_token_2026', ':memory:', null, ':memory:', ':memory:');
+    const port = await server.listen('127.0.0.1');
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      // 1. Setup SUPER_ADMIN + OPERATOR + AUDITOR accounts on Authority
+      const setupJson = await (
+        await fetch(`${baseUrl}/api/v1/licensing/admin/auth/setup`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            username: 'junaid_super',
+            fullName: 'Junaid Super Admin',
+            password: 'SuperAdminPassword!2026'
+          })
+        })
+      ).json();
+      const superToken: string = setupJson.data.token;
+
+      await fetch(`${baseUrl}/api/v1/licensing/admin/auth/users`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${superToken}` },
+        body: JSON.stringify({
+          username: 'tier1_operator',
+          fullName: 'Tier 1 Operator',
+          password: 'OperatorPassword!2026',
+          role: 'OPERATOR'
+        })
+      });
+      const opToken: string = (
+        await (
+          await fetch(`${baseUrl}/api/v1/licensing/admin/auth/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: 'tier1_operator', password: 'OperatorPassword!2026' })
+          })
+        ).json()
+      ).data.token;
+
+      // 2. Create Customer A (Boutique) with 2 independent POS terminals + Customer B (for cross-license guardrail test)
+      const custA = (
+        await (
+          await fetch(`${baseUrl}/api/v1/licensing/admin/customers`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${superToken}` },
+            body: JSON.stringify({ name: 'Rtx 5070 Store', email: 'rtx@store.pk', phone: '03001112233', city: 'Islamabad' })
+          })
+        ).json()
+      ).data;
+      const bizA = (
+        await (
+          await fetch(`${baseUrl}/api/v1/licensing/admin/businesses`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${superToken}` },
+            body: JSON.stringify({ customerId: custA.id, name: 'Rtx 5070 Flagship', vertical: 'boutique' })
+          })
+        ).json()
+      ).data;
+      const licA = (
+        await (
+          await fetch(`${baseUrl}/api/v1/licensing/admin/licenses`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${superToken}` },
+            body: JSON.stringify({
+              customerId: custA.id,
+              businessId: bizA.id,
+              plan: 'professional',
+              expiresAt: '2029-12-31T23:59:59.000Z',
+              maxDevices: 3,
+              maxBranches: 1,
+              maxUsers: 5,
+              businessType: 'boutique'
+            })
+          })
+        ).json()
+      ).data.license;
+
+      const actT1 = (
+        await (
+          await fetch(`${baseUrl}/api/v1/licensing/activate`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              licenseKey: licA.licenseKey,
+              deviceId: 'POS-RTX-TERM-01',
+              deviceName: 'Main Counter 1',
+              platform: 'win32',
+              appVersion: '1.0.0'
+            })
+          })
+        ).json()
+      ).data;
+
+      const actT2 = (
+        await (
+          await fetch(`${baseUrl}/api/v1/licensing/activate`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              licenseKey: licA.licenseKey,
+              deviceId: 'POS-RTX-TERM-02',
+              deviceName: 'Side Counter 2',
+              platform: 'win32',
+              appVersion: '1.0.0'
+            })
+          })
+        ).json()
+      ).data;
+
+      // Initialize two COMPLETELY INDEPENDENT encrypted vaults with DIFFERENT machine DPAPI keys!
+      const vault1 = new PosSecureVaultManager(dirT1, createMockDpapiSafeStorage());
+      const creds1 = vault1.resolveVaultCredentials(licA.id, bizA.id);
+      const db1 = new DatabaseManager(creds1.dbPath, {
+        encryptionKey: creds1.encryptionKey,
+        licenseId: licA.id,
+        businessId: bizA.id,
+        dbIdentityId: creds1.dbIdentityId,
+        terminalId: 'POS-RTX-TERM-01'
+      });
+
+      const vault2 = new PosSecureVaultManager(dirT2, createMockDpapiSafeStorage());
+      const creds2 = vault2.resolveVaultCredentials(licA.id, bizA.id);
+      const db2 = new DatabaseManager(creds2.dbPath, {
+        encryptionKey: creds2.encryptionKey,
+        licenseId: licA.id,
+        businessId: bizA.id,
+        dbIdentityId: creds2.dbIdentityId,
+        terminalId: 'POS-RTX-TERM-02'
+      });
+
+      const seeded1 = seedBaseStoreAndAdmin(db1.getRawDb(), 'store_rtx_1', licA.id, bizA.id, bizA.name);
+      seedBaseStoreAndAdmin(db2.getRawDb(), 'store_rtx_1', licA.id, bizA.id, bizA.name);
+
+      // Seed a product on Terminal 1 with a wrong price (Rs. 9,999 instead of Rs. 4,500) + initial stock 50
+      const prodRepo1 = new ProductRepository(db1.getRawDb());
+      const invRepo1 = new InventoryRepository(db1.getRawDb());
+      const wrongProd = prodRepo1.createProduct({
+        storeId: seeded1.storeId,
+        sku: 'RTX-JACKET-01',
+        barcode: '8964000991122',
+        name: 'Winter Leather Jacket',
+        costPriceCents: 250000,
+        sellingPriceCents: 999900, // Wrong price reported by customer!
+        taxType: TaxType.EXCLUSIVE,
+        isActive: true
+      } as any);
+      invRepo1.adjustStock({
+        storeId: seeded1.storeId,
+        productId: wrongProd.id,
+        quantityDelta: 50,
+        reason: 'Opening stock',
+        userId: seeded1.userId
+      });
+
+      const makeUpdateMgr = (dbMgr: DatabaseManager, creds: typeof creds1, dir: string) =>
+        new DesktopUpdateManager({
+          currentVersion: '1.0.0',
+          userDataDir: dir,
+          getAuthorityUrl: () => baseUrl,
+          getTrustedPublicKeys: () => actT1.publicKeys,
+          getDatabasePath: () => dbMgr.getDatabaseFilePath(),
+          getBackupsDir: () => creds.backupsDir,
+          getActiveLicenseIdentity: () => ({
+            licenseId: licA.id,
+            businessId: bizA.id,
+            dbIdentityId: dbMgr.getDbIdentityId()
+          }),
+          createEncryptedSnapshot: (dest, reason) => dbMgr.createEncryptedSnapshotFile(dest, reason),
+          verifyAndDecryptSnapshot: (snapPath) => dbMgr.verifyAndDecryptInternalSnapshot(snapPath),
+          serializeDatabaseForExport: () => dbMgr.serializeForAuthorizedExport(),
+          restoreFromValidatedBytes: (bytes, meta) => dbMgr.atomicRestoreFromValidatedBytes(bytes, meta)
+        });
+
+      const updMgr1 = makeUpdateMgr(db1, creds1, dirT1);
+      const updMgr2 = makeUpdateMgr(db2, creds2, dirT2);
+
+      const makeDiagMgr = (
+        dbMgr: DatabaseManager,
+        vault: PosSecureVaultManager,
+        updMgr: DesktopUpdateManager,
+        terminalId: string,
+        syncToken: string,
+        dir: string
+      ) =>
+        new PosDiagnosticManager({
+          getDbManager: () => dbMgr,
+          getSecureVault: () => vault,
+          getContext: () => ({
+            licenseId: licA.id,
+            businessId: bizA.id,
+            businessName: bizA.name,
+            storeId: seeded1.storeId,
+            terminalId,
+            appVersion: '1.0.0',
+            authorityUrl: baseUrl,
+            syncToken,
+            logFilePath: path.join(dir, 'app.log'),
+            trustedKeys: actT1.publicKeys,
+            getSyncSummary: () => ({ isMeshConnected: true, pendingCount: 0 }),
+            applyAuthoritativeDatabaseRepair: (rp) =>
+              applyAuthoritativeRepairWithPostPullMerge({
+                getDbManager: () => dbMgr,
+                repairId: rp.repairId,
+                sqliteBytes: rp.sqliteBytes,
+                preserveRecentTransactions: rp.preserveRecentTransactions,
+                sourceGrantPulledAt: rp.sourceGrantPulledAt,
+                reason: rp.reason,
+                issuedBy: rp.issuedBy,
+                createSafetySnapshot: (tag) => updMgr.createDatabaseBackup(tag),
+                performAtomicSwap: (bytes, meta) => {
+                  dbMgr.atomicRestoreFromValidatedBytes(bytes, meta);
+                  enqueueLocalStateBackfill(dbMgr.getRawDb(), licA.id, seeded1.storeId);
+                }
+              })
+          })
+        });
+
+      const diag1 = makeDiagMgr(db1, vault1, updMgr1, 'POS-RTX-TERM-01', actT1.syncToken, dirT1);
+      const diag2 = makeDiagMgr(db2, vault2, updMgr2, 'POS-RTX-TERM-02', actT2.syncToken, dirT2);
+
+      // 3. RBAC Loophole Check: non-SUPER_ADMIN (OPERATOR) MUST NOT be able to pull full .sqlite DB!
+      const opGrantAttempt = await fetch(`${baseUrl}/api/v1/licensing/admin/remote-inspect`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${opToken}` },
+        body: JSON.stringify({
+          licenseId: licA.id,
+          deviceId: 'POS-RTX-TERM-01',
+          grantMode: 'FULL_SQLITE_PULL',
+          reason: 'Unauthorized operator attempt'
+        })
+      });
+      assert.equal(opGrantAttempt.status, 403, 'Only SUPER_ADMIN may issue remote full SQLite pull grants');
+
+      // 4. SUPER_ADMIN clicks "Pull Full .sqlite DB" for POS-RTX-TERM-01
+      const grantRes = await fetch(`${baseUrl}/api/v1/licensing/admin/remote-inspect`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${superToken}` },
+        body: JSON.stringify({
+          licenseId: licA.id,
+          deviceId: 'POS-RTX-TERM-01',
+          grantMode: 'FULL_SQLITE_PULL',
+          reason: 'Customer reported wrong price & stock discrepancy on RTX-JACKET-01'
+        })
+      });
+      assert.equal(grantRes.status, 201);
+      const createdGrant = (await grantRes.json()).data;
+      assert.equal(createdGrant.grantMode, 'FULL_SQLITE_PULL');
+
+      // Missing X-Billmate-Sync-Token spoof attempt on /remote-inspect/respond MUST be blocked (403)!
+      const spoofRespond = await fetch(`${baseUrl}/api/v1/diagnostics/remote-inspect/respond`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          grantId: createdGrant.grantId,
+          licenseId: licA.id,
+          deviceId: 'POS-RTX-TERM-01',
+          tables: {}
+        })
+      });
+      assert.equal(spoofRespond.status, 403, 'Missing X-Billmate-Sync-Token must be blocked');
+
+      // Terminal 1 polls & automatically uploads decrypted SQLite binary!
+      await diag1.flushTelemetryToAuthority();
+
+      // OPERATOR attempting to view /tables or download .sqlite MUST be blocked (403)!
+      const opDownloadAttempt = await fetch(
+        `${baseUrl}/api/v1/licensing/admin/remote-inspect/${createdGrant.grantId}/download-sqlite`,
+        { headers: { Authorization: `Bearer ${opToken}` } }
+      );
+      assert.equal(opDownloadAttempt.status, 403);
+
+      // 5. SUPER_ADMIN inspects Visual Table Explorer (/tables) -> sees real tables & masked pin_hash!
+      const tablesJson = (
+        await (
+          await fetch(`${baseUrl}/api/v1/licensing/admin/remote-inspect/${createdGrant.grantId}/tables`, {
+            headers: { Authorization: `Bearer ${superToken}` }
+          })
+        ).json()
+      ).data;
+      assert.equal(tablesJson.hasSqliteBinary, true);
+      const productsTable = tablesJson.tables.find((t: any) => t.name === 'products');
+      assert.ok(productsTable);
+      assert.equal(productsTable.rows.find((r: any) => r.sku === 'RTX-JACKET-01')?.selling_price_cents, 999900);
+      const usersTable = tablesJson.tables.find((t: any) => t.name === 'users');
+      assert.equal(usersTable.rows[0].pin_hash, '[HASHED]', 'Visual table preview must mask pin_hash');
+
+      // 6. SUPER_ADMIN clicks "Download .sqlite" -> opens it directly as a standard SQLite 3 file (just like DB Browser for SQLite)!
+      const dlRes = await fetch(
+        `${baseUrl}/api/v1/licensing/admin/remote-inspect/${createdGrant.grantId}/download-sqlite`,
+        { headers: { Authorization: `Bearer ${superToken}` } }
+      );
+      assert.equal(dlRes.status, 200);
+      const downloadedSqliteBuf = Buffer.from(await dlRes.arrayBuffer());
+      assert.equal(isPlaintextSqliteBuffer(downloadedSqliteBuf), true, 'Downloaded .sqlite must be ready-to-open standard SQLite 3');
+
+      // 7. WHILE SUPER_ADMIN IS EDITING THE .SQLITE FILE ON THEIR PC, Cashier on Terminal 1 rings up a LIVE SALE (qty = 3)!
+      await new Promise((r) => setTimeout(r, 25)); // Ensure sale created_at > sourceGrant.fulfilledAt
+      const saleRepo1 = new SaleRepository(db1);
+      const liveSaleDuringEdit = saleRepo1.createSale({
+        storeId: seeded1.storeId,
+        registerId: seeded1.registerId,
+        sessionId: '',
+        userId: seeded1.userId,
+        originTerminalId: 'POS-RTX-TERM-01',
+        items: [
+          {
+            productId: wrongProd.id,
+            quantity: 3,
+            unitPriceCents: 999900,
+            discountCents: 0,
+            taxRatePercentage: 0
+          }
+        ],
+        payments: [{ method: PaymentMethod.CASH, amountCents: 2999700 }],
+        discountCents: 0
+      } as any);
+      assert.ok(liveSaleDuringEdit.sale.invoiceNumber);
+
+      // 8. SUPER_ADMIN opens the downloaded .sqlite file on disk (even in WAL mode, simulating DB Browser for SQLite!)
+      //    and fixes selling_price_cents from 999900 -> 450000 WITHOUT manually touching updated_at!
+      const editedFilePath = path.join(dirEdit, 'repaired-in-db-browser.sqlite');
+      fs.writeFileSync(editedFilePath, downloadedSqliteBuf);
+      const dbBrowserSim = new DatabaseSync(editedFilePath);
+      dbBrowserSim.exec('PRAGMA journal_mode = WAL;');
+      dbBrowserSim.prepare(`UPDATE products SET selling_price_cents = 450000 WHERE sku = 'RTX-JACKET-01'`).run();
+      dbBrowserSim.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+      dbBrowserSim.close();
+      const repairedBytesFromDisk = fs.readFileSync(editedFilePath);
+
+      // 9. Cross-License Safety Guardrail Check: attempting to upload a foreign license's SQLite file MUST be rejected (400 DB_OWNERSHIP_MISMATCH)!
+      const foreignMem = new DatabaseManager(':memory:', { licenseId: 'lic_totally_different_customer', businessId: 'biz_foreign' });
+      seedBaseStoreAndAdmin(foreignMem.getRawDb(), 'store_for_1', 'lic_totally_different_customer', 'biz_foreign', 'Other Shop');
+      const foreignBytes = Buffer.from(foreignMem.serializeForAuthorizedExport());
+      foreignMem.close();
+
+      const wrongLicensePush = await fetch(`${baseUrl}/api/v1/licensing/admin/remote-repairs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${superToken}` },
+        body: JSON.stringify({
+          licenseId: licA.id,
+          targetDeviceId: 'POS-RTX-TERM-01',
+          scope: 'ALL_LICENSE_TERMINALS',
+          reason: 'Accidental wrong file selection',
+          sqliteBase64: foreignBytes.toString('base64')
+        })
+      });
+      assert.equal(wrongLicensePush.status, 400, 'Cross-license SQLite upload must be blocked before signing');
+      const wrongLicJson = await wrongLicensePush.json();
+      assert.equal(wrongLicJson.code, 'DB_OWNERSHIP_MISMATCH');
+
+      // 10. Forged signature check: POS terminal MUST reject an unsigned/forged BILLMATE-DB-REPAIR-V1 artifact!
+      const forgedRepairAccepted = await diag1.verifyAndApplyRemoteDatabaseRepair(
+        {
+          kid: 'bmt_key_2026_01',
+          payload: {
+            typ: 'BILLMATE-DB-REPAIR-V1',
+            repairId: 'rep_forged_999',
+            licenseId: licA.id,
+            targetDeviceId: 'POS-RTX-TERM-01',
+            scope: 'ALL_LICENSE_TERMINALS',
+            sha256: crypto.createHash('sha256').update(repairedBytesFromDisk).digest('hex'),
+            sizeBytes: repairedBytesFromDisk.length,
+            preserveRecentTransactions: true,
+            sourceGrantPulledAt: null,
+            reason: 'Forged repair',
+            issuedBy: 'attacker',
+            issuedAt: new Date().toISOString(),
+            expiresAt: new Date(Date.now() + 3600000).toISOString()
+          },
+          signature: 'forged_bad_signature_bytes'
+        },
+        baseUrl,
+        { 'Content-Type': 'application/json', 'X-Billmate-Sync-Token': actT1.syncToken }
+      );
+      assert.equal(forgedRepairAccepted, false, 'Forged Ed25519 repair signature must be rejected');
+
+      // 11. SUPER_ADMIN pushes the repaired .sqlite to ALL_LICENSE_TERMINALS with preserveRecentTransactions = true!
+      const pushRepairRes = await fetch(`${baseUrl}/api/v1/licensing/admin/remote-repairs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${superToken}` },
+        body: JSON.stringify({
+          licenseId: licA.id,
+          targetDeviceId: 'POS-RTX-TERM-01',
+          scope: 'ALL_LICENSE_TERMINALS',
+          preserveRecentTransactions: true,
+          sourceGrantId: createdGrant.grantId,
+          reason: 'Corrected RTX-JACKET-01 selling price to Rs. 4,500',
+          sqliteBase64: repairedBytesFromDisk.toString('base64')
+        })
+      });
+      assert.equal(pushRepairRes.status, 201);
+      const queuedRepair = (await pushRepairRes.json()).data;
+      assert.equal(queuedRepair.deliveries.length, 2, 'Repair must queue delivery to both active terminals on the license');
+
+      // 12. Both Terminal 1 and Terminal 2 poll Authority -> apply signed repair + re-seal cross-machine HMAC audit chain!
+      await diag1.flushTelemetryToAuthority();
+      await diag2.flushTelemetryToAuthority();
+
+      // Run one Central Sync Relay cycle so Terminal 1's post-pull live sale (INV-LIVE-DURING-EDIT-001) also replicates to Terminal 2!
+      const worker1 = new SyncWorker(db1.getRawDb(), {
+        terminalId: 'POS-RTX-TERM-01',
+        storeId: seeded1.storeId,
+        licenseId: licA.id,
+        syncToken: actT1.syncToken,
+        cloudSyncUrl: baseUrl,
+        clock: new LamportClock('POS-RTX-TERM-01')
+      });
+      const worker2 = new SyncWorker(db2.getRawDb(), {
+        terminalId: 'POS-RTX-TERM-02',
+        storeId: seeded1.storeId,
+        licenseId: licA.id,
+        syncToken: actT2.syncToken,
+        cloudSyncUrl: baseUrl,
+        clock: new LamportClock('POS-RTX-TERM-02')
+      });
+      await worker1.syncTick();
+      await worker2.syncTick();
+
+      // Verify Terminal 1: has repaired price (450000), preserved live sale, stock = 47 (50 - 3), safety backup created, and 100% valid DB integrity!
+      const t1Price = (db1.getRawDb().prepare(`SELECT selling_price_cents FROM products WHERE sku = 'RTX-JACKET-01'`).get() as any)?.selling_price_cents;
+      const t1LiveSale = db1.getRawDb().prepare(`SELECT invoice_number FROM sales WHERE id = ?`).get(liveSaleDuringEdit.sale.id) as any;
+      const t1Stock = (db1.getRawDb().prepare(`SELECT current_stock FROM inventory_levels WHERE product_id = ? AND variant_id IS NULL`).get(wrongProd.id) as any)?.current_stock;
+      assert.equal(t1Price, 450000);
+      assert.equal(t1LiveSale?.invoice_number, liveSaleDuringEdit.sale.invoiceNumber);
+      assert.equal(t1Stock, 47);
+      assert.equal(db1.verifyDatabaseIntegrity().valid, true, 'Terminal 1 HMAC seal & audit chain must remain 100% valid');
+      assert.ok(updMgr1.listBackups().some((b) => b.reason.startsWith('pre-authority-repair-')));
+
+      // Verify Terminal 2 (DIFFERENT machine DPAPI key!): ALSO has repaired price (450000), synced live sale, exact same stock = 47, AND 100% valid re-sealed DB integrity!
+      const t2Price = (db2.getRawDb().prepare(`SELECT selling_price_cents FROM products WHERE sku = 'RTX-JACKET-01'`).get() as any)?.selling_price_cents;
+      const t2LiveSale = db2.getRawDb().prepare(`SELECT invoice_number FROM sales WHERE id = ?`).get(liveSaleDuringEdit.sale.id) as any;
+      const t2Stock = (db2.getRawDb().prepare(`SELECT current_stock FROM inventory_levels WHERE product_id = ? AND variant_id IS NULL`).get(wrongProd.id) as any)?.current_stock;
+      assert.equal(t2Price, 450000);
+      assert.equal(t2LiveSale?.invoice_number, liveSaleDuringEdit.sale.invoiceNumber, 'Live sale rung up during edit must also converge to Terminal 2');
+      assert.equal(t2Stock, 47, 'Terminal 1 and Terminal 2 stock must converge to the exact single unit (47)');
+      assert.equal(
+        db2.verifyDatabaseIntegrity().valid,
+        true,
+        'Terminal 2 (with independent DPAPI key) must cleanly re-seal integrity_audit_chain with zero false-positive tamper errors'
+      );
+
+      // Verify Authority Portal shows repair status === COMPLETED with both deliveries APPLIED!
+      const repairsList = (
+        await (
+          await fetch(`${baseUrl}/api/v1/licensing/admin/remote-repairs?licenseId=${licA.id}`, {
+            headers: { Authorization: `Bearer ${superToken}` }
+          })
+        ).json()
+      ).data;
+      const completedRepair = repairsList.find((r: any) => r.repairId === queuedRepair.repairId);
+      assert.equal(completedRepair.status, 'APPLIED');
+      assert.equal(completedRepair.deliveries.every((d: any) => d.status === 'APPLIED'), true);
+
+      // 13. Verify Software Update origin policy: allows terminal's own bound HTTP VPS origin, still blocks arbitrary untrusted HTTP domains!
+      const vpsBoundUpdater = new DesktopUpdateManager({
+        currentVersion: '1.0.0',
+        userDataDir: dirEdit,
+        getAuthorityUrl: () => 'http://161.97.163.157:4000',
+        getTrustedPublicKeys: () => actT1.publicKeys
+      });
+      // Bound VPS origin HTTP URL is accepted cleanly:
+      vpsBoundUpdater.saveSettings({ customUpdateUrl: 'http://161.97.163.157:4000/api/v1/updates/latest' });
+      // Arbitrary third-party HTTP URL is strictly rejected:
+      assert.throws(
+        () => vpsBoundUpdater.saveSettings({ customUpdateUrl: 'http://evil-third-party.example.com/manifest' }),
+        /Remote public update servers must use secure HTTPS/i
+      );
+
+      db1.close();
+      db2.close();
+    } finally {
+      await server.close();
+      fs.rmSync(dirT1, { recursive: true, force: true });
+      fs.rmSync(dirT2, { recursive: true, force: true });
+      fs.rmSync(dirEdit, { recursive: true, force: true });
     }
   });
 });
