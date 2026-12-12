@@ -1014,7 +1014,7 @@ export class AuthorityDiagnosticsRepository {
 
   /**
    * Builds a clean, structured spreadsheet-style table preview for the Authority Portal UI
-   * so Super Admin can browse real columns & rows visually (or download the .sqlite file for DB Browser for SQLite).
+   * so Super Admin can browse AND inline-edit real columns & rows visually without downloading any file.
    */
   public inspectGrantTablesStructured(grantId: string): {
     grantId: string;
@@ -1022,8 +1022,25 @@ export class AuthorityDiagnosticsRepository {
     sqliteSizeBytes: number | null;
     dbIdentityId: string | null;
     databaseIntegrity: any;
-    tables: Array<{ name: string; totalCount: number; columns: string[]; rows: Record<string, unknown>[] }>;
+    tables: Array<{
+      name: string;
+      totalCount: number;
+      primaryKeyColumn: string | null;
+      editable: boolean;
+      columns: string[];
+      rows: Record<string, unknown>[];
+    }>;
   } | null {
+    const NON_EDITABLE_SYSTEM_TABLES = new Set(['integrity_audit_chain', 'schema_migrations']);
+    const inferPk = (cols: string[], pragmaCols?: Array<{ name: string; pk?: number }>): string | null => {
+      const pragmaPk = pragmaCols?.find((c) => Number(c.pk || 0) === 1)?.name;
+      if (pragmaPk) return pragmaPk;
+      for (const candidate of ['id', 'trace_id', 'grant_id', 'repair_id', 'store_id', 'key', 'seq']) {
+        if (cols.includes(candidate)) return candidate;
+      }
+      return cols[0] || null;
+    };
+
     const grant = this.getRemoteDiagnosticGrant(grantId);
     if (!grant) return null;
 
@@ -1037,14 +1054,29 @@ export class AuthorityDiagnosticsRepository {
             .prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC`)
             .all() as Array<{ name: string }>;
 
-          const tables: Array<{ name: string; totalCount: number; columns: string[]; rows: Record<string, unknown>[] }> = [];
+          const tables: Array<{
+            name: string;
+            totalCount: number;
+            primaryKeyColumn: string | null;
+            editable: boolean;
+            columns: string[];
+            rows: Record<string, unknown>[];
+          }> = [];
           for (const { name } of tblRows) {
             if (!/^[a-zA-Z0-9_]+$/.test(name)) continue;
             try {
               const cnt = Number((mem.prepare(`SELECT COUNT(*) as c FROM ${name}`).get() as any)?.c || 0);
-              const colInfo = mem.prepare(`PRAGMA table_info(${name})`).all() as Array<{ name: string }>;
+              const colInfo = mem.prepare(`PRAGMA table_info(${name})`).all() as Array<{ name: string; pk?: number }>;
               const columns = colInfo.map((c) => c.name);
-              const rawRows = mem.prepare(`SELECT * FROM ${name} ORDER BY rowid DESC LIMIT 120`).all() as Record<string, unknown>[];
+              const primaryKeyColumn = inferPk(columns, colInfo);
+              let rawRows: Record<string, unknown>[];
+              try {
+                rawRows = mem
+                  .prepare(`SELECT rowid AS _bmt_rowid, * FROM ${name} ORDER BY rowid DESC LIMIT 200`)
+                  .all() as Record<string, unknown>[];
+              } catch {
+                rawRows = mem.prepare(`SELECT * FROM ${name} LIMIT 200`).all() as Record<string, unknown>[];
+              }
               const safeRows = rawRows.map((row) => {
                 const copy: Record<string, unknown> = {};
                 for (const [k, v] of Object.entries(row)) {
@@ -1052,7 +1084,14 @@ export class AuthorityDiagnosticsRepository {
                 }
                 return copy;
               });
-              tables.push({ name, totalCount: cnt, columns, rows: safeRows });
+              tables.push({
+                name,
+                totalCount: cnt,
+                primaryKeyColumn,
+                editable: !NON_EDITABLE_SYSTEM_TABLES.has(name),
+                columns,
+                rows: safeRows
+              });
             } catch {
               // Skip unreadable virtual/system table
             }
@@ -1071,14 +1110,17 @@ export class AuthorityDiagnosticsRepository {
       }
     }
 
-    // Fallback for SCOPED_TABLES JSON payload
+    // Fallback for SCOPED_TABLES JSON payload (still supports inline cell editing via BILLMATE-DB-CELL-PATCH-V1!)
     const rawTables = grant.responsePayload?.tables || {};
     const tables = Object.entries(rawTables).map(([name, rowsVal]) => {
       const rows = Array.isArray(rowsVal) ? (rowsVal as Record<string, unknown>[]) : [];
-      const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
+      const columns = rows.length > 0 ? Object.keys(rows[0]).filter((c) => c !== '_bmt_rowid') : [];
+      const primaryKeyColumn = inferPk(columns);
       return {
         name,
         totalCount: rows.length,
+        primaryKeyColumn,
+        editable: !NON_EDITABLE_SYSTEM_TABLES.has(name) && Boolean(primaryKeyColumn),
         columns,
         rows
       };
@@ -1091,6 +1133,262 @@ export class AuthorityDiagnosticsRepository {
       dbIdentityId: grant.responsePayload?.dbIdentityId || null,
       databaseIntegrity: grant.responsePayload?.databaseIntegrity || null,
       tables
+    };
+  }
+
+  /**
+   * Applies inline row/cell edits submitted directly from the Portal's Browse Tables editor:
+   * - If the grant holds a full decrypted .sqlite image (`hasSqliteBinary === true`), mutates the SQLite
+   *   database directly on the VPS inside an ACID transaction, validates `PRAGMA quick_check` + license ownership,
+   *   updates the stored grant snapshot so Browse Tables shows the saved edits immediately, and returns the
+   *   validated full SQLite bytes ready to sign as `BILLMATE-DB-REPAIR-V1`.
+   * - If the grant holds a scoped JSON table preview (`hasSqliteBinary === false`), validates & sanitizes the
+   *   parameterized row mutations, updates the stored JSON preview, and returns `mode: 'CELL_PATCH'` ready to
+   *   sign as `BILLMATE-DB-CELL-PATCH-V1`.
+   */
+  public applyInlineMutationsToGrant(
+    grantId: string,
+    rawMutations: Array<{
+      op: 'UPDATE' | 'DELETE';
+      table: string;
+      rowid?: number;
+      matchColumn?: string;
+      matchValue?: string | number | null;
+      changes?: Record<string, string | number | null>;
+    }>
+  ):
+    | {
+        mode: 'FULL_SQLITE_REPAIR';
+        grant: any;
+        normalizedBytes: Buffer;
+        sha256: string;
+        sizeBytes: number;
+        tableCounts: Record<string, number>;
+        appliedCount: number;
+      }
+    | {
+        mode: 'CELL_PATCH';
+        grant: any;
+        sanitizedMutations: Array<{
+          op: 'UPDATE' | 'DELETE';
+          table: string;
+          matchColumn: string;
+          matchValue: string | number | null;
+          changes?: Record<string, string | number | null>;
+        }>;
+        appliedCount: number;
+      } {
+    const BLOCKED_TABLES = new Set(['integrity_audit_chain', 'schema_migrations']);
+    const IDENT_RE = /^[a-zA-Z0-9_]+$/;
+
+    const grant = this.getRemoteDiagnosticGrant(grantId);
+    if (!grant) {
+      const err: any = new Error(`Diagnostic grant '${grantId}' not found.`);
+      err.code = 'GRANT_NOT_FOUND';
+      throw err;
+    }
+    if (!Array.isArray(rawMutations) || rawMutations.length === 0) {
+      const err: any = new Error('At least one cell edit or row deletion is required.');
+      err.code = 'EMPTY_MUTATIONS';
+      throw err;
+    }
+
+    if (grant.hasSqliteBinary) {
+      const buf = this.readBinaryBlob(`grant_${grantId}`);
+      if (!buf) {
+        const err: any = new Error('Stored SQLite image could not be loaded for this grant.');
+        err.code = 'SQLITE_BINARY_NOT_AVAILABLE';
+        throw err;
+      }
+
+      const mem = new DatabaseSync(':memory:');
+      let mutatedBytes: Buffer;
+      let appliedCount = 0;
+      const nowIso = new Date().toISOString();
+
+      try {
+        mem.deserialize(normalizeSqliteBufferForMemory(buf));
+        mem.exec('BEGIN IMMEDIATE;');
+        try {
+          for (const mut of rawMutations) {
+            if (!mut || !IDENT_RE.test(mut.table || '') || mut.table.startsWith('sqlite_') || BLOCKED_TABLES.has(mut.table)) {
+              throw new Error(`Table "${mut?.table || ''}" cannot be modified inline.`);
+            }
+            const colInfo = mem.prepare(`PRAGMA table_info(${mut.table})`).all() as Array<{ name: string; type?: string }>;
+            if (colInfo.length === 0) {
+              throw new Error(`Table "${mut.table}" does not exist in customer SQLite database.`);
+            }
+            const validCols = new Map(colInfo.map((c) => [c.name, (c.type || '').toUpperCase()]));
+
+            const hasValidRowId = typeof mut.rowid === 'number' && Number.isFinite(mut.rowid);
+            const hasValidMatchCol = Boolean(mut.matchColumn && IDENT_RE.test(mut.matchColumn) && validCols.has(mut.matchColumn));
+            if (!hasValidRowId && !hasValidMatchCol) {
+              throw new Error(`Row identifier (rowid or valid primary key) is required to update "${mut.table}".`);
+            }
+
+            const whereSql = hasValidRowId
+              ? 'rowid = ?'
+              : mut.matchValue === null
+                ? `${mut.matchColumn} IS NULL`
+                : `${mut.matchColumn} = ?`;
+            const whereArgs = hasValidRowId
+              ? [mut.rowid!]
+              : mut.matchValue === null
+                ? []
+                : [mut.matchValue!];
+
+            if (mut.op === 'DELETE') {
+              const delRes = mem.prepare(`DELETE FROM ${mut.table} WHERE ${whereSql}`).run(...whereArgs);
+              appliedCount += Number(delRes.changes || 0);
+              continue;
+            }
+
+            const rawChanges = mut.changes || {};
+            const setClauses: string[] = [];
+            const setValues: Array<string | number | null> = [];
+
+            for (const [col, rawVal] of Object.entries(rawChanges)) {
+              if (col === '_bmt_rowid') continue;
+              if (!IDENT_RE.test(col) || !validCols.has(col)) {
+                throw new Error(`Column "${col}" does not exist on table "${mut.table}".`);
+              }
+              // Never overwrite a masked password/PIN hash with the UI placeholder '[HASHED]' or '[REDACTED]'
+              if (rawVal === '[HASHED]' || rawVal === '[REDACTED]') {
+                continue;
+              }
+              const colType = validCols.get(col) || '';
+              let coerced: string | number | null = rawVal as any;
+              if (rawVal !== null && typeof rawVal === 'string') {
+                if (rawVal.trim().toUpperCase() === 'NULL') {
+                  coerced = null;
+                } else if (/(INT|REAL|NUMERIC|FLOAT|DOUBLE)/.test(colType) && rawVal.trim() !== '' && !Number.isNaN(Number(rawVal))) {
+                  coerced = Number(rawVal);
+                }
+              }
+              setClauses.push(`${col} = ?`);
+              setValues.push(coerced);
+            }
+
+            if (setClauses.length === 0) continue;
+
+            if (validCols.has('updated_at') && !Object.prototype.hasOwnProperty.call(rawChanges, 'updated_at')) {
+              setClauses.push('updated_at = ?');
+              setValues.push(nowIso);
+            }
+
+            const updRes = mem
+              .prepare(`UPDATE ${mut.table} SET ${setClauses.join(', ')} WHERE ${whereSql}`)
+              .run(...setValues, ...whereArgs);
+            appliedCount += Number(updRes.changes || 0);
+          }
+          mem.exec('COMMIT;');
+        } catch (txErr) {
+          try { mem.exec('ROLLBACK;'); } catch { /* ignore */ }
+          throw txErr;
+        }
+        mutatedBytes = Buffer.from(mem.serialize());
+      } finally {
+        mem.close();
+      }
+
+      const validated = this.validateUploadedRepairSqlite(mutatedBytes, grant.licenseId);
+      // Persist updated SQLite image back onto the grant so reopening Browse Tables reflects the edits right away!
+      this.saveBinaryBlob(`grant_${grantId}`, validated.normalizedBytes);
+      this.db
+        .prepare('UPDATE authority_remote_diagnostic_grants SET sqlite_size_bytes = ?, sqlite_sha256 = ? WHERE grant_id = ?')
+        .run(validated.sizeBytes, validated.sha256, grantId);
+
+      return {
+        mode: 'FULL_SQLITE_REPAIR',
+        grant,
+        normalizedBytes: validated.normalizedBytes,
+        sha256: validated.sha256,
+        sizeBytes: validated.sizeBytes,
+        tableCounts: validated.tableCounts,
+        appliedCount
+      };
+    }
+
+    // Scoped JSON preview mode (no full .sqlite binary stored on grant -> validate & build signed BILLMATE-DB-CELL-PATCH-V1)
+    const sanitizedMutations: Array<{
+      op: 'UPDATE' | 'DELETE';
+      table: string;
+      matchColumn: string;
+      matchValue: string | number | null;
+      changes?: Record<string, string | number | null>;
+    }> = [];
+
+    const updatedPayload = grant.responsePayload ? JSON.parse(JSON.stringify(grant.responsePayload)) : { tables: {} };
+    if (!updatedPayload.tables) updatedPayload.tables = {};
+
+    for (const mut of rawMutations) {
+      if (!mut || !IDENT_RE.test(mut.table || '') || mut.table.startsWith('sqlite_') || BLOCKED_TABLES.has(mut.table)) {
+        throw new Error(`Table "${mut?.table || ''}" cannot be modified inline.`);
+      }
+      if (!mut.matchColumn || !IDENT_RE.test(mut.matchColumn) || mut.matchValue === undefined || mut.matchValue === '') {
+        throw new Error(`Primary key column is required to patch table "${mut.table}".`);
+      }
+
+      if (mut.op === 'DELETE') {
+        sanitizedMutations.push({
+          op: 'DELETE',
+          table: mut.table,
+          matchColumn: mut.matchColumn,
+          matchValue: mut.matchValue
+        });
+        if (Array.isArray(updatedPayload.tables[mut.table])) {
+          updatedPayload.tables[mut.table] = updatedPayload.tables[mut.table].filter(
+            (r: any) => String(r?.[mut.matchColumn!]) !== String(mut.matchValue)
+          );
+        }
+        continue;
+      }
+
+      const cleanChanges: Record<string, string | number | null> = {};
+      for (const [col, rawVal] of Object.entries(mut.changes || {})) {
+        if (col === '_bmt_rowid') continue;
+        if (!IDENT_RE.test(col)) {
+          throw new Error(`Invalid column identifier "${col}".`);
+        }
+        if (rawVal === '[HASHED]' || rawVal === '[REDACTED]') continue;
+        if (typeof rawVal === 'string' && rawVal.trim().toUpperCase() === 'NULL') {
+          cleanChanges[col] = null;
+        } else if (typeof rawVal === 'string' && rawVal.trim() !== '' && /^-?\d+(\.\d+)?$/.test(rawVal.trim()) && /(_cents|_qty|_stock|_count|_points|^is_|^has_|^prevent_)/.test(col)) {
+          cleanChanges[col] = Number(rawVal.trim());
+        } else {
+          cleanChanges[col] = rawVal as any;
+        }
+      }
+      if (Object.keys(cleanChanges).length === 0) continue;
+
+      sanitizedMutations.push({
+        op: 'UPDATE',
+        table: mut.table,
+        matchColumn: mut.matchColumn,
+        matchValue: mut.matchValue,
+        changes: cleanChanges
+      });
+
+      if (Array.isArray(updatedPayload.tables[mut.table])) {
+        updatedPayload.tables[mut.table] = updatedPayload.tables[mut.table].map((r: any) =>
+          String(r?.[mut.matchColumn!]) === String(mut.matchValue) ? { ...r, ...cleanChanges } : r
+        );
+      }
+    }
+
+    if (sanitizedMutations.length === 0) {
+      throw new Error('No valid editable cell changes were submitted.');
+    }
+
+    this.db
+      .prepare('UPDATE authority_remote_diagnostic_grants SET response_payload_json = ? WHERE grant_id = ?')
+      .run(JSON.stringify(updatedPayload), grantId);
+
+    return {
+      mode: 'CELL_PATCH',
+      grant,
+      sanitizedMutations,
+      appliedCount: sanitizedMutations.length
     };
   }
 
@@ -1182,14 +1480,16 @@ export class AuthorityDiagnosticsRepository {
 
   public saveRemoteDbRepair(params: {
     signedRepair: { kid: string; payload: any; signature: string };
-    normalizedSqliteBytes: Buffer;
+    normalizedSqliteBytes?: Buffer;
     targetDeviceIds: string[];
     tableCounts: Record<string, number>;
     sourceGrantId?: string;
   }): any {
     const p = params.signedRepair.payload;
     const now = new Date().toISOString();
-    this.saveBinaryBlob(`repair_${p.repairId}`, params.normalizedSqliteBytes);
+    if (params.normalizedSqliteBytes) {
+      this.saveBinaryBlob(`repair_${p.repairId}`, params.normalizedSqliteBytes);
+    }
 
     this.db
       .prepare(`

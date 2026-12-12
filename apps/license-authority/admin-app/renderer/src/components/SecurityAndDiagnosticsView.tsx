@@ -12,6 +12,10 @@ import {
   Upload,
   Search,
   Table,
+  Edit3,
+  Trash2,
+  RotateCcw,
+  Send,
   X
 } from 'lucide-react';
 import { AuthorityApiClient } from '../api/authority-api.ts';
@@ -55,19 +59,48 @@ export const SecurityAndDiagnosticsView: React.FC<SecurityAndDiagnosticsViewProp
   const [grantMode, setGrantMode] = useState<'FULL_SQLITE_PULL' | 'SCOPED_TABLES'>('FULL_SQLITE_PULL');
   const [issuingGrant, setIssuingGrant] = useState(false);
 
-  // Visual Spreadsheet Table Explorer State
+  // Visual Spreadsheet Table Explorer & Inline Direct-Push Editor State
   const [exploringGrant, setExploringGrant] = useState<any | null>(null);
   const [explorerData, setExplorerData] = useState<{
     hasSqliteBinary: boolean;
     sqliteSizeBytes: number | null;
     dbIdentityId: string | null;
     databaseIntegrity: any;
-    tables: Array<{ name: string; totalCount: number; columns: string[]; rows: Record<string, unknown>[] }>;
+    tables: Array<{
+      name: string;
+      totalCount: number;
+      primaryKeyColumn?: string | null;
+      editable?: boolean;
+      columns: string[];
+      rows: Record<string, unknown>[];
+    }>;
   } | null>(null);
   const [activeTableName, setActiveTableName] = useState<string>('');
   const [tableRowSearch, setTableRowSearch] = useState<string>('');
   const [loadingExplorer, setLoadingExplorer] = useState(false);
   const [downloadingGrantId, setDownloadingGrantId] = useState<string | null>(null);
+
+  // Staged Inline Cell Edits & Row Deletions (keyed by `${table}::${rowKey}`)
+  const [stagedRowEdits, setStagedRowEdits] = useState<
+    Record<
+      string,
+      {
+        table: string;
+        rowid?: number;
+        matchColumn?: string;
+        matchValue?: string | number | null;
+        deleted?: boolean;
+        changes: Record<string, string | number | null>;
+        originals: Record<string, string>;
+      }
+    >
+  >({});
+  const [editingCellKey, setEditingCellKey] = useState<string | null>(null);
+  const [editingCellDraft, setEditingCellDraft] = useState<string>('');
+  const [inlineScope, setInlineScope] = useState<'ALL_LICENSE_TERMINALS' | 'TARGET_TERMINAL_ONLY'>('ALL_LICENSE_TERMINALS');
+  const [inlinePreserveSales, setInlinePreserveSales] = useState<boolean>(true);
+  const [inlineReason, setInlineReason] = useState<string>('');
+  const [pushingInlineEdits, setPushingInlineEdits] = useState<boolean>(false);
 
   // Push Repaired .sqlite Modal State
   const [showRepairModal, setShowRepairModal] = useState(false);
@@ -162,12 +195,18 @@ export const SecurityAndDiagnosticsView: React.FC<SecurityAndDiagnosticsViewProp
     setExploringGrant(grant);
     setLoadingExplorer(true);
     setTableRowSearch('');
+    setStagedRowEdits({});
+    setEditingCellKey(null);
+    setInlineScope('ALL_LICENSE_TERMINALS');
+    setInlinePreserveSales(true);
+    setInlineReason(`Inline table repair on ${grant.grantId} (${grant.reason || 'support fix'})`);
     try {
       const res = await AuthorityApiClient.getRemoteGrantTables(grant.grantId);
       setExplorerData(res);
       const preferred =
         res.tables.find((t) => t.name === 'sales' && t.totalCount > 0)?.name ||
         res.tables.find((t) => t.name === 'products' && t.totalCount > 0)?.name ||
+        res.tables.find((t) => t.totalCount > 0)?.name ||
         res.tables[0]?.name ||
         '';
       setActiveTableName(preferred);
@@ -175,6 +214,188 @@ export const SecurityAndDiagnosticsView: React.FC<SecurityAndDiagnosticsViewProp
       onNotify('error', `Failed to load database tables: ${err.message}`);
     } finally {
       setLoadingExplorer(false);
+    }
+  };
+
+  const resolveRowMeta = (
+    tableObj: { name: string; primaryKeyColumn?: string | null; columns: string[] },
+    row: Record<string, unknown>,
+    fallbackIdx: number
+  ) => {
+    const rawRowId = row._bmt_rowid;
+    const rowid = typeof rawRowId === 'number' && Number.isFinite(rawRowId) ? rawRowId : undefined;
+    const pkCol = tableObj.primaryKeyColumn || (tableObj.columns.includes('id') ? 'id' : tableObj.columns[0] || undefined);
+    const pkVal = pkCol !== undefined ? (row[pkCol] as string | number | null) : undefined;
+    const stableKey = rowid !== undefined ? `rowid_${rowid}` : pkCol ? `pk_${pkCol}_${String(pkVal)}` : `idx_${fallbackIdx}`;
+    return {
+      rowCompositeKey: `${tableObj.name}::${stableKey}`,
+      rowid,
+      matchColumn: pkCol,
+      matchValue: pkVal ?? null
+    };
+  };
+
+  const formatCellDisplay = (val: unknown): string => {
+    if (val === null || val === undefined) return 'NULL';
+    if (typeof val === 'object') return JSON.stringify(val);
+    return String(val);
+  };
+
+  const commitInlineCellDraft = (
+    tableObj: { name: string; primaryKeyColumn?: string | null; columns: string[] },
+    row: Record<string, unknown>,
+    rowIdx: number,
+    col: string,
+    draftValue: string
+  ) => {
+    setEditingCellKey(null);
+    const meta = resolveRowMeta(tableObj, row, rowIdx);
+    const origStr = formatCellDisplay(row[col]);
+
+    setStagedRowEdits((prev) => {
+      const next = { ...prev };
+      const entry = next[meta.rowCompositeKey]
+        ? {
+            ...next[meta.rowCompositeKey],
+            changes: { ...next[meta.rowCompositeKey].changes },
+            originals: { ...next[meta.rowCompositeKey].originals }
+          }
+        : {
+            table: tableObj.name,
+            rowid: meta.rowid,
+            matchColumn: meta.matchColumn,
+            matchValue: meta.matchValue,
+            deleted: false,
+            changes: {},
+            originals: {}
+          };
+
+      if (draftValue === origStr) {
+        delete entry.changes[col];
+        delete entry.originals[col];
+      } else {
+        entry.changes[col] = draftValue.trim().toUpperCase() === 'NULL' ? null : draftValue;
+        entry.originals[col] = origStr;
+      }
+
+      if (!entry.deleted && Object.keys(entry.changes).length === 0) {
+        delete next[meta.rowCompositeKey];
+      } else {
+        next[meta.rowCompositeKey] = entry;
+      }
+      return next;
+    });
+  };
+
+  const resetSingleCellEdit = (rowCompositeKey: string, col: string) => {
+    setStagedRowEdits((prev) => {
+      const existing = prev[rowCompositeKey];
+      if (!existing) return prev;
+      const next = { ...prev };
+      const updatedChanges = { ...existing.changes };
+      const updatedOriginals = { ...existing.originals };
+      delete updatedChanges[col];
+      delete updatedOriginals[col];
+      if (!existing.deleted && Object.keys(updatedChanges).length === 0) {
+        delete next[rowCompositeKey];
+      } else {
+        next[rowCompositeKey] = {
+          ...existing,
+          changes: updatedChanges,
+          originals: updatedOriginals
+        };
+      }
+      return next;
+    });
+  };
+
+  const toggleStageRowDelete = (
+    tableObj: { name: string; primaryKeyColumn?: string | null; columns: string[] },
+    row: Record<string, unknown>,
+    rowIdx: number
+  ) => {
+    const meta = resolveRowMeta(tableObj, row, rowIdx);
+    setStagedRowEdits((prev) => {
+      const next = { ...prev };
+      const existing = next[meta.rowCompositeKey];
+      if (existing?.deleted) {
+        if (Object.keys(existing.changes).length === 0) {
+          delete next[meta.rowCompositeKey];
+        } else {
+          next[meta.rowCompositeKey] = { ...existing, deleted: false };
+        }
+      } else {
+        next[meta.rowCompositeKey] = {
+          table: tableObj.name,
+          rowid: meta.rowid,
+          matchColumn: meta.matchColumn,
+          matchValue: meta.matchValue,
+          deleted: true,
+          changes: existing?.changes || {},
+          originals: existing?.originals || {}
+        };
+      }
+      return next;
+    });
+  };
+
+  const stagedEntriesList = Object.values(stagedRowEdits);
+  const totalStagedCellCount = stagedEntriesList.reduce(
+    (sum, item) => sum + (item.deleted ? 1 : Object.keys(item.changes).length),
+    0
+  );
+
+  const handlePushInlineEditsToPos = async () => {
+    if (!exploringGrant) return;
+    if (stagedEntriesList.length === 0) {
+      onNotify('error', 'Click any cell in the table below to edit a value before pushing.');
+      return;
+    }
+    if (!inlineReason.trim()) {
+      onNotify('error', 'Enter a brief repair note / audit reason before pushing.');
+      return;
+    }
+
+    const mutations = stagedEntriesList.map((entry) =>
+      entry.deleted
+        ? {
+            op: 'DELETE' as const,
+            table: entry.table,
+            rowid: entry.rowid,
+            matchColumn: entry.matchColumn,
+            matchValue: entry.matchValue
+          }
+        : {
+            op: 'UPDATE' as const,
+            table: entry.table,
+            rowid: entry.rowid,
+            matchColumn: entry.matchColumn,
+            matchValue: entry.matchValue,
+            changes: entry.changes
+          }
+    );
+
+    setPushingInlineEdits(true);
+    try {
+      const pushed = await AuthorityApiClient.pushInlineGrantTableEdits(exploringGrant.grantId, {
+        scope: inlineScope,
+        preserveRecentTransactions: inlinePreserveSales,
+        reason: inlineReason.trim(),
+        mutations
+      });
+      setStagedRowEdits({});
+      setEditingCellKey(null);
+      const refreshedTables = await AuthorityApiClient.getRemoteGrantTables(exploringGrant.grantId);
+      setExplorerData(refreshedTables);
+      await loadAll();
+      onNotify(
+        'success',
+        `Saved & signed repair (${pushed.repairId}) directly from browser table! Queued for ${pushed.deliveries?.length || 1} POS terminal(s) — zero file download needed.`
+      );
+    } catch (err: any) {
+      onNotify('error', `Inline repair push failed: ${err.message}`);
+    } finally {
+      setPushingInlineEdits(false);
     }
   };
 
@@ -353,19 +574,19 @@ export const SecurityAndDiagnosticsView: React.FC<SecurityAndDiagnosticsViewProp
                 Super Admin Full Database Pull, Edit & Push Workflow
               </strong>
               <span>
-                <strong>1. Pull DB:</strong> Request a signed Full SQLite Pull from any online terminal (~12s).{' '}
-                <strong>2. Inspect or Edit:</strong> Browse tables visually right here OR click <em>Download .sqlite</em> to open & edit columns in <strong>DB Browser for SQLite</strong>.{' '}
-                <strong>3. Push Fix:</strong> Click <em>Push Repaired .sqlite to POS</em> to deploy your fix to that terminal or all terminals on the license.
+                <strong>1. Pull DB:</strong> Request a signed SQLite Pull from any online terminal (~12s).{' '}
+                <strong>2. Edit Right in Browser (Zero Download!):</strong> Click <strong>Browse &amp; Edit Tables</strong>, click any cell to change its value directly on screen, and click <strong>Sign &amp; Push Edits to POS</strong>!{' '}
+                <span style={{ opacity: 0.85 }}>(Optional: You can also Download / Upload raw <code className="mono">.sqlite</code> files if using DB Browser for SQLite.)</span>
               </span>
             </div>
             {adminRole === 'SUPER_ADMIN' && (
               <button
                 type="button"
-                className="btn btn-primary"
+                className="btn btn-secondary"
                 onClick={() => handleOpenPushRepairModal()}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexShrink: 0, fontSize: '12px' }}
               >
-                <Upload size={14} /> Push Repaired .sqlite to POS
+                <Upload size={14} /> Upload External .sqlite File
               </button>
             )}
           </div>
@@ -436,7 +657,8 @@ export const SecurityAndDiagnosticsView: React.FC<SecurityAndDiagnosticsViewProp
                       <option value="">Select activated terminal...</option>
                       {matchingDevices.map((d) => (
                         <option key={`${d.licenseId}:${d.deviceId}`} value={d.deviceId}>
-                          {d.deviceName} ({d.deviceId}) {d.isActive ? '' : '[INACTIVE]'}
+                          {d.deviceName} ({d.deviceId}) {d.isActive ? '' : '[INACTIVE]'}{' '}
+                          {d.lastSeenAt ? `• Last seen ${new Date(d.lastSeenAt).toLocaleTimeString()}` : ''}
                         </option>
                       ))}
                     </select>
@@ -528,22 +750,27 @@ export const SecurityAndDiagnosticsView: React.FC<SecurityAndDiagnosticsViewProp
                           >
                             {g.status === 'PENDING' ? 'WAITING POS (~12s)' : g.status}
                           </span>
+                          {g.status === 'PENDING' && (
+                            <div style={{ fontSize: '9.5px', color: 'var(--text-muted)', marginTop: '3px', lineHeight: 1.35 }}>
+                              Ensure Billmate POS is open &amp; online on {g.deviceId}
+                            </div>
+                          )}
                         </td>
                         <td>
                           {g.status === 'FULFILLED' && adminRole === 'SUPER_ADMIN' && (
                             <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                               <button
                                 type="button"
-                                className="btn btn-secondary"
-                                style={{ padding: '4px 8px', fontSize: '10px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                                className="btn btn-primary"
+                                style={{ padding: '4px 9px', fontSize: '10.5px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
                                 onClick={() => handleOpenTableExplorer(g)}
                               >
-                                <Table size={11} /> Browse Tables
+                                <Edit3 size={11} /> Browse &amp; Edit Tables
                               </button>
                               {g.hasSqliteBinary && (
                                 <button
                                   type="button"
-                                  className="btn btn-primary"
+                                  className="btn btn-secondary"
                                   disabled={downloadingGrantId === g.grantId}
                                   style={{ padding: '4px 8px', fontSize: '10px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
                                   onClick={() => handleDownloadSqliteFile(g)}
@@ -558,7 +785,7 @@ export const SecurityAndDiagnosticsView: React.FC<SecurityAndDiagnosticsViewProp
                                 style={{ padding: '4px 8px', fontSize: '10px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
                                 onClick={() => handleOpenPushRepairModal(g)}
                               >
-                                <Upload size={11} /> Push Edited DB
+                                <Upload size={11} /> Upload .sqlite
                               </button>
                             </div>
                           )}
@@ -571,14 +798,14 @@ export const SecurityAndDiagnosticsView: React.FC<SecurityAndDiagnosticsViewProp
             </div>
           </div>
 
-          {/* Visual Spreadsheet-Style SQLite Table Explorer */}
+          {/* Interactive In-Browser Spreadsheet Editor & Direct Push */}
           {exploringGrant && (
             <div
               style={{
                 padding: '18px',
                 borderRadius: '10px',
                 backgroundColor: 'var(--bg-surface)',
-                border: '1px solid rgba(59, 130, 246, 0.35)'
+                border: '1px solid rgba(59, 130, 246, 0.4)'
               }}
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '10px' }}>
@@ -586,24 +813,24 @@ export const SecurityAndDiagnosticsView: React.FC<SecurityAndDiagnosticsViewProp
                   <div style={{ fontWeight: 700, fontSize: '14px', display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <CheckCircle2 size={15} color="#10b981" />
                     <span>
-                      Visual Database Table Explorer — {getBusinessLabel(exploringGrant.licenseId)} ({exploringGrant.deviceId})
+                      Interactive Database Table Editor — {getBusinessLabel(exploringGrant.licenseId)} ({exploringGrant.deviceId})
                     </span>
                   </div>
                   <div className="mono" style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '2px' }}>
-                    Grant: {exploringGrant.grantId} • Vault ID: {explorerData?.dbIdentityId || 'Verified'} • Integrity:{' '}
-                    {String(explorerData?.databaseIntegrity?.valid ?? true)}
+                    Grant: {exploringGrant.grantId} • Mode: {explorerData?.hasSqliteBinary ? 'Full SQLite DB' : 'Scoped Table Snapshot'} • Vault ID:{' '}
+                    {explorerData?.dbIdentityId || 'Verified'} • Integrity: {String(explorerData?.databaseIntegrity?.valid ?? true)}
                   </div>
                 </div>
 
-                <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
                   {exploringGrant.hasSqliteBinary && (
                     <button
                       type="button"
-                      className="btn btn-primary"
+                      className="btn btn-secondary"
                       style={{ fontSize: '11px', padding: '5px 10px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
                       onClick={() => handleDownloadSqliteFile(exploringGrant)}
                     >
-                      <Download size={12} /> Download .sqlite to Edit in DB Browser
+                      <Download size={12} /> Optional: Download .sqlite
                     </button>
                   )}
                   <button
@@ -612,7 +839,7 @@ export const SecurityAndDiagnosticsView: React.FC<SecurityAndDiagnosticsViewProp
                     style={{ fontSize: '11px', padding: '5px 10px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
                     onClick={() => handleOpenPushRepairModal(exploringGrant)}
                   >
-                    <Upload size={12} /> Push Repaired .sqlite
+                    <Upload size={12} /> Optional: Upload .sqlite File
                   </button>
                   <button
                     type="button"
@@ -621,9 +848,101 @@ export const SecurityAndDiagnosticsView: React.FC<SecurityAndDiagnosticsViewProp
                     onClick={() => {
                       setExploringGrant(null);
                       setExplorerData(null);
+                      setStagedRowEdits({});
+                      setEditingCellKey(null);
                     }}
                   >
-                    Close Explorer
+                    Close Editor
+                  </button>
+                </div>
+              </div>
+
+              {/* Instruction + Direct Inline Push Bar (Zero File Download Required!) */}
+              <div
+                style={{
+                  padding: '12px 14px',
+                  borderRadius: '8px',
+                  marginBottom: '12px',
+                  backgroundColor: totalStagedCellCount > 0 ? 'rgba(16, 185, 129, 0.11)' : 'rgba(59, 130, 246, 0.08)',
+                  border: totalStagedCellCount > 0 ? '1px solid rgba(16, 185, 129, 0.4)' : '1px solid rgba(59, 130, 246, 0.25)'
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '10px' }}>
+                  <div style={{ fontSize: '12px', lineHeight: 1.45 }}>
+                    <strong style={{ color: totalStagedCellCount > 0 ? '#10b981' : '#60a5fa' }}>
+                      {totalStagedCellCount > 0
+                        ? `${totalStagedCellCount} Inline Edit(s) Staged Across ${stagedEntriesList.length} Row(s)`
+                        : 'Edit Directly in Browser (No Download Required):'}
+                    </strong>{' '}
+                    <span>
+                      Click any cell in the table below to modify its value (press <code className="mono">Enter</code> to confirm cell, type <code className="mono">NULL</code> for null), then click <strong>Sign &amp; Push Edits Directly to POS</strong>.
+                    </span>
+                  </div>
+                  {totalStagedCellCount > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      style={{ fontSize: '11px', padding: '4px 10px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                      onClick={() => {
+                        setStagedRowEdits({});
+                        setEditingCellKey(null);
+                      }}
+                    >
+                      <RotateCcw size={12} /> Discard All Staged Edits
+                    </button>
+                  )}
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1.1fr 1.2fr auto auto', gap: '10px', alignItems: 'center' }}>
+                  <select
+                    className="form-input"
+                    style={{ fontSize: '11.5px', padding: '6px 10px' }}
+                    value={inlineScope}
+                    onChange={(e) => setInlineScope(e.target.value as 'ALL_LICENSE_TERMINALS' | 'TARGET_TERMINAL_ONLY')}
+                  >
+                    <option value="ALL_LICENSE_TERMINALS">Send to ALL Active Terminals on License (Recommended)</option>
+                    <option value="TARGET_TERMINAL_ONLY">Send to Target Terminal Only ({exploringGrant.deviceId})</option>
+                  </select>
+
+                  <input
+                    type="text"
+                    className="form-input"
+                    style={{ fontSize: '11.5px', padding: '6px 10px' }}
+                    value={inlineReason}
+                    onChange={(e) => setInlineReason(e.target.value)}
+                    placeholder="Audit note (e.g. Fixed stock / price column directly in table)"
+                  />
+
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '11px', cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                    <input
+                      type="checkbox"
+                      checked={inlinePreserveSales}
+                      onChange={(e) => setInlinePreserveSales(e.target.checked)}
+                    />
+                    <span>Keep New Live Sales</span>
+                  </label>
+
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={pushingInlineEdits || totalStagedCellCount === 0}
+                    onClick={handlePushInlineEditsToPos}
+                    style={{
+                      fontSize: '11.5px',
+                      padding: '6px 14px',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      whiteSpace: 'nowrap',
+                      opacity: totalStagedCellCount === 0 ? 0.55 : 1
+                    }}
+                  >
+                    <Send size={12} />
+                    <span>
+                      {pushingInlineEdits
+                        ? 'Signing & Pushing...'
+                        : `Sign & Push Edits Directly to POS${totalStagedCellCount > 0 ? ` (${totalStagedCellCount})` : ''}`}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -636,41 +955,67 @@ export const SecurityAndDiagnosticsView: React.FC<SecurityAndDiagnosticsViewProp
                 <div>
                   {/* Table Selector Pills */}
                   <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '12px' }}>
-                    {explorerData.tables.map((t) => (
-                      <button
-                        key={t.name}
-                        type="button"
-                        className={`btn ${activeTableName === t.name ? 'btn-primary' : 'btn-secondary'}`}
-                        style={{ padding: '4px 10px', fontSize: '11px' }}
-                        onClick={() => setActiveTableName(t.name)}
-                      >
-                        <span className="mono">{t.name}</span>{' '}
-                        <span style={{ opacity: 0.8 }}>({t.totalCount})</span>
-                      </button>
-                    ))}
+                    {explorerData.tables.map((t) => {
+                      const tableEditCount = stagedEntriesList.filter((e) => e.table === t.name).length;
+                      return (
+                        <button
+                          key={t.name}
+                          type="button"
+                          className={`btn ${activeTableName === t.name ? 'btn-primary' : 'btn-secondary'}`}
+                          style={{
+                            padding: '4px 10px',
+                            fontSize: '11px',
+                            border: tableEditCount > 0 ? '1px solid #10b981' : undefined
+                          }}
+                          onClick={() => {
+                            setActiveTableName(t.name);
+                            setEditingCellKey(null);
+                          }}
+                        >
+                          <span className="mono">{t.name}</span>{' '}
+                          <span style={{ opacity: 0.8 }}>({t.totalCount})</span>
+                          {tableEditCount > 0 && (
+                            <span style={{ marginLeft: '5px', color: '#10b981', fontWeight: 700 }}>
+                              • {tableEditCount} edited
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
                   </div>
 
-                  {/* Row Search Box */}
-                  <div style={{ position: 'relative', maxWidth: '360px', marginBottom: '10px' }}>
-                    <Search size={13} style={{ position: 'absolute', left: '10px', top: '9px', color: 'var(--text-muted)' }} />
-                    <input
-                      type="text"
-                      className="form-input"
-                      style={{ paddingLeft: '30px', fontSize: '12px', padding: '6px 10px 6px 30px' }}
-                      value={tableRowSearch}
-                      onChange={(e) => setTableRowSearch(e.target.value)}
-                      placeholder={`Filter rows inside ${activeTableName}...`}
-                    />
+                  {/* Row Search Box + Table Editability Notice */}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', marginBottom: '10px', flexWrap: 'wrap' }}>
+                    <div style={{ position: 'relative', minWidth: '300px', maxWidth: '380px', flex: 1 }}>
+                      <Search size={13} style={{ position: 'absolute', left: '10px', top: '9px', color: 'var(--text-muted)' }} />
+                      <input
+                        type="text"
+                        className="form-input"
+                        style={{ paddingLeft: '30px', fontSize: '12px', padding: '6px 10px 6px 30px' }}
+                        value={tableRowSearch}
+                        onChange={(e) => setTableRowSearch(e.target.value)}
+                        placeholder={`Filter rows inside ${activeTableName}...`}
+                      />
+                    </div>
+                    <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                      {activeTableObj?.editable === false
+                        ? 'System audit/migration table (Read-Only to preserve cryptographic chain)'
+                        : 'Click any cell value below to edit inline'}
+                    </div>
                   </div>
 
-                  {/* Clean Spreadsheet Grid */}
-                  <div className="table-container" style={{ maxHeight: '420px', overflow: 'auto' }}>
+                  {/* Interactive Click-to-Edit Spreadsheet Grid */}
+                  <div className="table-container" style={{ maxHeight: '440px', overflow: 'auto' }}>
                     <table>
                       <thead>
                         <tr>
+                          {activeTableObj?.editable !== false && (
+                            <th style={{ width: '58px', fontSize: '10px', whiteSpace: 'nowrap' }}>Row</th>
+                          )}
                           {(activeTableObj?.columns || []).map((col) => (
                             <th key={col} className="mono" style={{ whiteSpace: 'nowrap', fontSize: '10px' }}>
                               {col}
+                              {activeTableObj?.primaryKeyColumn === col ? ' (PK)' : ''}
                             </th>
                           ))}
                         </tr>
@@ -678,41 +1023,152 @@ export const SecurityAndDiagnosticsView: React.FC<SecurityAndDiagnosticsViewProp
                       <tbody>
                         {filteredRows.length === 0 ? (
                           <tr>
-                            <td colSpan={Math.max(1, activeTableObj?.columns.length || 1)} style={{ textAlign: 'center', padding: '20px', color: 'var(--text-muted)' }}>
+                            <td
+                              colSpan={Math.max(1, (activeTableObj?.columns.length || 1) + (activeTableObj?.editable !== false ? 1 : 0))}
+                              style={{ textAlign: 'center', padding: '20px', color: 'var(--text-muted)' }}
+                            >
                               No rows in <code className="mono">{activeTableName}</code>.
                             </td>
                           </tr>
                         ) : (
-                          filteredRows.map((row, idx) => (
-                            <tr key={idx}>
-                              {(activeTableObj?.columns || []).map((col) => {
-                                const rawVal = row[col];
-                                const strVal =
-                                  rawVal === null || rawVal === undefined
-                                    ? 'NULL'
-                                    : typeof rawVal === 'object'
-                                      ? JSON.stringify(rawVal)
-                                      : String(rawVal);
-                                return (
-                                  <td
-                                    key={col}
-                                    className="mono"
-                                    title={strVal}
-                                    style={{
-                                      fontSize: '11px',
-                                      maxWidth: '260px',
-                                      overflow: 'hidden',
-                                      textOverflow: 'ellipsis',
-                                      whiteSpace: 'nowrap',
-                                      color: rawVal === null ? 'var(--text-muted)' : 'var(--text-primary)'
-                                    }}
-                                  >
-                                    {strVal}
+                          filteredRows.map((row, idx) => {
+                            const rowMeta = activeTableObj
+                              ? resolveRowMeta(activeTableObj, row, idx)
+                              : { rowCompositeKey: `row_${idx}`, rowid: undefined, matchColumn: undefined, matchValue: null };
+                            const stagedForRow = stagedRowEdits[rowMeta.rowCompositeKey];
+                            const isRowDeleted = Boolean(stagedForRow?.deleted);
+
+                            return (
+                              <tr
+                                key={rowMeta.rowCompositeKey}
+                                style={{
+                                  backgroundColor: isRowDeleted ? 'rgba(239, 68, 68, 0.14)' : undefined,
+                                  opacity: isRowDeleted ? 0.65 : 1
+                                }}
+                              >
+                                {activeTableObj?.editable !== false && (
+                                  <td style={{ whiteSpace: 'nowrap' }}>
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary"
+                                      title={isRowDeleted ? 'Undo delete row' : 'Stage row deletion'}
+                                      style={{
+                                        padding: '2px 6px',
+                                        fontSize: '10px',
+                                        color: isRowDeleted ? '#10b981' : '#ef4444'
+                                      }}
+                                      onClick={() => activeTableObj && toggleStageRowDelete(activeTableObj, row, idx)}
+                                    >
+                                      {isRowDeleted ? <RotateCcw size={11} /> : <Trash2 size={11} />}
+                                    </button>
                                   </td>
-                                );
-                              })}
-                            </tr>
-                          ))
+                                )}
+
+                                {(activeTableObj?.columns || []).map((col) => {
+                                  const hasStagedCell =
+                                    stagedForRow && Object.prototype.hasOwnProperty.call(stagedForRow.changes, col);
+                                  const effectiveVal = hasStagedCell ? stagedForRow.changes[col] : row[col];
+                                  const strVal = formatCellDisplay(effectiveVal);
+                                  const cellId = `${rowMeta.rowCompositeKey}::${col}`;
+                                  const isEditingThisCell = editingCellKey === cellId;
+                                  const isPkCol = activeTableObj?.primaryKeyColumn === col;
+                                  const isMaskedHash = row[col] === '[HASHED]' || row[col] === '[REDACTED]';
+                                  const canEditCell =
+                                    activeTableObj?.editable !== false && !isRowDeleted && !isPkCol && !isMaskedHash;
+
+                                  return (
+                                    <td
+                                      key={col}
+                                      className="mono"
+                                      title={
+                                        hasStagedCell
+                                          ? `Edited: "${stagedForRow.originals[col]}" -> "${strVal}"`
+                                          : canEditCell
+                                            ? `${strVal} (Click to edit)`
+                                            : strVal
+                                      }
+                                      onClick={() => {
+                                        if (!canEditCell || isEditingThisCell) return;
+                                        setEditingCellKey(cellId);
+                                        setEditingCellDraft(effectiveVal === null || effectiveVal === undefined ? 'NULL' : formatCellDisplay(effectiveVal));
+                                      }}
+                                      style={{
+                                        fontSize: '11px',
+                                        maxWidth: '280px',
+                                        overflow: isEditingThisCell ? 'visible' : 'hidden',
+                                        textOverflow: 'ellipsis',
+                                        whiteSpace: 'nowrap',
+                                        cursor: canEditCell ? 'pointer' : 'default',
+                                        backgroundColor: hasStagedCell ? 'rgba(16, 185, 129, 0.16)' : undefined,
+                                        borderBottom: hasStagedCell ? '1px solid #10b981' : undefined,
+                                        color:
+                                          effectiveVal === null
+                                            ? 'var(--text-muted)'
+                                            : hasStagedCell
+                                              ? '#10b981'
+                                              : 'var(--text-primary)'
+                                      }}
+                                    >
+                                      {isEditingThisCell && activeTableObj ? (
+                                        <input
+                                          type="text"
+                                          autoFocus
+                                          className="form-input mono"
+                                          style={{
+                                            fontSize: '11px',
+                                            padding: '3px 6px',
+                                            minWidth: '130px',
+                                            height: '24px'
+                                          }}
+                                          value={editingCellDraft}
+                                          onChange={(e) => setEditingCellDraft(e.target.value)}
+                                          onClick={(e) => e.stopPropagation()}
+                                          onBlur={() =>
+                                            commitInlineCellDraft(activeTableObj, row, idx, col, editingCellDraft)
+                                          }
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Enter') {
+                                              e.preventDefault();
+                                              commitInlineCellDraft(activeTableObj, row, idx, col, editingCellDraft);
+                                            } else if (e.key === 'Escape') {
+                                              e.preventDefault();
+                                              setEditingCellKey(null);
+                                            }
+                                          }}
+                                        />
+                                      ) : (
+                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                          <span style={{ textDecoration: isRowDeleted ? 'line-through' : undefined }}>
+                                            {strVal}
+                                          </span>
+                                          {hasStagedCell && (
+                                            <button
+                                              type="button"
+                                              title={`Revert back to "${stagedForRow.originals[col]}"`}
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                resetSingleCellEdit(rowMeta.rowCompositeKey, col);
+                                              }}
+                                              style={{
+                                                background: 'none',
+                                                border: 'none',
+                                                color: '#f59e0b',
+                                                cursor: 'pointer',
+                                                padding: 0,
+                                                lineHeight: 1
+                                              }}
+                                            >
+                                              <RotateCcw size={10} />
+                                            </button>
+                                          )}
+                                        </span>
+                                      )}
+                                    </td>
+                                  );
+                                })}
+                              </tr>
+                            );
+                          })
                         )}
                       </tbody>
                     </table>

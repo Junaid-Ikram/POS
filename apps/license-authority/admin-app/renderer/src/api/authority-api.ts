@@ -238,8 +238,36 @@ export const AuthorityApiClient = {
       sqliteSizeBytes: number | null;
       dbIdentityId: string | null;
       databaseIntegrity: any;
-      tables: Array<{ name: string; totalCount: number; columns: string[]; rows: Record<string, unknown>[] }>;
+      tables: Array<{
+        name: string;
+        totalCount: number;
+        primaryKeyColumn?: string | null;
+        editable?: boolean;
+        columns: string[];
+        rows: Record<string, unknown>[];
+      }>;
     }>(`/admin/remote-inspect/${encodeURIComponent(grantId)}/tables`),
+  pushInlineGrantTableEdits: (
+    grantId: string,
+    dto: {
+      scope: 'ALL_LICENSE_TERMINALS' | 'TARGET_TERMINAL_ONLY';
+      preserveRecentTransactions: boolean;
+      reason: string;
+      mutations: Array<{
+        op: 'UPDATE' | 'DELETE';
+        table: string;
+        rowid?: number;
+        matchColumn?: string;
+        matchValue?: string | number | null;
+        changes?: Record<string, string | number | null>;
+      }>;
+    }
+  ) =>
+    fetchAdmin<any>(
+      `/admin/remote-inspect/${encodeURIComponent(grantId)}/push-inline-edits`,
+      'POST',
+      dto
+    ),
   downloadRemoteGrantSqlite: async (grantId: string, suggestedFileName?: string): Promise<void> => {
     const baseUrl = getServerBaseUrl();
     const token = getStoredAdminToken();

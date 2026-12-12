@@ -261,6 +261,111 @@ export function applyAuthoritativeRepairWithPostPullMerge(params: {
   return { safetySnapshotId, mergedNewSalesCount };
 }
 
+export function applyAuthoritativeCellPatch(params: {
+  getDbManager: () => DatabaseManager;
+  repairId: string;
+  mutations: Array<{
+    op: 'UPDATE' | 'DELETE';
+    table: string;
+    matchColumn?: string;
+    matchValue?: string | number | null;
+    changes?: Record<string, string | number | null>;
+  }>;
+  reason: string;
+  issuedBy: string;
+  createSafetySnapshot?: (reasonTag: string) => { id?: string; filePath?: string } | null;
+  onAfterPatchApplied?: () => void;
+}): { safetySnapshotId?: string; patchedRowCount: number } {
+  const BLOCKED_TABLES = new Set(['integrity_audit_chain', 'schema_migrations']);
+  const IDENT_RE = /^[a-zA-Z0-9_]+$/;
+  const dbMgr = params.getDbManager();
+
+  let safetySnapshotId: string | undefined;
+  if (params.createSafetySnapshot) {
+    const snap = params.createSafetySnapshot(`pre-authority-patch-${params.repairId}`);
+    if (snap?.id) safetySnapshotId = snap.id;
+  }
+
+  let patchedRowCount = 0;
+  const nowIso = new Date().toISOString();
+
+  dbMgr.runTransaction((db) => {
+    for (const mut of params.mutations || []) {
+      if (!mut || !IDENT_RE.test(mut.table || '') || mut.table.startsWith('sqlite_') || BLOCKED_TABLES.has(mut.table)) {
+        throw new Error(`Table "${mut?.table || ''}" is not permitted in remote cell patch.`);
+      }
+      const colInfo = db.prepare(`PRAGMA table_info(${mut.table})`).all() as Array<{ name: string; type?: string }>;
+      if (colInfo.length === 0) continue;
+      const validCols = new Map(colInfo.map((c) => [c.name, (c.type || '').toUpperCase()]));
+
+      if (!mut.matchColumn || !IDENT_RE.test(mut.matchColumn) || !validCols.has(mut.matchColumn)) {
+        throw new Error(`Invalid matchColumn "${mut.matchColumn || ''}" on table "${mut.table}".`);
+      }
+
+      const whereSql = mut.matchValue === null ? `${mut.matchColumn} IS NULL` : `${mut.matchColumn} = ?`;
+      const whereArgs = mut.matchValue === null ? [] : [mut.matchValue!];
+
+      if (mut.op === 'DELETE') {
+        const delRes = db.prepare(`DELETE FROM ${mut.table} WHERE ${whereSql}`).run(...whereArgs);
+        patchedRowCount += Number(delRes.changes || 0);
+        continue;
+      }
+
+      const setClauses: string[] = [];
+      const setValues: Array<string | number | null> = [];
+      const rawChanges = mut.changes || {};
+
+      for (const [col, rawVal] of Object.entries(rawChanges)) {
+        if (col === '_bmt_rowid') continue;
+        if (!IDENT_RE.test(col) || !validCols.has(col)) continue;
+        if (rawVal === '[HASHED]' || rawVal === '[REDACTED]') continue;
+        const colType = validCols.get(col) || '';
+        let coerced: string | number | null = rawVal as any;
+        if (rawVal !== null && typeof rawVal === 'string') {
+          if (rawVal.trim().toUpperCase() === 'NULL') {
+            coerced = null;
+          } else if (/(INT|REAL|NUMERIC|FLOAT|DOUBLE)/.test(colType) && rawVal.trim() !== '' && !Number.isNaN(Number(rawVal))) {
+            coerced = Number(rawVal);
+          }
+        }
+        setClauses.push(`${col} = ?`);
+        setValues.push(coerced);
+      }
+
+      if (setClauses.length === 0) continue;
+      if (validCols.has('updated_at') && !Object.prototype.hasOwnProperty.call(rawChanges, 'updated_at')) {
+        setClauses.push('updated_at = ?');
+        setValues.push(nowIso);
+      }
+
+      const updRes = db
+        .prepare(`UPDATE ${mut.table} SET ${setClauses.join(', ')} WHERE ${whereSql}`)
+        .run(...setValues, ...whereArgs);
+      patchedRowCount += Number(updRes.changes || 0);
+    }
+
+    // Clear seed_ outbox markers so re-backfill can broadcast updated catalog/settings cleanly
+    try {
+      db.exec(`DELETE FROM sync_outbox WHERE id LIKE 'seed_%';`);
+      db.exec(`
+        DELETE FROM sync_node_state
+        WHERE key LIKE 'central_push_rowid_%'
+           OR key LIKE 'peer_push_rowid_%';
+      `);
+    } catch { /* ignore */ }
+  });
+
+  dbMgr.appendIntegrityAudit('AUTHORITY_REMOTE_CELL_PATCH_APPLIED', 'DATABASE_VAULT', params.repairId, {
+    issuedBy: params.issuedBy,
+    reason: params.reason,
+    patchedRowCount,
+    safetySnapshotId: safetySnapshotId || null
+  });
+
+  params.onAfterPatchApplied?.();
+  return { safetySnapshotId, patchedRowCount };
+}
+
 export class PosDiagnosticManager {
   private getDbManager: () => DatabaseManager | null;
   private getSecureVault: () => PosSecureVaultManager;
@@ -287,6 +392,18 @@ export class PosDiagnosticManager {
       reason: string;
       issuedBy: string;
     }) => { safetySnapshotId?: string; mergedNewSalesCount: number };
+    applyAuthoritativeInlineCellPatch?: (params: {
+      repairId: string;
+      mutations: Array<{
+        op: 'UPDATE' | 'DELETE';
+        table: string;
+        matchColumn?: string;
+        matchValue?: string | number | null;
+        changes?: Record<string, string | number | null>;
+      }>;
+      reason: string;
+      issuedBy: string;
+    }) => { safetySnapshotId?: string; patchedRowCount: number };
   };
   private recentBreadcrumbs: Array<{ ts: string; action: string; meta?: Record<string, unknown> }> = [];
   private appliedRepairIds: Set<string> = new Set();
@@ -1066,7 +1183,21 @@ export class PosDiagnosticManager {
     if (!dbMgr || !grantArtifact?.payload || !grantArtifact?.signature) return false;
 
     const p = grantArtifact.payload;
-    const trustedKey = ctx.trustedKeys[grantArtifact.kid];
+    let trustedKey = ctx.trustedKeys[grantArtifact.kid];
+    if (!trustedKey) {
+      try {
+        const pkRes = await fetch(`${baseUrl}/api/v1/licensing/public-keys`, { signal: AbortSignal.timeout(4000) });
+        if (pkRes.ok) {
+          const pkJson = await pkRes.json();
+          if (pkJson?.data) {
+            ctx.onTrustSyncedPublicKeys?.(pkJson.data);
+            trustedKey = pkJson.data[grantArtifact.kid];
+          }
+        }
+      } catch {
+        // Ignore network refresh failure
+      }
+    }
     if (
       !trustedKey ||
       (trustedKey.status !== 'ACTIVE' && trustedKey.status !== 'RETIRING') ||
@@ -1170,7 +1301,7 @@ export class PosDiagnosticManager {
   ): Promise<boolean> {
     const dbMgr = this.getDbManager();
     const ctx = this.getContext();
-    if (!dbMgr || !repairArtifact?.payload || !repairArtifact?.signature || !ctx.applyAuthoritativeDatabaseRepair) {
+    if (!dbMgr || !repairArtifact?.payload || !repairArtifact?.signature) {
       return false;
     }
 
@@ -1213,8 +1344,11 @@ export class PosDiagnosticManager {
     const matchesDeviceScope =
       p.scope === 'ALL_LICENSE_TERMINALS' || p.targetDeviceId === ctx.terminalId;
 
+    const isFullRepair = p.typ === 'BILLMATE-DB-REPAIR-V1';
+    const isCellPatch = p.typ === 'BILLMATE-DB-CELL-PATCH-V1';
+
     if (
-      p.typ !== 'BILLMATE-DB-REPAIR-V1' ||
+      (!isFullRepair && !isCellPatch) ||
       p.licenseId !== ctx.licenseId ||
       !matchesDeviceScope
     ) {
@@ -1222,13 +1356,73 @@ export class PosDiagnosticManager {
         violationType: 'UNAUTHORIZED_DIAGNOSTIC_ACCESS',
         severity: 'CRITICAL',
         message: 'Rejected remote database repair package failing license or terminal scope binding.',
-        details: { repairId: p?.repairId, targetLicense: p?.licenseId, targetDevice: p?.targetDeviceId, scope: p?.scope }
+        details: { repairId: p?.repairId, typ: p?.typ, targetLicense: p?.licenseId, targetDevice: p?.targetDeviceId, scope: p?.scope }
       });
       return false;
     }
 
     const expMs = new Date(p.expiresAt).getTime();
     if (!Number.isFinite(expMs) || Date.now() > expMs) {
+      return false;
+    }
+
+    if (isCellPatch) {
+      try {
+        const mutationsJson = JSON.stringify(p.mutations || []);
+        const actualSha = crypto.createHash('sha256').update(mutationsJson, 'utf-8').digest('hex').toLowerCase();
+        if (actualSha !== String(p.sha256 || '').toLowerCase()) {
+          throw new Error('Cell patch mutations failed SHA-256 integrity verification.');
+        }
+
+        const patchHandler = ctx.applyAuthoritativeInlineCellPatch;
+        const applied = patchHandler
+          ? patchHandler({
+              repairId: p.repairId,
+              mutations: p.mutations || [],
+              reason: p.reason,
+              issuedBy: p.issuedBy
+            })
+          : applyAuthoritativeCellPatch({
+              getDbManager: () => dbMgr,
+              repairId: p.repairId,
+              mutations: p.mutations || [],
+              reason: p.reason,
+              issuedBy: p.issuedBy
+            });
+
+        this.appliedRepairIds.add(p.repairId);
+        await fetch(`${baseUrl}/api/v1/diagnostics/remote-repair/ack`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            repairId: p.repairId,
+            licenseId: ctx.licenseId,
+            deviceId: ctx.terminalId,
+            status: 'APPLIED',
+            mergedNewSalesCount: 0,
+            safetySnapshotId: applied.safetySnapshotId
+          }),
+          signal: AbortSignal.timeout(8000)
+        });
+        return true;
+      } catch (patchErr: any) {
+        await fetch(`${baseUrl}/api/v1/diagnostics/remote-repair/ack`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            repairId: p.repairId,
+            licenseId: ctx.licenseId,
+            deviceId: ctx.terminalId,
+            status: 'FAILED',
+            errorMessage: patchErr?.message || 'Inline cell patch application failed.'
+          }),
+          signal: AbortSignal.timeout(6000)
+        }).catch(() => {});
+        return false;
+      }
+    }
+
+    if (!ctx.applyAuthoritativeDatabaseRepair) {
       return false;
     }
 

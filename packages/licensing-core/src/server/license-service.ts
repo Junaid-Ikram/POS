@@ -1292,6 +1292,104 @@ export class LicenseAuthorityService {
     };
   }
 
+  /**
+   * Signs an authoritative inline table cell-patch package (`BILLMATE-DB-CELL-PATCH-V1`) when Super Admin
+   * edits rows directly inside the Portal's Browse Tables view without downloading/uploading a .sqlite file
+   * (including on scoped table snapshots where no raw .sqlite binary was uploaded).
+   */
+  public signDatabaseCellPatchPackage(
+    params: {
+      repairId: string;
+      licenseId: string;
+      targetDeviceId: string;
+      scope: 'ALL_LICENSE_TERMINALS' | 'TARGET_TERMINAL_ONLY';
+      mutations: Array<{
+        op: 'UPDATE' | 'DELETE';
+        table: string;
+        rowid?: number;
+        matchColumn?: string;
+        matchValue?: string | number | null;
+        changes?: Record<string, string | number | null>;
+      }>;
+      reason: string;
+      ttlHours?: number;
+    },
+    actor: string = 'SYSTEM_ADMIN'
+  ): {
+    kid: string;
+    payload: {
+      typ: 'BILLMATE-DB-CELL-PATCH-V1';
+      repairId: string;
+      licenseId: string;
+      targetDeviceId: string;
+      scope: 'ALL_LICENSE_TERMINALS' | 'TARGET_TERMINAL_ONLY';
+      sha256: string;
+      sizeBytes: number;
+      mutations: Array<{
+        op: 'UPDATE' | 'DELETE';
+        table: string;
+        rowid?: number;
+        matchColumn?: string;
+        matchValue?: string | number | null;
+        changes?: Record<string, string | number | null>;
+      }>;
+      reason: string;
+      issuedBy: string;
+      issuedAt: string;
+      expiresAt: string;
+    };
+    signature: string;
+  } {
+    const activeKey = this.keys.get(this.activeKid) || Array.from(this.keys.values())[0];
+    if (!activeKey) {
+      throw new LicensingError('No active Ed25519 signing key available.', 'SIGNING_KEY_MISSING');
+    }
+    const license = this.licenses.get(params.licenseId);
+    if (!license) {
+      throw new LicensingError(`License '${params.licenseId}' not found.`, 'LICENSE_NOT_FOUND');
+    }
+
+    const mutationsJson = JSON.stringify(params.mutations);
+    const sha256 = crypto.createHash('sha256').update(mutationsJson, 'utf-8').digest('hex');
+    const sizeBytes = Buffer.byteLength(mutationsJson, 'utf-8');
+    const now = Date.now();
+    const ttlMs = Math.min(168, Math.max(1, Number(params.ttlHours || 48))) * 3600 * 1000;
+
+    const payload = {
+      typ: 'BILLMATE-DB-CELL-PATCH-V1' as const,
+      repairId: params.repairId,
+      licenseId: params.licenseId,
+      targetDeviceId: params.targetDeviceId,
+      scope: params.scope,
+      sha256,
+      sizeBytes,
+      mutations: params.mutations,
+      reason: params.reason,
+      issuedBy: actor,
+      issuedAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + ttlMs).toISOString()
+    };
+
+    const canonical = canonicalizeJson(payload);
+    const sig = crypto
+      .sign(null, Buffer.from(canonical, 'utf-8'), crypto.createPrivateKey(activeKey.privateKeyPem))
+      .toString('base64url');
+
+    this.logEvent(actor, 'REMOTE_DB_INLINE_PATCH_ISSUED', params.licenseId, params.targetDeviceId, {
+      repairId: params.repairId,
+      scope: params.scope,
+      mutationCount: params.mutations.length,
+      sha256,
+      reason: params.reason
+    });
+
+    return {
+      kid: activeKey.kid,
+      payload,
+      signature: sig
+    };
+  }
+
   public generateEmergencyUnlockCode(
     licenseId: string,
     deviceId: string,

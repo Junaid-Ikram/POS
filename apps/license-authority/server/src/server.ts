@@ -1408,6 +1408,117 @@ export class LicenseAuthorityServer {
           return;
         }
 
+        if (
+          method === 'POST' &&
+          pathname.startsWith('/api/v1/licensing/admin/remote-inspect/') &&
+          pathname.endsWith('/push-inline-edits')
+        ) {
+          if (!requireSuperAdmin()) return;
+          const grantId = decodeURIComponent(
+            pathname.slice('/api/v1/licensing/admin/remote-inspect/'.length, -'/push-inline-edits'.length)
+          );
+          const body = await this.parseJsonBody<{
+            scope?: 'ALL_LICENSE_TERMINALS' | 'TARGET_TERMINAL_ONLY';
+            preserveRecentTransactions?: boolean;
+            reason: string;
+            mutations: Array<{
+              op: 'UPDATE' | 'DELETE';
+              table: string;
+              rowid?: number;
+              matchColumn?: string;
+              matchValue?: string | number | null;
+              changes?: Record<string, string | number | null>;
+            }>;
+          }>(req, 10 * 1024 * 1024);
+
+          if (!body.reason?.trim() || !Array.isArray(body.mutations) || body.mutations.length === 0) {
+            res.writeHead(400);
+            res.end(JSON.stringify({ success: false, error: 'Audit reason and at least one inline table edit are required.' }));
+            return;
+          }
+
+          let mutated: ReturnType<AuthorityDiagnosticsRepository['applyInlineMutationsToGrant']>;
+          try {
+            mutated = this.diagnosticsRepo.applyInlineMutationsToGrant(grantId, body.mutations);
+          } catch (mutErr: any) {
+            const status = mutErr?.code === 'GRANT_NOT_FOUND' ? 404 : 400;
+            res.writeHead(status);
+            res.end(JSON.stringify({ success: false, code: mutErr?.code || 'INVALID_INLINE_EDIT', error: mutErr?.message || 'Invalid inline table edit.' }));
+            return;
+          }
+          const scope = body.scope === 'TARGET_TERMINAL_ONLY' ? 'TARGET_TERMINAL_ONLY' : 'ALL_LICENSE_TERMINALS';
+          const activeDevicesForLicense = this.service
+            .getDevicesForLicense(mutated.grant.licenseId)
+            .filter((d) => d.isActive)
+            .map((d) => d.deviceId);
+
+          const targetDeviceIds =
+            scope === 'ALL_LICENSE_TERMINALS'
+              ? Array.from(new Set([...activeDevicesForLicense, mutated.grant.deviceId]))
+              : [mutated.grant.deviceId];
+
+          const repairId = `rep_${crypto.randomBytes(8).toString('hex')}`;
+
+          if (mutated.mode === 'FULL_SQLITE_REPAIR') {
+            const signedRepair = this.service.signDatabaseRepairPackage(
+              {
+                repairId,
+                licenseId: mutated.grant.licenseId,
+                targetDeviceId: mutated.grant.deviceId,
+                scope,
+                sha256: mutated.sha256,
+                sizeBytes: mutated.sizeBytes,
+                preserveRecentTransactions: body.preserveRecentTransactions !== false,
+                sourceGrantPulledAt: mutated.grant.fulfilledAt || undefined,
+                reason: body.reason.trim(),
+                ttlHours: 48
+              },
+              auth.actor
+            );
+
+            if (scope === 'ALL_LICENSE_TERMINALS') {
+              this.syncRelay.clearLicenseData(mutated.grant.licenseId);
+            }
+
+            const saved = this.diagnosticsRepo.saveRemoteDbRepair({
+              signedRepair,
+              normalizedSqliteBytes: mutated.normalizedBytes,
+              targetDeviceIds,
+              tableCounts: mutated.tableCounts,
+              sourceGrantId: grantId
+            });
+
+            res.writeHead(201);
+            res.end(JSON.stringify({ success: true, data: saved, mode: 'FULL_SQLITE_REPAIR', appliedCount: mutated.appliedCount }));
+            return;
+          }
+
+          // CELL_PATCH mode (works even on scoped table grants where full .sqlite binary wasn't uploaded!)
+          const signedPatch = this.service.signDatabaseCellPatchPackage(
+            {
+              repairId,
+              licenseId: mutated.grant.licenseId,
+              targetDeviceId: mutated.grant.deviceId,
+              scope,
+              mutations: mutated.sanitizedMutations,
+              reason: body.reason.trim(),
+              ttlHours: 48
+            },
+            auth.actor
+          );
+
+          const saved = this.diagnosticsRepo.saveRemoteDbRepair({
+            signedRepair: signedPatch,
+            targetDeviceIds,
+            tableCounts: { patchedRows: mutated.appliedCount },
+            sourceGrantId: grantId
+          });
+
+          res.writeHead(201);
+          res.end(JSON.stringify({ success: true, data: saved, mode: 'CELL_PATCH', appliedCount: mutated.appliedCount }));
+          return;
+        }
+
         if (method === 'GET' && pathname === '/api/v1/licensing/admin/remote-repairs') {
           const licenseId = url.searchParams.get('licenseId') || undefined;
           res.writeHead(200);

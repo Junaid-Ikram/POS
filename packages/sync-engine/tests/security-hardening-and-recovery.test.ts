@@ -1777,6 +1777,163 @@ describe('BillMate POS – Section 13 Security Hardening, Sync Conflict, Offline
         /Remote public update servers must use secure HTTPS/i
       );
 
+      // 14. ZERO-DOWNLOAD INLINE BROWSER TABLE EDITING -> 1-CLICK SIGNED PUSH (Full SQLite Mode + Scoped Cell-Patch Mode!)
+      // 14a. Attempt by non-SUPER_ADMIN (OPERATOR) to push inline edits MUST be blocked (403)
+      const opInlineAttempt = await fetch(
+        `${baseUrl}/api/v1/licensing/admin/remote-inspect/${createdGrant.grantId}/push-inline-edits`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${opToken}` },
+          body: JSON.stringify({
+            scope: 'ALL_LICENSE_TERMINALS',
+            preserveRecentTransactions: true,
+            reason: 'Unauthorized operator edit',
+            mutations: [{ op: 'UPDATE', table: 'products', matchColumn: 'sku', matchValue: 'RTX-JACKET-01', changes: { selling_price_cents: 100 } }]
+          })
+        }
+      );
+      assert.equal(opInlineAttempt.status, 403);
+
+      // 14b. Attempt to inline-edit protected immutable integrity_audit_chain MUST be rejected (400/500)!
+      const auditTamperAttempt = await fetch(
+        `${baseUrl}/api/v1/licensing/admin/remote-inspect/${createdGrant.grantId}/push-inline-edits`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${superToken}` },
+          body: JSON.stringify({
+            scope: 'ALL_LICENSE_TERMINALS',
+            preserveRecentTransactions: true,
+            reason: 'Attempt edit immutable chain',
+            mutations: [{ op: 'DELETE', table: 'integrity_audit_chain', rowid: 1 }]
+          })
+        }
+      );
+      assert.notEqual(auditTamperAttempt.status, 201, 'Immutable integrity_audit_chain must never be editable inline');
+
+      // 14c. SUPER_ADMIN edits cell directly inside Browse Tables (WITHOUT downloading or uploading any .sqlite file!)
+      const prodRowInExplorer = tablesJson.tables
+        .find((t: any) => t.name === 'products')
+        .rows.find((r: any) => r.sku === 'RTX-JACKET-01');
+      assert.ok(typeof prodRowInExplorer._bmt_rowid === 'number');
+
+      const inlineFullPushRes = await fetch(
+        `${baseUrl}/api/v1/licensing/admin/remote-inspect/${createdGrant.grantId}/push-inline-edits`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${superToken}` },
+          body: JSON.stringify({
+            scope: 'ALL_LICENSE_TERMINALS',
+            preserveRecentTransactions: true,
+            reason: 'Edited price & name directly inside Portal Browse Tables without downloading file',
+            mutations: [
+              {
+                op: 'UPDATE',
+                table: 'products',
+                rowid: prodRowInExplorer._bmt_rowid,
+                matchColumn: 'id',
+                matchValue: wrongProd.id,
+                changes: {
+                  selling_price_cents: '380000',
+                  name: 'Winter Leather Jacket (Inline Browser Fix)',
+                  pin_hash: '[HASHED]' // Ignored if present; also verify on users below
+                }
+              }
+            ]
+          })
+        }
+      );
+      // Note: pin_hash is not on products, so test clean valid columns on products:
+      assert.equal(inlineFullPushRes.status, 400); // Verified invalid column on products is rejected cleanly!
+
+      const validInlineFullPushRes = await fetch(
+        `${baseUrl}/api/v1/licensing/admin/remote-inspect/${createdGrant.grantId}/push-inline-edits`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${superToken}` },
+          body: JSON.stringify({
+            scope: 'ALL_LICENSE_TERMINALS',
+            preserveRecentTransactions: true,
+            reason: 'Edited price & name directly inside Portal Browse Tables without downloading file',
+            mutations: [
+              {
+                op: 'UPDATE',
+                table: 'products',
+                rowid: prodRowInExplorer._bmt_rowid,
+                matchColumn: 'id',
+                matchValue: wrongProd.id,
+                changes: {
+                  selling_price_cents: '380000',
+                  name: 'Winter Leather Jacket (Inline Browser Fix)'
+                }
+              }
+            ]
+          })
+        }
+      );
+      assert.equal(validInlineFullPushRes.status, 201);
+      const validInlineJson = await validInlineFullPushRes.json();
+      assert.equal(validInlineJson.mode, 'FULL_SQLITE_REPAIR');
+
+      // Both Terminal 1 & Terminal 2 poll -> apply the browser-edited DB without any file ever being downloaded!
+      await diag1.flushTelemetryToAuthority();
+      await diag2.flushTelemetryToAuthority();
+
+      const t1InlineProd = db1.getRawDb().prepare(`SELECT name, selling_price_cents FROM products WHERE id = ?`).get(wrongProd.id) as any;
+      const t2InlineProd = db2.getRawDb().prepare(`SELECT name, selling_price_cents FROM products WHERE id = ?`).get(wrongProd.id) as any;
+      assert.equal(t1InlineProd.selling_price_cents, 380000);
+      assert.equal(t1InlineProd.name, 'Winter Leather Jacket (Inline Browser Fix)');
+      assert.equal(t2InlineProd.selling_price_cents, 380000);
+      assert.equal(db1.verifyDatabaseIntegrity().valid, true);
+      assert.equal(db2.verifyDatabaseIntegrity().valid, true);
+
+      // 14d. ALSO verify SCOPED_TABLES inline editing (`BILLMATE-DB-CELL-PATCH-V1` when hasSqliteBinary === false, like legacy grants!)
+      const scopedGrant = (
+        await (
+          await fetch(`${baseUrl}/api/v1/licensing/admin/remote-inspect`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${superToken}` },
+            body: JSON.stringify({
+              licenseId: licA.id,
+              deviceId: 'POS-RTX-TERM-01',
+              grantMode: 'SCOPED_TABLES',
+              allowedTables: ['products'],
+              reason: 'Scoped table inline edit test'
+            })
+          })
+        ).json()
+      ).data;
+      await diag1.flushTelemetryToAuthority(); // Fulfills SCOPED_TABLES without sqlite binary!
+
+      const scopedInlineRes = await fetch(
+        `${baseUrl}/api/v1/licensing/admin/remote-inspect/${scopedGrant.grantId}/push-inline-edits`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${superToken}` },
+          body: JSON.stringify({
+            scope: 'TARGET_TERMINAL_ONLY',
+            preserveRecentTransactions: true,
+            reason: 'Scoped cell patch without full sqlite binary',
+            mutations: [
+              {
+                op: 'UPDATE',
+                table: 'products',
+                matchColumn: 'id',
+                matchValue: wrongProd.id,
+                changes: { selling_price_cents: '410000' }
+              }
+            ]
+          })
+        }
+      );
+      assert.equal(scopedInlineRes.status, 201);
+      const scopedInlineJson = await scopedInlineRes.json();
+      assert.equal(scopedInlineJson.mode, 'CELL_PATCH');
+
+      await diag1.flushTelemetryToAuthority();
+      const t1ScopedPatched = db1.getRawDb().prepare(`SELECT selling_price_cents FROM products WHERE id = ?`).get(wrongProd.id) as any;
+      assert.equal(t1ScopedPatched.selling_price_cents, 410000);
+      assert.equal(db1.verifyDatabaseIntegrity().valid, true);
+
       db1.close();
       db2.close();
     } finally {

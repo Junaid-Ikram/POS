@@ -62,6 +62,7 @@ import { DesktopLicenseCache } from './storage/license-cache.ts';
 import { PosSecureVaultManager } from './storage/secure-vault.ts';
 import {
   PosDiagnosticManager,
+  applyAuthoritativeCellPatch,
   applyAuthoritativeRepairWithPostPullMerge,
   type SubmitCustomerIssueDTO
 } from './diagnostics/diagnostic-manager.ts';
@@ -609,6 +610,39 @@ function initDatabase() {
             mainWindow.webContents.send('pos:sync:replicated', {
               restored: true,
               authorityRepairId: repairParams.repairId
+            });
+          }
+          return applied;
+        },
+        applyAuthoritativeInlineCellPatch: (patchParams) => {
+          const applied = applyAuthoritativeCellPatch({
+            getDbManager: () => dbManager,
+            repairId: patchParams.repairId,
+            mutations: patchParams.mutations,
+            reason: patchParams.reason,
+            issuedBy: patchParams.issuedBy,
+            createSafetySnapshot: (reasonTag) => {
+              try {
+                return updateManager ? updateManager.createDatabaseBackup(reasonTag) : null;
+              } catch {
+                return null;
+              }
+            },
+            onAfterPatchApplied: () => {
+              try {
+                const licId = getActiveLicenseContext().licenseId;
+                const stId = resolveActiveStoreId();
+                if (licId && stId) {
+                  enqueueLocalStateBackfill(dbManager.getRawDb(), licId, stId);
+                  syncWorker?.notifyOutboxAvailable();
+                }
+              } catch { /* ignore */ }
+            }
+          });
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('pos:sync:replicated', {
+              restored: true,
+              authorityRepairId: patchParams.repairId
             });
           }
           return applied;
