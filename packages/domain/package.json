@@ -1,0 +1,19 @@
+{
+  "name": "@billmate/domain",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "description": "BillMate POS — Pure Financial Math, Cart State Machine, and Domain Calculations",
+  "main": "./src/index.ts",
+  "scripts": {
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@billmate/shared-types": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.10",
+    "typescript": "^5.5.3"
+  }
+}

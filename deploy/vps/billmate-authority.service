@@ -1,0 +1,20 @@
+[Unit]
+Description=Billmate Central Licensing Authority, Diagnostics & Sync Relay Server
+After=network.target
+
+[Service]
+Type=simple
+User=billmate
+Group=billmate
+WorkingDirectory=/opt/billmate/apps/license-authority/server
+EnvironmentFile=/opt/billmate/.env
+ExecStart=/usr/bin/node --experimental-strip-types src/server.ts
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=full
+PrivateTmp=true
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

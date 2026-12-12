@@ -1,0 +1,21 @@
+{
+  "name": "@billmate/license-authority-server",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "description": "Billmate License Authority API & Signing Server",
+  "main": "./src/server.ts",
+  "scripts": {
+    "start": "node --experimental-strip-types src/server.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@billmate/licensing-client": "workspace:*",
+    "@billmate/licensing-core": "workspace:*",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.10",
+    "typescript": "^5.5.3"
+  }
+}

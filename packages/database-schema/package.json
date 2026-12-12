@@ -1,0 +1,19 @@
+{
+  "name": "@billmate/database-schema",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "description": "BillMate POS — Database DDL Schemas, Versioned Migrations, and Pakistani Retail Seed Catalog",
+  "main": "./src/index.ts",
+  "scripts": {
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@billmate/shared-types": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.10",
+    "typescript": "^5.5.3"
+  }
+}

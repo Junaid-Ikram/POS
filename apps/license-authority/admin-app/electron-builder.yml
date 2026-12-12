@@ -1,0 +1,19 @@
+appId: com.billmate.authority.controlcenter
+productName: Billmate License Control Center
+copyright: Copyright © 2026 Billmate Inc.
+directories:
+  output: dist
+  buildResources: build
+files:
+  - electron/**/*
+  - renderer/**/*
+  - node_modules/@billmate/licensing-client/**/*
+asar: true
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+nsis:
+  oneClick: true
+  allowToChangeInstallationDirectory: false

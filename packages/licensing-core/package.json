@@ -1,0 +1,21 @@
+{
+  "name": "@billmate/licensing-core",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "description": "Billmate License Authority Private Core (Ed25519 Signing, Key Management, Authority Engine)",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "scripts": {
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@billmate/licensing-client": "workspace:*",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.10",
+    "typescript": "^5.5.3"
+  }
+}

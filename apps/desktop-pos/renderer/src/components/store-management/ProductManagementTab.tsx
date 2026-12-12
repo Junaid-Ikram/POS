@@ -1,0 +1,1854 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  Package,
+  Search,
+  Plus,
+  Edit,
+  X,
+  Barcode,
+  Scan,
+  Pill,
+  Layers,
+  Palette,
+  ChevronDown,
+  ChevronUp,
+  AlertCircle,
+  Zap,
+  Check,
+  Scale,
+  Tag
+} from 'lucide-react';
+import { POSBridge } from '../../api/pos-bridge.ts';
+import { EntitlementService } from '../../services/entitlement.ts';
+import { Money } from '../../../../../../packages/domain/src/money.ts';
+import {
+  BOUTIQUE_FABRICS,
+  ColorSwatch,
+  STANDARD_SIZE_GROUPS,
+  addCustomColor,
+  getAllPaletteColors,
+  removeCustomColor,
+  resolveColorHex
+} from '../../utils/boutique-colors.ts';
+
+interface ProductManagementTabProps {
+  user?: any;
+  storeId?: string;
+  licensePayload?: any;
+  onNavigateToPharmacy?: () => void;
+}
+
+type SizeGroupKey = keyof typeof STANDARD_SIZE_GROUPS;
+
+function comboKey(size: string, color: string): string {
+  return `${size.trim()}|||${color.trim()}`;
+}
+
+export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
+  user,
+  storeId,
+  licensePayload,
+  onNavigateToPharmacy
+}) => {
+  const activeStoreId = storeId || user?.storeId;
+  const [products, setProducts] = useState<any[]>([]);
+  const [categories, setCategories] = useState<any[]>([]);
+  const [brands, setBrands] = useState<any[]>([]);
+  const [taxRates, setTaxRates] = useState<any[]>([]);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState('ALL');
+  const [lowStockOnly, setLowStockOnly] = useState(false);
+
+  // Quick Barcode Scan State (Scanner Gun support)
+  const [quickScanInput, setQuickScanInput] = useState('');
+  const [quickScanNotice, setQuickScanNotice] = useState<string | null>(null);
+
+  // Edit / Add Modal
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingProduct, setEditingProduct] = useState<any | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  // Strict License Vertical Flags
+  const isPharmacyLicensed = EntitlementService.isFeatureLicensed(licensePayload, 'pharmacy');
+  const isGroceryLicensed = EntitlementService.isFeatureLicensed(licensePayload, 'grocery');
+  const isBoutiqueLicensed = EntitlementService.isFeatureLicensed(licensePayload, 'boutique');
+  const isRestaurantLicensed = EntitlementService.isFeatureLicensed(licensePayload, 'restaurant');
+  const isGeneralRetail = !isPharmacyLicensed && !isGroceryLicensed && !isBoutiqueLicensed && !isRestaurantLicensed;
+
+  // Core Form State
+  const [name, setName] = useState('');
+  const [urduName, setUrduName] = useState('');
+  const [sku, setSku] = useState('');
+  const [barcode, setBarcode] = useState('');
+  const [categoryId, setCategoryId] = useState('');
+  const [brandId, setBrandId] = useState('');
+  const [taxRateId, setTaxRateId] = useState('');
+  const [unit, setUnit] = useState<string>('PIECE');
+  const [costPriceRupees, setCostPriceRupees] = useState<number>(0);
+  const [sellingPriceRupees, setSellingPriceRupees] = useState<number>(0);
+  const [initialStock, setInitialStock] = useState<number>(0);
+  const [lowStockThreshold, setLowStockThreshold] = useState<number>(10);
+
+  // Boutique Apparel, Custom Colours & Per-Combination Matrix State
+  const [fabric, setFabric] = useState<string>('100% Egyptian Cotton');
+  const [useVariantMatrix, setUseVariantMatrix] = useState<boolean>(false);
+  const [sizeGroup, setSizeGroup] = useState<SizeGroupKey>('ALPHA');
+  const [customSizes, setCustomSizes] = useState<string[]>([]);
+  const [newSizeInput, setNewSizeInput] = useState<string>('');
+  const [selectedSizes, setSelectedSizes] = useState<string[]>(['S', 'M', 'L']);
+  const [paletteColors, setPaletteColors] = useState<ColorSwatch[]>(() => getAllPaletteColors(activeStoreId));
+  const [selectedColors, setSelectedColors] = useState<string[]>(['Jet Black', 'Crisp White']);
+  const [customColorName, setCustomColorName] = useState<string>('');
+  const [customColorHex, setCustomColorHex] = useState<string>('#c084fc');
+  // Per-(Size, Colour) stock map: missing or 0 => Out of Stock!
+  const [combinationStockMap, setCombinationStockMap] = useState<Record<string, number>>({});
+  const [existingVariantMetaMap, setExistingVariantMetaMap] = useState<Record<string, { id?: string; sku?: string; barcode?: string }>>({});
+  // Quick individual combination adder ("Small / Black = 5")
+  const [quickComboSize, setQuickComboSize] = useState<string>('S');
+  const [quickComboColor, setQuickComboColor] = useState<string>('Jet Black');
+  const [quickComboQty, setQuickComboQty] = useState<number>(5);
+  const [matrixFillQty, setMatrixFillQty] = useState<number>(5);
+
+  // Pharmacy-only state (strictly gated by isPharmacyLicensed)
+  const [isMedicineProduct, setIsMedicineProduct] = useState(false);
+  const [genericFormula, setGenericFormula] = useState('');
+  const [strength, setStrength] = useState('');
+  const [dosageForm, setDosageForm] = useState('Tablets');
+  const [batchNumber, setBatchNumber] = useState('');
+  const [expiryDate, setExpiryDate] = useState('');
+  const [requiresPrescription, setRequiresPrescription] = useState(false);
+  const [isControlledMedicine, setIsControlledMedicine] = useState(false);
+  const [rackLocation, setRackLocation] = useState('');
+  const [nearExpiryDiscountPct, setNearExpiryDiscountPct] = useState<number>(0);
+  const [showMedicineDetails, setShowMedicineDetails] = useState(true);
+
+  // Grocery & General Retail fields
+  const [isWeighingScale, setIsWeighingScale] = useState(false);
+  const [wholesalePriceRupees, setWholesalePriceRupees] = useState<number>(0);
+  const [serialTrackingEnabled, setSerialTrackingEnabled] = useState<boolean>(false);
+  const [warrantyDays, setWarrantyDays] = useState<number>(0);
+  const [bundlePromo, setBundlePromo] = useState<string>('');
+  const [bulkTier, setBulkTier] = useState<string>('');
+
+  const [isLoading, setIsLoading] = useState(false);
+
+  // New Category inline creation state
+  const [isAddingCategory, setIsAddingCategory] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [isCreatingCategory, setIsCreatingCategory] = useState(false);
+
+  const loadData = async () => {
+    setIsLoading(true);
+    try {
+      const [prods, cats, brds, txs] = await Promise.all([
+        POSBridge.products.listAll({
+          storeId: activeStoreId,
+          search: searchQuery,
+          categoryId: selectedCategory,
+          lowStockOnly
+        }),
+        (POSBridge.products.getCategories as any)(activeStoreId),
+        (POSBridge.products.getBrands as any)(activeStoreId),
+        (POSBridge.products.getTaxRates as any)(activeStoreId)
+      ]);
+      setProducts(prods);
+      setCategories(cats);
+      setBrands(brds);
+      setTaxRates(txs);
+      const allVars = prods.flatMap((p: any) => p.variants || []);
+      setPaletteColors(getAllPaletteColors(activeStoreId, allVars));
+      if (cats.length > 0 && !categoryId) setCategoryId(cats[0].id);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadData();
+    window.addEventListener('billmate:sync-replicated', loadData);
+    return () => window.removeEventListener('billmate:sync-replicated', loadData);
+  }, [searchQuery, selectedCategory, lowStockOnly, activeStoreId]);
+
+  const handleCreateCategory = async () => {
+    if (!newCategoryName.trim()) return;
+    setIsCreatingCategory(true);
+    setFormError(null);
+    try {
+      const res = await POSBridge.products.createCategory({
+        storeId: activeStoreId,
+        name: newCategoryName.trim(),
+        code: newCategoryName.trim().toUpperCase().slice(0, 4)
+      });
+      const created = res?.data || res;
+      const refreshedCats = await (POSBridge.products.getCategories as any)(activeStoreId);
+      setCategories(refreshedCats);
+      if (created?.id) {
+        setCategoryId(created.id);
+      } else if (refreshedCats.length > 0) {
+        setCategoryId(refreshedCats[refreshedCats.length - 1].id);
+      }
+      setNewCategoryName('');
+      setIsAddingCategory(false);
+    } catch (err: any) {
+      setFormError(`Error creating category: ${err.message}`);
+    } finally {
+      setIsCreatingCategory(false);
+    }
+  };
+
+  const handleQuickBarcodeScan = (e: React.FormEvent) => {
+    e.preventDefault();
+    const code = quickScanInput.trim();
+    if (!code) return;
+
+    const matched = products.find(
+      (p) => p.barcode === code || p.sku?.toUpperCase() === code.toUpperCase()
+    );
+
+    if (matched) {
+      setQuickScanNotice(`Found existing product: "${matched.name}". Opening editor.`);
+      setTimeout(() => setQuickScanNotice(null), 3500);
+      setQuickScanInput('');
+      handleOpenEdit(matched);
+    } else {
+      setQuickScanNotice(`New barcode scanned: ${code}. Opening new product dialog.`);
+      setTimeout(() => setQuickScanNotice(null), 3500);
+      setQuickScanInput('');
+      handleOpenAdd(code);
+    }
+  };
+
+  const generateRandomBarcode = () => {
+    return `8964${Math.floor(10000000 + Math.random() * 90000000).toString().slice(0, 8)}`;
+  };
+
+  const availableSizeChoices = useMemo(() => {
+    const base = [...STANDARD_SIZE_GROUPS[sizeGroup]];
+    const merged = new Set<string>([...base, ...customSizes, ...selectedSizes]);
+    return Array.from(merged);
+  }, [sizeGroup, customSizes, selectedSizes]);
+
+  // Active stocked combinations summary
+  const stockedCombinations = useMemo(() => {
+    const entries: { size: string; color: string; qty: number; hex: string }[] = [];
+    for (const sz of selectedSizes) {
+      for (const col of selectedColors) {
+        const key = comboKey(sz, col);
+        const qty = Math.max(0, Number(combinationStockMap[key] || 0));
+        if (qty > 0 || existingVariantMetaMap[key]?.id) {
+          entries.push({
+            size: sz,
+            color: col,
+            qty,
+            hex: resolveColorHex(col, undefined, paletteColors)
+          });
+        }
+      }
+    }
+    return entries;
+  }, [selectedSizes, selectedColors, combinationStockMap, existingVariantMetaMap, paletteColors]);
+
+  const totalVariantStock = useMemo(() => {
+    let sum = 0;
+    for (const sz of selectedSizes) {
+      for (const col of selectedColors) {
+        sum += Math.max(0, Number(combinationStockMap[comboKey(sz, col)] || 0));
+      }
+    }
+    return sum;
+  }, [selectedSizes, selectedColors, combinationStockMap]);
+
+  const handleAddCustomColor = () => {
+    const clean = customColorName.trim();
+    if (!clean) return;
+    const updated = addCustomColor({ name: clean, hex: customColorHex }, activeStoreId);
+    setPaletteColors(updated);
+    if (!selectedColors.includes(clean)) {
+      setSelectedColors((prev) => [...prev, clean]);
+    }
+    setQuickComboColor(clean);
+    setCustomColorName('');
+  };
+
+  const handleDeleteCustomColor = (colName: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const updated = removeCustomColor(colName, activeStoreId);
+    setPaletteColors(updated);
+    setSelectedColors((prev) => prev.filter((c) => c !== colName));
+  };
+
+  const handleAddCustomSize = () => {
+    const clean = newSizeInput.trim();
+    if (!clean) return;
+    if (!customSizes.includes(clean)) {
+      setCustomSizes((prev) => [...prev, clean]);
+    }
+    if (!selectedSizes.includes(clean)) {
+      setSelectedSizes((prev) => [...prev, clean]);
+    }
+    setQuickComboSize(clean);
+    setNewSizeInput('');
+  };
+
+  const toggleSizeSelection = (sz: string) => {
+    setSelectedSizes((prev) =>
+      prev.includes(sz) ? prev.filter((s) => s !== sz) : [...prev, sz]
+    );
+  };
+
+  const toggleColorSelection = (colName: string) => {
+    setSelectedColors((prev) =>
+      prev.includes(colName) ? prev.filter((c) => c !== colName) : [...prev, colName]
+    );
+  };
+
+  const setCellQty = (sz: string, col: string, qty: number) => {
+    const clamped = Math.max(0, Math.floor(Number(qty) || 0));
+    setCombinationStockMap((prev) => ({
+      ...prev,
+      [comboKey(sz, col)]: clamped
+    }));
+  };
+
+  const handleQuickAddCombination = () => {
+    const sz = quickComboSize.trim();
+    const col = quickComboColor.trim();
+    if (!sz || !col) return;
+    if (!selectedSizes.includes(sz)) {
+      setSelectedSizes((prev) => [...prev, sz]);
+    }
+    if (!selectedColors.includes(col)) {
+      setSelectedColors((prev) => [...prev, col]);
+    }
+    setCellQty(sz, col, Math.max(0, quickComboQty));
+  };
+
+  const handleFillSelectedMatrix = (qty: number) => {
+    const next = { ...combinationStockMap };
+    for (const sz of selectedSizes) {
+      for (const col of selectedColors) {
+        next[comboKey(sz, col)] = Math.max(0, qty);
+      }
+    }
+    setCombinationStockMap(next);
+  };
+
+  const handleOpenAdd = (scannedBarcode?: string) => {
+    setEditingProduct(null);
+    setFormError(null);
+    setName('');
+    setUrduName('');
+    setBarcode(scannedBarcode || generateRandomBarcode());
+    setSku(`SKU-${Date.now().toString().slice(-6)}`);
+    setCostPriceRupees(isBoutiqueLicensed ? 1800 : 100);
+    setSellingPriceRupees(isBoutiqueLicensed ? 2800 : 150);
+    setInitialStock(20);
+    setLowStockThreshold(10);
+    setTaxRateId('');
+    setUnit('PIECE');
+    setIsWeighingScale(false);
+
+    // Boutique defaults
+    setFabric('100% Egyptian Cotton');
+    setUseVariantMatrix(isBoutiqueLicensed);
+    setSizeGroup('ALPHA');
+    setSelectedSizes(['S', 'M', 'L']);
+    setSelectedColors(['Jet Black', 'Crisp White']);
+    setCombinationStockMap({});
+    setExistingVariantMetaMap({});
+    setQuickComboSize('S');
+    setQuickComboColor('Jet Black');
+    setQuickComboQty(5);
+    setPaletteColors(getAllPaletteColors(activeStoreId, products.flatMap((p) => p.variants || [])));
+
+    // Pharmacy defaults (ONLY enabled when pharmacy license is active)
+    setIsMedicineProduct(isPharmacyLicensed);
+    setIsControlledMedicine(false);
+    setGenericFormula('');
+    setStrength('');
+    setDosageForm('Tablets');
+    setBatchNumber(`B-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`);
+    const futureExp = new Date();
+    futureExp.setFullYear(futureExp.getFullYear() + 2);
+    setExpiryDate(futureExp.toISOString().split('T')[0]);
+    setRequiresPrescription(false);
+    setRackLocation('');
+    setNearExpiryDiscountPct(0);
+    setShowMedicineDetails(isPharmacyLicensed);
+
+    // Grocery & General Retail defaults
+    setWholesalePriceRupees(0);
+    setSerialTrackingEnabled(false);
+    setWarrantyDays(0);
+    setBundlePromo('');
+    setBulkTier('');
+
+    if (categories.length > 0) {
+      setCategoryId(categories[0].id);
+    }
+    setIsAddingCategory(false);
+    setNewCategoryName('');
+    setIsModalOpen(true);
+  };
+
+  const handleOpenEdit = (p: any) => {
+    setEditingProduct(p);
+    setFormError(null);
+    setName(p.name);
+    setUrduName(p.urduName || '');
+    setSku(p.sku);
+    setBarcode(p.barcode);
+    setCategoryId(p.categoryId || (categories[0]?.id ?? ''));
+    setBrandId(p.brandId || '');
+    setTaxRateId(p.taxRateId || '');
+    setUnit(p.unit || 'PIECE');
+    setCostPriceRupees(Money.toRupees(p.costPriceCents));
+    setSellingPriceRupees(Money.toRupees(p.sellingPriceCents));
+    setInitialStock(p.currentStock || 0);
+    setLowStockThreshold(p.lowStockThreshold || 10);
+    setIsWeighingScale(Boolean(p.isWeighingScale));
+
+    // Hydrate Boutique variants & custom colors
+    const prodVars: any[] = Array.isArray(p.variants) ? p.variants : [];
+    const updatedPalette = getAllPaletteColors(activeStoreId, prodVars);
+    setPaletteColors(updatedPalette);
+    setFabric(p.fabric || '100% Egyptian Cotton');
+    const hasVarItems = prodVars.length > 0;
+    setUseVariantMatrix(hasVarItems);
+
+    if (hasVarItems) {
+      const sizesSet = new Set<string>();
+      const colorsSet = new Set<string>();
+      const stockMap: Record<string, number> = {};
+      const metaMap: Record<string, { id?: string; sku?: string; barcode?: string }> = {};
+
+      for (const v of prodVars) {
+        const sz = (v.size || v.variantName?.split('/')[0]?.trim() || 'Standard').trim();
+        const parts = (v.variantName || '').split('/');
+        const col = (v.color || (parts.length > 1 ? parts[1].trim() : 'Standard')).trim();
+        sizesSet.add(sz);
+        colorsSet.add(col);
+        const k = comboKey(sz, col);
+        stockMap[k] = Math.max(0, Number(v.currentStock || 0));
+        metaMap[k] = { id: v.id, sku: v.sku, barcode: v.barcode };
+      }
+      const sArr = Array.from(sizesSet);
+      const cArr = Array.from(colorsSet);
+      setSelectedSizes(sArr);
+      setSelectedColors(cArr);
+      setCombinationStockMap(stockMap);
+      setExistingVariantMetaMap(metaMap);
+      if (sArr[0]) setQuickComboSize(sArr[0]);
+      if (cArr[0]) setQuickComboColor(cArr[0]);
+    } else {
+      setSelectedSizes(['S', 'M', 'L']);
+      setSelectedColors(['Jet Black', 'Crisp White']);
+      setCombinationStockMap({});
+      setExistingVariantMetaMap({});
+    }
+
+    // Pharmacy details ONLY if licensed
+    const isMed = isPharmacyLicensed && Boolean(p.isControlledMedicine || p.genericFormula || p.batches?.length > 0);
+    setIsMedicineProduct(isMed);
+    setIsControlledMedicine(Boolean(p.isControlledMedicine));
+    setGenericFormula(p.genericFormula || '');
+    setStrength(p.strength || '');
+    setDosageForm(p.dosageForm || 'Tablets');
+    if (p.batches && p.batches.length > 0) {
+      setBatchNumber(p.batches[0].batchNumber || '');
+      setExpiryDate(p.batches[0].expiryDate ? p.batches[0].expiryDate.split('T')[0] : '');
+    } else {
+      setBatchNumber(`B-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`);
+      const futureExp = new Date();
+      futureExp.setFullYear(futureExp.getFullYear() + 2);
+      setExpiryDate(futureExp.toISOString().split('T')[0]);
+    }
+    setRequiresPrescription(Boolean(p.requiresPrescription || p.isControlledMedicine));
+    setRackLocation(p.rackLocation || '');
+    setNearExpiryDiscountPct(p.nearExpiryDiscountPct || 0);
+    setWholesalePriceRupees(p.wholesalePriceCents ? Money.toRupees(p.wholesalePriceCents) : 0);
+    setSerialTrackingEnabled(Boolean(p.serialTrackingEnabled));
+    setWarrantyDays(p.warrantyDays || 0);
+    setBundlePromo(typeof p.bundlePromo === 'string' ? p.bundlePromo : '');
+    setBulkTier(typeof p.bulkTier === 'string' ? p.bulkTier : '');
+    setShowMedicineDetails(isMed);
+
+    setIsModalOpen(true);
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    if (!name.trim() || !sku.trim() || !barcode.trim()) return;
+
+    const cleanBaseSku = sku.trim();
+    const costCents = Money.toCents(costPriceRupees);
+    const sellCents = Money.toCents(sellingPriceRupees);
+
+    // Build Size x Colour variants when Boutique matrix mode is active
+    let builtVariants: any[] | undefined = undefined;
+    if (isBoutiqueLicensed && useVariantMatrix) {
+      const list: any[] = [];
+      let vIdx = 1;
+      for (const sz of selectedSizes) {
+        for (const col of selectedColors) {
+          const k = comboKey(sz, col);
+          const qty = Math.max(0, Number(combinationStockMap[k] || 0));
+          const existingMeta = existingVariantMetaMap[k];
+          // Only create/keep combinations that were stocked (> 0) or existed previously
+          if (qty > 0 || existingMeta?.id) {
+            const colCode = col.replace(/[^A-Za-z0-9]/g, '').slice(0, 3).toUpperCase() || `C${vIdx}`;
+            const szCode = sz.replace(/[^A-Za-z0-9]/g, '').toUpperCase() || `S${vIdx}`;
+            const hex = resolveColorHex(col, undefined, paletteColors);
+            list.push({
+              id: existingMeta?.id,
+              sku: existingMeta?.sku || `${cleanBaseSku}-${szCode}-${colCode}`,
+              barcode: existingMeta?.barcode || generateRandomBarcode(),
+              variantName: `${sz} / ${col}`,
+              size: sz,
+              color: col,
+              colorHex: hex,
+              costPriceCents: costCents,
+              sellingPriceCents: sellCents,
+              initialStock: qty,
+              currentStock: qty
+            });
+            vIdx++;
+          }
+        }
+      }
+
+      if (list.length === 0) {
+        setFormError('Please assign stock (> 0) to at least one Size × Colour combination, or uncheck Size & Colour Matrix Inventory.');
+        return;
+      }
+      builtVariants = list;
+    }
+
+    try {
+      const effectiveMed = isPharmacyLicensed && isMedicineProduct;
+      const effectiveInitialStock = builtVariants
+        ? builtVariants.reduce((sum, v) => sum + (v.currentStock || 0), 0)
+        : initialStock;
+
+      const medicineBatches = effectiveMed
+        ? [
+            {
+              id: `bat_${Date.now()}`,
+              batchNumber: batchNumber.trim() || `B-${Date.now().toString().slice(-4)}`,
+              expiryDate: expiryDate ? new Date(expiryDate).toISOString() : new Date(Date.now() + 730 * 86400000).toISOString(),
+              remainingQty: effectiveInitialStock,
+              costPriceCents: costCents
+            }
+          ]
+        : undefined;
+
+      const payload: any = {
+        name: name.trim(),
+        urduName: urduName.trim() || undefined,
+        sku: cleanBaseSku,
+        barcode: barcode.trim(),
+        categoryId: categoryId || undefined,
+        brandId: brandId || undefined,
+        taxRateId: taxRateId || undefined,
+        unit: (isGroceryLicensed && isWeighingScale ? 'KG' : unit) as any,
+        costPriceCents: costCents,
+        sellingPriceCents: sellCents,
+        wholesalePriceCents: isGeneralRetail && wholesalePriceRupees > 0 ? Money.toCents(wholesalePriceRupees) : 0,
+        lowStockThreshold,
+        fabric: isBoutiqueLicensed ? (fabric.trim() || undefined) : undefined,
+        hasVariants: Boolean(builtVariants && builtVariants.length > 0),
+        variants: isBoutiqueLicensed ? (builtVariants || []) : undefined,
+        isWeighingScale: isGroceryLicensed ? isWeighingScale : false,
+        serialTrackingEnabled: isGeneralRetail ? serialTrackingEnabled : false,
+        warrantyDays: isGeneralRetail && warrantyDays > 0 ? warrantyDays : 0,
+        bundlePromo: isGroceryLicensed ? (bundlePromo.trim() || undefined) : undefined,
+        bulkTier: isGroceryLicensed ? (bulkTier.trim() || undefined) : undefined,
+        rackLocation: isPharmacyLicensed ? (rackLocation.trim() || undefined) : undefined,
+        nearExpiryDiscountPct: effectiveMed && nearExpiryDiscountPct > 0 ? nearExpiryDiscountPct : 0,
+        isControlledMedicine: effectiveMed ? isControlledMedicine : false,
+        description: effectiveMed && genericFormula ? `Generic: ${genericFormula.trim()} | Strength: ${strength.trim()} | Form: ${dosageForm}` : undefined,
+        genericFormula: effectiveMed ? genericFormula.trim() || undefined : undefined,
+        strength: effectiveMed ? strength.trim() || undefined : undefined,
+        dosageForm: effectiveMed ? dosageForm : undefined,
+        requiresPrescription: effectiveMed ? requiresPrescription : false,
+        hasBatches: Boolean(effectiveMed),
+        batches: medicineBatches
+      };
+
+      if (editingProduct) {
+        await POSBridge.products.update(editingProduct.id, payload);
+      } else {
+        await POSBridge.products.create({
+          ...payload,
+          storeId: activeStoreId,
+          initialStock: effectiveInitialStock
+        });
+      }
+      setIsModalOpen(false);
+      loadData();
+    } catch (err: any) {
+      setFormError(`Error saving product: ${err.message}`);
+    }
+  };
+
+  const namePlaceholder = isBoutiqueLicensed
+    ? "e.g. Men's Embroidered Cotton Kurta or Silk Dupatta"
+    : isPharmacyLicensed
+    ? 'e.g. Panadol Extra 500mg or Surgical Mask Box'
+    : isGroceryLicensed
+    ? 'e.g. Super Kernel Basmati Rice 5kg'
+    : isRestaurantLicensed
+    ? 'e.g. Chicken Karahi (Full) or Mint Margarita'
+    : 'e.g. Wireless Keyboard or Power Adapter';
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: '14px' }}>
+      {/* Pharmacy Guidance Banner (Strictly Pharmacy License Only) */}
+      {isPharmacyLicensed && (
+        <div style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          padding: '12px 18px',
+          backgroundColor: 'var(--accent-soft)',
+          border: '1px solid var(--border-accent)',
+          borderRadius: '10px',
+          fontSize: '12px',
+          gap: '12px',
+          flexWrap: 'wrap'
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--text-primary)' }}>
+            <Pill size={16} color="var(--accent-indigo)" />
+            <span>
+              <strong>Pharmacy & Healthcare Store:</strong> Manage both retail healthcare goods and registered medicines with batch numbers & expiry dates.
+            </span>
+          </div>
+          {onNavigateToPharmacy && (
+            <button
+              type="button"
+              onClick={onNavigateToPharmacy}
+              style={{
+                background: 'none',
+                border: 'none',
+                color: 'var(--accent-cyan)',
+                fontSize: '11.5px',
+                fontWeight: 700,
+                cursor: 'pointer',
+                textDecoration: 'underline'
+              }}
+            >
+              Open Drug Formulary & DRAP Schedule →
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Quick Scan Notice Toast */}
+      {quickScanNotice && (
+        <div style={{
+          padding: '10px 16px',
+          backgroundColor: 'rgba(16, 185, 129, 0.14)',
+          border: '1px solid rgba(16, 185, 129, 0.35)',
+          borderRadius: '10px',
+          color: 'var(--accent-emerald)',
+          fontSize: '12px',
+          fontWeight: 600,
+          display: 'flex',
+          alignItems: 'center',
+          gap: '8px'
+        }}>
+          <Scan size={15} />
+          <span>{quickScanNotice}</span>
+        </div>
+      )}
+
+      {/* Clean, Un-Clustered Search, Barcode Scanner & Actions Bar */}
+      <div style={{
+        backgroundColor: 'var(--bg-card)',
+        border: '1px solid var(--border-subtle)',
+        borderRadius: '12px',
+        padding: '12px 16px',
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        gap: '12px',
+        flexWrap: 'wrap',
+        boxShadow: 'var(--shadow-card)'
+      }}>
+        {/* Left: Search + Category Filter */}
+        <div style={{ display: 'flex', gap: '10px', flex: '1 1 360px', minWidth: '260px', flexWrap: 'wrap' }}>
+          <div style={{ position: 'relative', flex: '1 1 220px' }}>
+            <Search size={15} color="var(--text-muted)" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
+            <input
+              type="text"
+              placeholder="Search products by Name, Urdu, SKU, or Barcode..."
+              className="form-input"
+              style={{ paddingLeft: '36px', height: '38px' }}
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+          </div>
+
+          <select
+            className="form-select"
+            style={{ width: '175px', height: '38px' }}
+            value={selectedCategory}
+            onChange={(e) => setSelectedCategory(e.target.value)}
+          >
+            <option value="ALL">All Categories</option>
+            {categories.map((c) => (
+              <option key={c.id} value={c.id}>{c.name}</option>
+            ))}
+          </select>
+        </div>
+
+        {/* Right: Quick Barcode Gun + Low Stock Filter + Add Product CTA */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginLeft: 'auto' }}>
+          <form onSubmit={handleQuickBarcodeScan} style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <div style={{ position: 'relative', width: '205px' }}>
+              <Scan size={14} color="var(--accent-indigo)" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }} />
+              <input
+                type="text"
+                placeholder="Scan Barcode to Add/Edit..."
+                className="form-input mono"
+                style={{ paddingLeft: '32px', fontSize: '11.5px', height: '38px', borderColor: 'var(--border-accent)' }}
+                value={quickScanInput}
+                onChange={(e) => setQuickScanInput(e.target.value)}
+              />
+            </div>
+            <button
+              type="submit"
+              className="btn-secondary"
+              style={{ height: '38px', padding: '0 12px', fontSize: '11.5px' }}
+              title="Scan with Barcode Gun or Enter Code to Edit/Add"
+            >
+              <Barcode size={14} />
+              <span>Scan Gun</span>
+            </button>
+          </form>
+
+          <label style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '7px',
+            fontSize: '12px',
+            cursor: 'pointer',
+            padding: '0 12px',
+            height: '38px',
+            borderRadius: '8px',
+            backgroundColor: lowStockOnly ? 'rgba(239, 68, 68, 0.1)' : 'var(--bg-surface-elevated)',
+            border: `1px solid ${lowStockOnly ? 'rgba(239, 68, 68, 0.35)' : 'var(--border-subtle)'}`,
+            whiteSpace: 'nowrap'
+          }}>
+            <input
+              type="checkbox"
+              checked={lowStockOnly}
+              onChange={(e) => setLowStockOnly(e.target.checked)}
+            />
+            <span style={{ color: lowStockOnly ? 'var(--accent-rose)' : 'var(--text-secondary)', fontWeight: 600 }}>
+              Low Stock Only
+            </span>
+          </label>
+
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={() => handleOpenAdd()}
+            style={{ height: '38px', padding: '0 16px', fontSize: '12.5px', fontWeight: 700 }}
+          >
+            <Plus size={15} />
+            <span>Add New Product</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Products Catalog Table */}
+      <div className="table-container" style={{ flex: 1, overflowY: 'auto' }}>
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Product</th>
+              <th>SKU / Barcode</th>
+              <th>Unit</th>
+              <th style={{ textAlign: 'right' }}>Cost Price</th>
+              <th style={{ textAlign: 'right' }}>Selling Price</th>
+              <th style={{ textAlign: 'right' }}>Gross Margin</th>
+              <th style={{ textAlign: 'center' }}>Stock Level</th>
+              <th style={{ textAlign: 'right' }}>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {isLoading ? (
+              <tr>
+                <td colSpan={8} style={{ textAlign: 'center', padding: '48px 20px', color: 'var(--text-muted)' }}>
+                  Loading catalog products...
+                </td>
+              </tr>
+            ) : products.length === 0 ? (
+              <tr>
+                <td colSpan={8} style={{ textAlign: 'center', padding: '48px 20px', color: 'var(--text-muted)' }}>
+                  No products found. Scan a product's barcode above or click "+ Add New Product" to start building your catalog.
+                </td>
+              </tr>
+            ) : (
+              products.map((p) => {
+                const margin = p.sellingPriceCents > 0
+                  ? (((p.sellingPriceCents - p.costPriceCents) / p.sellingPriceCents) * 100).toFixed(1)
+                  : '0.0';
+                const isLow = p.currentStock <= (p.lowStockThreshold || 10);
+                const isMedicine = isPharmacyLicensed && Boolean(p.isControlledMedicine || p.genericFormula || p.batches?.length > 0);
+                const varList: any[] = Array.isArray(p.variants) ? p.variants : [];
+                const uniqueColors: string[] = Array.from(
+                  new Set(varList.map((v) => (v.color || v.variantName?.split('/')[1]?.trim() || '')).filter(Boolean))
+                );
+
+                return (
+                  <tr key={p.id}>
+                    <td style={{ minWidth: '220px' }}>
+                      <div style={{ fontWeight: 700, fontSize: '13.5px', color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        {isMedicine ? <Pill size={14} color="var(--accent-indigo)" /> : null}
+                        <span>{p.name}</span>
+                      </div>
+                      {p.urduName && (
+                        <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                          {p.urduName}
+                        </div>
+                      )}
+                      {isPharmacyLicensed && p.genericFormula && (
+                        <div style={{ fontSize: '11px', color: 'var(--accent-text)', fontStyle: 'italic', marginTop: '2px' }}>
+                          {p.genericFormula} {p.strength ? `• ${p.strength}` : ''}
+                        </div>
+                      )}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', marginTop: '4px' }}>
+                        {p.fabric && (
+                          <span style={{
+                            fontSize: '10.5px',
+                            color: 'var(--accent-text)',
+                            backgroundColor: 'var(--accent-soft)',
+                            border: '1px solid var(--border-accent)',
+                            padding: '1px 7px',
+                            borderRadius: '4px',
+                            fontWeight: 600
+                          }}>
+                            Fabric: {p.fabric}
+                          </span>
+                        )}
+                        {varList.length > 0 && (
+                          <span style={{
+                            fontSize: '10.5px',
+                            color: 'var(--text-secondary)',
+                            backgroundColor: 'var(--bg-surface-elevated)',
+                            border: '1px solid var(--border-subtle)',
+                            padding: '1px 7px',
+                            borderRadius: '4px',
+                            fontWeight: 600,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px'
+                          }}>
+                            <Layers size={11} color="var(--accent-indigo)" />
+                            <span>{varList.length} Combinations</span>
+                            {uniqueColors.slice(0, 5).map((col) => {
+                              const sample = varList.find((v) => (v.color || v.variantName?.split('/')[1]?.trim()) === col);
+                              const hex = resolveColorHex(col, sample?.colorHex, paletteColors);
+                              return (
+                                <span
+                                  key={col}
+                                  title={col}
+                                  style={{
+                                    width: '9px',
+                                    height: '9px',
+                                    borderRadius: '50%',
+                                    backgroundColor: hex,
+                                    border: '1px solid var(--border-strong)'
+                                  }}
+                                />
+                              );
+                            })}
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td style={{ whiteSpace: 'nowrap' }}>
+                      <div className="mono" style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-primary)' }}>{p.sku}</div>
+                      <div className="mono" style={{ fontSize: '10.5px', color: 'var(--text-muted)', marginTop: '2px' }}>{p.barcode}</div>
+                    </td>
+                    <td style={{ whiteSpace: 'nowrap' }}>
+                      <span className="badge" style={{ backgroundColor: 'var(--bg-surface-elevated)', color: 'var(--text-secondary)', border: '1px solid var(--border-subtle)' }}>
+                        {p.unit}
+                      </span>
+                    </td>
+                    <td className="mono" style={{ textAlign: 'right', whiteSpace: 'nowrap', color: 'var(--text-secondary)', fontWeight: 600 }}>
+                      {Money.formatPKR(p.costPriceCents)}
+                    </td>
+                    <td className="mono" style={{ textAlign: 'right', whiteSpace: 'nowrap', fontWeight: 700, color: 'var(--price-text)' }}>
+                      {Money.formatPKR(p.sellingPriceCents)}
+                    </td>
+                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      <span className="mono" style={{ color: Number(margin) > 20 ? 'var(--accent-emerald)' : 'var(--accent-amber)', fontWeight: 700, fontSize: '12px' }}>
+                        {margin}%
+                      </span>
+                    </td>
+                    <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
+                      <span className={`badge ${p.currentStock <= 0 ? 'badge-danger' : isLow ? 'badge-warning' : 'badge-success'}`}>
+                        {p.currentStock <= 0 ? 'OUT OF STOCK' : `${p.currentStock} IN STOCK`}
+                      </span>
+                    </td>
+                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        style={{ padding: '6px 12px', fontSize: '11.5px' }}
+                        onClick={() => handleOpenEdit(p)}
+                      >
+                        <Edit size={13} />
+                        <span>Edit</span>
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Add / Edit Product Modal */}
+      {isModalOpen && (
+        <div className="modal-backdrop">
+          <div className="modal-container" style={{ maxWidth: isBoutiqueLicensed ? '780px' : '660px', width: '100%', maxHeight: '90vh', display: 'flex', flexDirection: 'column' }}>
+            <div className="modal-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <div style={{
+                  width: '34px',
+                  height: '34px',
+                  borderRadius: '9px',
+                  backgroundColor: 'var(--accent-soft)',
+                  border: '1px solid var(--border-accent)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  color: 'var(--accent-indigo)'
+                }}>
+                  <Package size={18} />
+                </div>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 800, color: 'var(--text-primary)' }}>
+                    {editingProduct ? 'Edit Product' : 'Add New Product'}
+                  </h3>
+                  <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                    {isBoutiqueLicensed
+                      ? 'Boutique Apparel & Accessories Catalog'
+                      : isPharmacyLicensed
+                      ? 'Pharmacy & Healthcare Catalog'
+                      : isGroceryLicensed
+                      ? 'Grocery & Supermarket Catalog'
+                      : isRestaurantLicensed
+                      ? 'Restaurant & Café Menu Item'
+                      : 'Retail Catalog Item'}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsModalOpen(false)}
+                style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '4px' }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSave} className="modal-body" style={{ flex: 1, overflowY: 'auto' }}>
+              {formError && (
+                <div style={{
+                  marginBottom: '14px',
+                  padding: '10px 14px',
+                  borderRadius: '8px',
+                  backgroundColor: 'rgba(239, 68, 68, 0.12)',
+                  border: '1px solid rgba(239, 68, 68, 0.35)',
+                  color: 'var(--accent-rose)',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px'
+                }}>
+                  <AlertCircle size={15} />
+                  <span>{formError}</span>
+                </div>
+              )}
+
+              {/* Product Names */}
+              <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr', gap: '14px' }}>
+                <div className="form-group">
+                  <label className="form-label">Product Name (English) *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder={namePlaceholder}
+                    className="form-input"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    autoFocus
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">Urdu / Regional Name</label>
+                  <input
+                    type="text"
+                    placeholder={isBoutiqueLicensed ? 'مثلاً کاٹن کرتا' : 'اردو نام'}
+                    className="form-input"
+                    value={urduName}
+                    onChange={(e) => setUrduName(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              {/* SKU, Barcode & Category */}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.3fr 1.2fr', gap: '14px' }}>
+                <div className="form-group">
+                  <label className="form-label">SKU *</label>
+                  <input
+                    type="text"
+                    required
+                    className="form-input mono"
+                    value={sku}
+                    onChange={(e) => setSku(e.target.value)}
+                  />
+                </div>
+
+                <div className="form-group">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                    <label className="form-label" style={{ margin: 0 }}>Barcode *</label>
+                    <button
+                      type="button"
+                      onClick={() => setBarcode(generateRandomBarcode())}
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        color: 'var(--accent-indigo)',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        padding: 0,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '4px'
+                      }}
+                      title="Generate local EAN-13 compatible barcode"
+                    >
+                      <Zap size={11} /> Auto-Generate
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Point scanner gun here"
+                    className="form-input mono"
+                    value={barcode}
+                    onChange={(e) => setBarcode(e.target.value)}
+                  />
+                </div>
+
+                <div className="form-group">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                    <label className="form-label" style={{ margin: 0 }}>Category *</label>
+                    <button
+                      type="button"
+                      onClick={() => setIsAddingCategory((prev) => !prev)}
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        color: 'var(--accent-indigo)',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        padding: 0,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '4px'
+                      }}
+                    >
+                      {isAddingCategory ? <><X size={11} /> Cancel</> : '+ New Category'}
+                    </button>
+                  </div>
+
+                  {isAddingCategory && (
+                    <div style={{ display: 'flex', gap: '6px', marginBottom: '8px' }}>
+                      <input
+                        type="text"
+                        placeholder={isBoutiqueLicensed ? 'e.g. Unstitched Lawn' : 'e.g. Beverages'}
+                        className="form-input"
+                        style={{ fontSize: '12px', padding: '6px 10px' }}
+                        value={newCategoryName}
+                        onChange={(e) => setNewCategoryName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleCreateCategory();
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        style={{ padding: '6px 12px', fontSize: '11px' }}
+                        onClick={handleCreateCategory}
+                        disabled={isCreatingCategory || !newCategoryName.trim()}
+                      >
+                        {isCreatingCategory ? '...' : 'Add'}
+                      </button>
+                    </div>
+                  )}
+
+                  <select
+                    className="form-select"
+                    value={categoryId}
+                    onChange={(e) => {
+                      if (e.target.value === '__ADD_NEW__') {
+                        setIsAddingCategory(true);
+                      } else {
+                        setCategoryId(e.target.value);
+                      }
+                    }}
+                  >
+                    {categories.length === 0 && (
+                      <option value="">No categories — click + New Category above</option>
+                    )}
+                    {categories.map((c) => (
+                      <option key={c.id} value={c.id}>{c.name}</option>
+                    ))}
+                    <option value="__ADD_NEW__">+ Create New Category...</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Pricing, Stock & Tax Rate */}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1.15fr', gap: '12px' }}>
+                <div className="form-group">
+                  <label className="form-label">Cost Price (PKR) *</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    required
+                    className="form-input mono"
+                    value={costPriceRupees}
+                    onChange={(e) => setCostPriceRupees(Number(e.target.value))}
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">Selling Price (PKR) *</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    required
+                    className="form-input mono"
+                    style={{ fontWeight: 700, color: 'var(--price-text)' }}
+                    value={sellingPriceRupees}
+                    onChange={(e) => setSellingPriceRupees(Number(e.target.value))}
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">
+                    {isBoutiqueLicensed && useVariantMatrix ? 'Matrix Stock' : 'Stock Quantity *'}
+                  </label>
+                  {isBoutiqueLicensed && useVariantMatrix ? (
+                    <div
+                      className="form-input mono"
+                      style={{
+                        backgroundColor: 'var(--bg-surface-elevated)',
+                        color: totalVariantStock > 0 ? 'var(--accent-emerald)' : 'var(--accent-rose)',
+                        fontWeight: 800,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between'
+                      }}
+                    >
+                      <span>{totalVariantStock} Units</span>
+                      <span style={{ fontSize: '10px', fontFamily: 'var(--font-sans)', color: 'var(--text-muted)', fontWeight: 600 }}>
+                        {stockedCombinations.filter((c) => c.qty > 0).length} combos
+                      </span>
+                    </div>
+                  ) : (
+                    <input
+                      type="number"
+                      min="0"
+                      required
+                      className="form-input mono"
+                      value={initialStock}
+                      onChange={(e) => setInitialStock(Number(e.target.value))}
+                    />
+                  )}
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">Tax Rule</label>
+                  <select
+                    className="form-select"
+                    value={taxRateId}
+                    onChange={(e) => setTaxRateId(e.target.value)}
+                  >
+                    <option value="">Store Default Tax</option>
+                    {taxRates.map((tr: any) => (
+                      <option key={tr.id} value={tr.id}>
+                        {tr.name} ({((tr.rateBasisPoints || 0) / 100).toFixed(2).replace(/\.00$/, '')}%)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* ========================================================================
+                  BOUTIQUE & APPAREL LICENSE ONLY: Fabric, Custom Colours & Size×Colour Matrix
+                  ======================================================================== */}
+              {isBoutiqueLicensed && (
+                <div style={{
+                  marginTop: '6px',
+                  marginBottom: '16px',
+                  padding: '16px',
+                  borderRadius: '12px',
+                  border: '1px solid var(--border-accent)',
+                  backgroundColor: 'var(--accent-soft)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '14px'
+                }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <Layers size={16} color="var(--accent-indigo)" />
+                      <span style={{ fontSize: '13px', fontWeight: 800, color: 'var(--text-primary)' }}>
+                        Boutique Apparel, Custom Colours & Size × Colour Stock
+                      </span>
+                    </div>
+
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '7px', fontSize: '12px', fontWeight: 700, color: 'var(--accent-text)', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={useVariantMatrix}
+                        onChange={(e) => setUseVariantMatrix(e.target.checked)}
+                      />
+                      <span>Manage Stock by Size & Colour Combinations</span>
+                    </label>
+                  </div>
+
+                  {/* Fabric / Material Field */}
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                    <div className="form-group" style={{ margin: 0 }}>
+                      <label className="form-label">Fabric / Material Preset</label>
+                      <select
+                        className="form-select"
+                        value={BOUTIQUE_FABRICS.includes(fabric) ? fabric : '__CUSTOM__'}
+                        onChange={(e) => {
+                          if (e.target.value !== '__CUSTOM__') setFabric(e.target.value);
+                        }}
+                      >
+                        {BOUTIQUE_FABRICS.map((f) => (
+                          <option key={f} value={f}>{f}</option>
+                        ))}
+                        <option value="__CUSTOM__">Custom Fabric / Material...</option>
+                      </select>
+                    </div>
+                    <div className="form-group" style={{ margin: 0 }}>
+                      <label className="form-label">Custom Fabric Description</label>
+                      <input
+                        type="text"
+                        className="form-input"
+                        placeholder="e.g. Organza Silk 3-Piece"
+                        value={fabric}
+                        onChange={(e) => setFabric(e.target.value)}
+                      />
+                    </div>
+                  </div>
+
+                  {useVariantMatrix && (
+                    <>
+                      {/* 1. Sizes Selector + Custom Size */}
+                      <div style={{
+                        padding: '12px 14px',
+                        borderRadius: '10px',
+                        backgroundColor: 'var(--bg-card)',
+                        border: '1px solid var(--border-subtle)'
+                      }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '10px' }}>
+                          <span className="form-label" style={{ margin: 0 }}>1. Select Available Sizes</span>
+                          <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                            {(
+                              [
+                                ['ALPHA', 'Alpha (XS–3XL)'],
+                                ['NUMERIC', 'Numeric (36–46)'],
+                                ['WAIST', 'Waist (28–40)'],
+                                ['KIDS', 'Kids'],
+                                ['FREE', 'Free / Unstitched']
+                              ] as [SizeGroupKey, string][]
+                            ).map(([key, label]) => (
+                              <button
+                                key={key}
+                                type="button"
+                                onClick={() => setSizeGroup(key)}
+                                style={{
+                                  padding: '3px 8px',
+                                  fontSize: '10.5px',
+                                  fontWeight: 700,
+                                  borderRadius: '5px',
+                                  border: '1px solid var(--border-subtle)',
+                                  backgroundColor: sizeGroup === key ? 'var(--accent-indigo)' : 'var(--bg-surface-elevated)',
+                                  color: sizeGroup === key ? '#ffffff' : 'var(--text-secondary)',
+                                  cursor: 'pointer'
+                                }}
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'flex', gap: '7px', flexWrap: 'wrap', alignItems: 'center' }}>
+                          {availableSizeChoices.map((sz) => {
+                            const active = selectedSizes.includes(sz);
+                            return (
+                              <button
+                                key={sz}
+                                type="button"
+                                onClick={() => toggleSizeSelection(sz)}
+                                style={{
+                                  padding: '5px 11px',
+                                  borderRadius: '7px',
+                                  border: active ? '2px solid var(--accent-indigo)' : '1px solid var(--border-strong)',
+                                  backgroundColor: active ? 'var(--accent-soft-strong)' : 'var(--bg-surface-elevated)',
+                                  color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                                  fontSize: '12px',
+                                  fontWeight: 700,
+                                  cursor: 'pointer',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '4px'
+                                }}
+                              >
+                                <span>{sz}</span>
+                                {active && <Check size={12} color="var(--accent-indigo)" />}
+                              </button>
+                            );
+                          })}
+
+                          <div style={{ display: 'inline-flex', gap: '5px', marginLeft: 'auto' }}>
+                            <input
+                              type="text"
+                              placeholder="+ Custom size (e.g. 48)"
+                              className="form-input"
+                              style={{ width: '150px', height: '31px', fontSize: '11.5px', padding: '4px 8px' }}
+                              value={newSizeInput}
+                              onChange={(e) => setNewSizeInput(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  handleAddCustomSize();
+                                }
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              style={{ height: '31px', padding: '0 10px', fontSize: '11px' }}
+                              onClick={handleAddCustomSize}
+                            >
+                              Add Size
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* 2. Colours & Custom Shade Creator */}
+                      <div style={{
+                        padding: '12px 14px',
+                        borderRadius: '10px',
+                        backgroundColor: 'var(--bg-card)',
+                        border: '1px solid var(--border-subtle)'
+                      }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: '10px' }}>
+                          <span className="form-label" style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                            <Palette size={13} color="var(--accent-indigo)" />
+                            2. Select Colours or Add Custom Shade
+                          </span>
+
+                          {/* Custom Colour Creator */}
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                            <input
+                              type="color"
+                              value={customColorHex}
+                              onChange={(e) => setCustomColorHex(e.target.value)}
+                              title="Pick exact colour shade"
+                              style={{
+                                width: '30px',
+                                height: '30px',
+                                padding: '2px',
+                                borderRadius: '6px',
+                                border: '1px solid var(--border-strong)',
+                                backgroundColor: 'var(--input-bg)',
+                                cursor: 'pointer'
+                              }}
+                            />
+                            <input
+                              type="text"
+                              placeholder="Custom shade (e.g. Pistachio, Champagne)"
+                              className="form-input"
+                              style={{ width: '215px', height: '30px', fontSize: '11.5px', padding: '4px 9px' }}
+                              value={customColorName}
+                              onChange={(e) => setCustomColorName(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  handleAddCustomColor();
+                                }
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="btn-primary"
+                              style={{ height: '30px', padding: '0 11px', fontSize: '11px' }}
+                              onClick={handleAddCustomColor}
+                              disabled={!customColorName.trim()}
+                            >
+                              <Plus size={13} /> Add Custom Colour
+                            </button>
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'flex', gap: '7px', flexWrap: 'wrap' }}>
+                          {paletteColors.map((col) => {
+                            const active = selectedColors.includes(col.name);
+                            return (
+                              <button
+                                key={col.name}
+                                type="button"
+                                onClick={() => toggleColorSelection(col.name)}
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '7px',
+                                  padding: '5px 10px',
+                                  borderRadius: '7px',
+                                  border: active ? '2px solid var(--accent-indigo)' : '1px solid var(--border-strong)',
+                                  backgroundColor: active ? 'var(--accent-soft-strong)' : 'var(--bg-surface-elevated)',
+                                  color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                                  fontSize: '11.5px',
+                                  fontWeight: 600,
+                                  cursor: 'pointer'
+                                }}
+                              >
+                                <span style={{
+                                  width: '12px',
+                                  height: '12px',
+                                  borderRadius: '50%',
+                                  backgroundColor: col.hex,
+                                  border: '1px solid var(--border-strong)',
+                                  flexShrink: 0
+                                }} />
+                                <span>{col.name}</span>
+                                {active && <Check size={12} color="var(--accent-indigo)" />}
+                                {col.isCustom && (
+                                  <span
+                                    onClick={(e) => handleDeleteCustomColor(col.name, e)}
+                                    title="Remove custom shade from saved palette"
+                                    style={{ marginLeft: '2px', color: 'var(--text-muted)', fontSize: '11px', lineHeight: 1 }}
+                                  >
+                                    ×
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* 3. Individual Size × Colour Quantity Matrix */}
+                      <div style={{
+                        padding: '12px 14px',
+                        borderRadius: '10px',
+                        backgroundColor: 'var(--bg-card)',
+                        border: '1px solid var(--border-subtle)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '10px'
+                      }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                          <div>
+                            <span className="form-label" style={{ margin: 0 }}>
+                              3. Assign Stock per Size × Colour Combination
+                            </span>
+                            <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '2px' }}>
+                              Enter stock for available combinations (e.g. S/Black = 5, M/White = 8). Any combination left at <strong>0</strong> is automatically <strong>Out of Stock</strong>.
+                            </div>
+                          </div>
+
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                            <input
+                              type="number"
+                              min="0"
+                              className="form-input mono"
+                              style={{ width: '64px', height: '29px', fontSize: '11.5px', padding: '2px 6px', textAlign: 'center' }}
+                              value={matrixFillQty}
+                              onChange={(e) => setMatrixFillQty(Number(e.target.value))}
+                            />
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              style={{ height: '29px', padding: '0 9px', fontSize: '11px' }}
+                              onClick={() => handleFillSelectedMatrix(matrixFillQty)}
+                            >
+                              Fill Grid
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              style={{ height: '29px', padding: '0 9px', fontSize: '11px', color: 'var(--accent-rose)' }}
+                              onClick={() => handleFillSelectedMatrix(0)}
+                            >
+                              Clear (0)
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Quick Single Combination Adder */}
+                        <div style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '8px',
+                          flexWrap: 'wrap',
+                          padding: '8px 10px',
+                          borderRadius: '8px',
+                          backgroundColor: 'var(--bg-inset)',
+                          border: '1px solid var(--border-subtle)'
+                        }}>
+                          <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-secondary)' }}>Quick Set Pair:</span>
+                          <select
+                            className="form-select"
+                            style={{ width: '110px', height: '30px', fontSize: '11.5px', padding: '3px 8px' }}
+                            value={quickComboSize}
+                            onChange={(e) => setQuickComboSize(e.target.value)}
+                          >
+                            {availableSizeChoices.map((sz) => (
+                              <option key={sz} value={sz}>{sz}</option>
+                            ))}
+                          </select>
+                          <select
+                            className="form-select"
+                            style={{ width: '150px', height: '30px', fontSize: '11.5px', padding: '3px 8px' }}
+                            value={quickComboColor}
+                            onChange={(e) => setQuickComboColor(e.target.value)}
+                          >
+                            {paletteColors.map((c) => (
+                              <option key={c.name} value={c.name}>{c.name}</option>
+                            ))}
+                          </select>
+                          <input
+                            type="number"
+                            min="0"
+                            className="form-input mono"
+                            style={{ width: '74px', height: '30px', fontSize: '12px', padding: '3px 8px', textAlign: 'center' }}
+                            value={quickComboQty}
+                            onChange={(e) => setQuickComboQty(Number(e.target.value))}
+                          />
+                          <button
+                            type="button"
+                            className="btn-primary"
+                            style={{ height: '30px', padding: '0 12px', fontSize: '11px' }}
+                            onClick={handleQuickAddCombination}
+                          >
+                            + Set Qty
+                          </button>
+                        </div>
+
+                        {/* Interactive 2D Size × Colour Quantity Grid */}
+                        {selectedSizes.length > 0 && selectedColors.length > 0 ? (
+                          <div style={{ overflowX: 'auto', borderRadius: '8px', border: '1px solid var(--border-subtle)' }}>
+                            <table className="data-table" style={{ fontSize: '12px' }}>
+                              <thead>
+                                <tr>
+                                  <th style={{ padding: '9px 12px' }}>Size \ Colour</th>
+                                  {selectedColors.map((col) => {
+                                    const hex = resolveColorHex(col, undefined, paletteColors);
+                                    return (
+                                      <th key={col} style={{ padding: '9px 12px', textAlign: 'center' }}>
+                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                                          <span style={{ width: '10px', height: '10px', borderRadius: '50%', backgroundColor: hex, border: '1px solid var(--border-strong)' }} />
+                                          <span>{col}</span>
+                                        </span>
+                                      </th>
+                                    );
+                                  })}
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {selectedSizes.map((sz) => (
+                                  <tr key={sz}>
+                                    <td style={{ padding: '8px 12px', fontWeight: 800, color: 'var(--accent-text)', whiteSpace: 'nowrap' }}>
+                                      {sz}
+                                    </td>
+                                    {selectedColors.map((col) => {
+                                      const qty = Math.max(0, Number(combinationStockMap[comboKey(sz, col)] || 0));
+                                      return (
+                                        <td key={col} style={{ padding: '7px 10px', textAlign: 'center' }}>
+                                          <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', gap: '2px' }}>
+                                            <input
+                                              type="number"
+                                              min="0"
+                                              className="form-input mono"
+                                              style={{
+                                                width: '72px',
+                                                height: '30px',
+                                                padding: '3px 6px',
+                                                textAlign: 'center',
+                                                fontWeight: 700,
+                                                fontSize: '12px',
+                                                borderColor: qty > 0 ? 'rgba(16, 185, 129, 0.45)' : 'var(--border-subtle)',
+                                                color: qty > 0 ? 'var(--accent-emerald)' : 'var(--text-muted)'
+                                              }}
+                                              value={qty}
+                                              onChange={(e) => setCellQty(sz, col, Number(e.target.value))}
+                                            />
+                                            <span style={{ fontSize: '9.5px', fontWeight: 600, color: qty > 0 ? 'var(--accent-emerald)' : 'var(--text-muted)' }}>
+                                              {qty > 0 ? 'In Stock' : 'Out of Stock'}
+                                            </span>
+                                          </div>
+                                        </td>
+                                      );
+                                    })}
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        ) : (
+                          <div style={{ fontSize: '12px', color: 'var(--text-muted)', textAlign: 'center', padding: '12px' }}>
+                            Select at least one Size and one Colour above to assign quantities.
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* ========================================================================
+                  PHARMACY LICENSE ONLY: Pharmaceutical & Medicine Tracking Card
+                  ======================================================================== */}
+              {isPharmacyLicensed && (
+                <div style={{
+                  marginTop: '8px',
+                  marginBottom: '14px',
+                  border: '1px solid var(--border-accent)',
+                  borderRadius: '10px',
+                  backgroundColor: 'var(--accent-soft)',
+                  padding: '14px'
+                }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      cursor: 'pointer'
+                    }}
+                    onClick={() => setShowMedicineDetails((prev) => !prev)}
+                  >
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', margin: 0 }}>
+                      <input
+                        type="checkbox"
+                        checked={isMedicineProduct}
+                        onChange={(e) => {
+                          e.stopPropagation();
+                          setIsMedicineProduct(e.target.checked);
+                          if (e.target.checked) setShowMedicineDetails(true);
+                        }}
+                      />
+                      <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <Pill size={14} color="var(--accent-indigo)" />
+                        Pharmaceutical / Medicine Tracking (Batch, Expiry, Formula)
+                      </span>
+                    </label>
+                    {showMedicineDetails ? <ChevronUp size={16} color="var(--text-muted)" /> : <ChevronDown size={16} color="var(--text-muted)" />}
+                  </div>
+
+                  {isMedicineProduct && showMedicineDetails && (
+                    <div style={{ marginTop: '12px', display: 'flex', flexDirection: 'column', gap: '10px', paddingTop: '12px', borderTop: '1px solid var(--border-subtle)' }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr', gap: '10px' }}>
+                        <div className="form-group" style={{ margin: 0 }}>
+                          <label className="form-label" style={{ fontSize: '11px' }}>Generic Formula (Active Substance)</label>
+                          <input
+                            type="text"
+                            placeholder="e.g. Paracetamol + Caffeine"
+                            className="form-input"
+                            style={{ fontSize: '12px' }}
+                            value={genericFormula}
+                            onChange={(e) => setGenericFormula(e.target.value)}
+                          />
+                        </div>
+
+                        <div className="form-group" style={{ margin: 0 }}>
+                          <label className="form-label" style={{ fontSize: '11px' }}>Strength / Dosage</label>
+                          <input
+                            type="text"
+                            placeholder="e.g. 500mg or 10mg/5ml"
+                            className="form-input"
+                            style={{ fontSize: '12px' }}
+                            value={strength}
+                            onChange={(e) => setStrength(e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
+                        <div className="form-group" style={{ margin: 0 }}>
+                          <label className="form-label" style={{ fontSize: '11px' }}>Dosage Form</label>
+                          <select
+                            className="form-select"
+                            style={{ fontSize: '12px' }}
+                            value={dosageForm}
+                            onChange={(e) => setDosageForm(e.target.value)}
+                          >
+                            <option value="Tablets">Tablets</option>
+                            <option value="Capsules">Capsules</option>
+                            <option value="Syrup">Syrup / Suspension</option>
+                            <option value="Injection">Injection</option>
+                            <option value="Ointment">Cream / Ointment</option>
+                            <option value="Drops">Eye / Ear Drops</option>
+                            <option value="Inhaler">Inhaler</option>
+                            <option value="Sachet">Sachet / Powder</option>
+                          </select>
+                        </div>
+
+                        <div className="form-group" style={{ margin: 0 }}>
+                          <label className="form-label" style={{ fontSize: '11px' }}>Batch Number *</label>
+                          <input
+                            type="text"
+                            required={isMedicineProduct}
+                            placeholder="e.g. B-2026-99"
+                            className="form-input mono"
+                            style={{ fontSize: '12px' }}
+                            value={batchNumber}
+                            onChange={(e) => setBatchNumber(e.target.value)}
+                          />
+                        </div>
+
+                        <div className="form-group" style={{ margin: 0 }}>
+                          <label className="form-label" style={{ fontSize: '11px' }}>Expiry Date *</label>
+                          <input
+                            type="date"
+                            required={isMedicineProduct}
+                            className="form-input mono"
+                            style={{ fontSize: '12px' }}
+                            value={expiryDate}
+                            onChange={(e) => setExpiryDate(e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px', alignItems: 'end' }}>
+                        <div className="form-group" style={{ margin: 0 }}>
+                          <label className="form-label" style={{ fontSize: '11px' }}>Rack / Shelf Location</label>
+                          <input
+                            type="text"
+                            placeholder="e.g. A-12"
+                            className="form-input mono"
+                            style={{ fontSize: '12px' }}
+                            value={rackLocation}
+                            onChange={(e) => setRackLocation(e.target.value)}
+                          />
+                        </div>
+                        <div className="form-group" style={{ margin: 0 }}>
+                          <label className="form-label" style={{ fontSize: '11px' }}>Near-Expiry Discount (%)</label>
+                          <input
+                            type="number"
+                            min="0"
+                            max="90"
+                            className="form-input mono"
+                            style={{ fontSize: '12px' }}
+                            value={nearExpiryDiscountPct}
+                            onChange={(e) => setNearExpiryDiscountPct(Number(e.target.value))}
+                          />
+                        </div>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11.5px', cursor: 'pointer', paddingBottom: '8px' }}>
+                          <input
+                            type="checkbox"
+                            checked={requiresPrescription}
+                            onChange={(e) => setRequiresPrescription(e.target.checked)}
+                          />
+                          <span style={{ color: 'var(--accent-rose)', fontWeight: 700 }}>Requires Rx</span>
+                        </label>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* ========================================================================
+                  GROCERY & MART LICENSE ONLY: Scale KG, Bundle Promos & Bulk Tiers
+                  ======================================================================== */}
+              {isGroceryLicensed && (
+                <div style={{ marginBottom: '14px', padding: '14px', border: '1px solid rgba(16, 185, 129, 0.3)', borderRadius: '10px', backgroundColor: 'rgba(16, 185, 129, 0.05)' }}>
+                  <div style={{ fontSize: '12.5px', fontWeight: 700, color: 'var(--accent-emerald)', marginBottom: '10px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <Scale size={14} /> Grocery Scale, Bundle Promos & Bulk Tiers
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px', alignItems: 'end' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', cursor: 'pointer', paddingBottom: '8px' }}>
+                      <input type="checkbox" checked={isWeighingScale} onChange={(e) => setIsWeighingScale(e.target.checked)} />
+                      <span>Sold by Scale Weight (KG)</span>
+                    </label>
+                    <div className="form-group" style={{ margin: 0 }}>
+                      <label className="form-label" style={{ fontSize: '11px' }}>Bundle Promo (Qty:TotalPKR)</label>
+                      <input type="text" placeholder="e.g. 3:400" className="form-input mono" style={{ fontSize: '12px' }} value={bundlePromo} onChange={(e) => setBundlePromo(e.target.value)} />
+                    </div>
+                    <div className="form-group" style={{ margin: 0 }}>
+                      <label className="form-label" style={{ fontSize: '11px' }}>Bulk Tier (MinQty:UnitPKR)</label>
+                      <input type="text" placeholder="e.g. 12:130" className="form-input mono" style={{ fontSize: '12px' }} value={bulkTier} onChange={(e) => setBulkTier(e.target.value)} />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* ========================================================================
+                  GENERAL RETAIL LICENSE ONLY: Wholesale Price, Serial/IMEI & Warranty
+                  ======================================================================== */}
+              {isGeneralRetail && (
+                <div style={{ marginBottom: '14px', padding: '14px', border: '1px solid rgba(6, 182, 212, 0.3)', borderRadius: '10px', backgroundColor: 'rgba(6, 182, 212, 0.05)' }}>
+                  <div style={{ fontSize: '12.5px', fontWeight: 700, color: 'var(--accent-cyan)', marginBottom: '10px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <Tag size={14} /> Wholesale Tier, Serial/IMEI & Warranty Card
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px', alignItems: 'end' }}>
+                    <div className="form-group" style={{ margin: 0 }}>
+                      <label className="form-label" style={{ fontSize: '11px' }}>Wholesale Price (PKR)</label>
+                      <input type="number" min="0" className="form-input mono" style={{ fontSize: '12px' }} value={wholesalePriceRupees} onChange={(e) => setWholesalePriceRupees(Number(e.target.value))} />
+                    </div>
+                    <div className="form-group" style={{ margin: 0 }}>
+                      <label className="form-label" style={{ fontSize: '11px' }}>Warranty Period (Days)</label>
+                      <input type="number" min="0" placeholder="e.g. 365" className="form-input mono" style={{ fontSize: '12px' }} value={warrantyDays} onChange={(e) => setWarrantyDays(Number(e.target.value))} />
+                    </div>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', cursor: 'pointer', paddingBottom: '8px' }}>
+                      <input type="checkbox" checked={serialTrackingEnabled} onChange={(e) => setSerialTrackingEnabled(e.target.checked)} />
+                      <span>Track Serial / IMEI</span>
+                    </label>
+                  </div>
+                </div>
+              )}
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '18px', paddingTop: '14px', borderTop: '1px solid var(--border-subtle)' }}>
+                <button type="button" className="btn-secondary" onClick={() => setIsModalOpen(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn-primary" style={{ padding: '9px 22px', fontWeight: 700 }}>
+                  {editingProduct ? 'Update Product' : 'Save Product'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

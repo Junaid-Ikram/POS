@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Starting Billmate POS...</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent;
+      font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
+      user-select: none;
+    }
+    .splash-card {
+      width: 100%;
+      height: 100%;
+      background: radial-gradient(circle at 50% 25%, #162038 0%, #080c16 85%);
+      border: 1px solid rgba(99, 102, 241, 0.35);
+      border-radius: 18px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 32px 28px;
+      color: #f8fafc;
+      position: relative;
+    }
+    .logo-wrap {
+      width: 84px;
+      height: 84px;
+      border-radius: 20px;
+      box-shadow: 0 12px 32px rgba(99, 102, 241, 0.42);
+      margin-bottom: 18px;
+      overflow: hidden;
+      border: 1px solid rgba(99, 102, 241, 0.4);
+    }
+    .logo-wrap img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .brand-name {
+      font-size: 21px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      margin-bottom: 4px;
+    }
+    .brand-tagline {
+      font-size: 11.5px;
+      color: #94a3b8;
+      margin-bottom: 24px;
+      font-weight: 500;
+    }
+    .progress-track {
+      width: 240px;
+      height: 5px;
+      background: rgba(148, 163, 184, 0.14);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-bottom: 12px;
+    }
+    .progress-bar {
+      width: 45%;
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #6366f1, #06b6d4);
+      animation: slide 1.15s ease-in-out infinite;
+    }
+    .status-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 240px;
+      font-size: 10.5px;
+      color: #64748b;
+    }
+    .ver-pill {
+      color: #38bdf8;
+      font-family: Consolas, monospace;
+      font-weight: 700;
+    }
+    @keyframes slide {
+      0% { transform: translateX(-110%); }
+      50% { transform: translateX(70%); }
+      100% { transform: translateX(230%); }
+    }
+  </style>
+</head>
+<body>
+  <div class="splash-card">
+    <div class="logo-wrap">
+      <img src="./logo.png" alt="Billmate POS" />
+    </div>
+    <div class="brand-name">Billmate POS</div>
+    <div class="brand-tagline">Commercial Retail &amp; Hospitality Terminal</div>
+    <div class="progress-track">
+      <div class="progress-bar"></div>
+    </div>
+    <div class="status-row">
+      <span>Initializing secure engine...</span>
+      <span class="ver-pill">v1.0.0</span>
+    </div>
+  </div>
+</body>
+</html>

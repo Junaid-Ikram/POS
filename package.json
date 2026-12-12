@@ -1,0 +1,46 @@
+{
+  "name": "billmate-pos",
+  "version": "1.0.0",
+  "private": true,
+  "description": "BillMate POS — Enterprise Offline-First POS Platform for Pakistan",
+  "author": "BillMate Engineering Team",
+  "license": "UNLICENSED",
+  "packageManager": "pnpm@9.0.0",
+  "scripts": {
+    "start:authority:server": "node --watch --experimental-strip-types apps/license-authority/server/src/server.ts",
+    "start:authority:admin": "vite apps/license-authority/admin-app/renderer --port 5173 --host",
+    "start:licensing": "node scripts/start-license-system.js",
+    "start:pos": "vite apps/desktop-pos/renderer --port 5174 --host",
+    "start:pos:desktop": "npm run build --prefix apps/desktop-pos && npx electron apps/desktop-pos",
+    "test:licensing": "node --experimental-strip-types --test packages/licensing-client/tests/*.test.ts packages/licensing-core/tests/*.test.ts",
+    "build": "turbo run build",
+    "dev": "turbo run dev",
+    "lint": "turbo run lint",
+    "test": "npm run test:licensing",
+    "typecheck": "tsc --noEmit",
+    "clean": "turbo run clean && rimraf node_modules",
+    "format": "prettier --write \"**/*.{ts,tsx,md,json}\""
+  },
+  "devDependencies": {
+    "@types/node": "^26.4.0",
+    "@types/react": "^19.2.18",
+    "@types/react-dom": "^19.2.5",
+    "@vitejs/plugin-react": "^4.3.1",
+    "electron": "^44.1.0",
+    "prettier": "^3.3.3",
+    "rimraf": "^5.0.7",
+    "turbo": "^2.0.4",
+    "typescript": "^5.9.3",
+    "vite": "^5.3.3",
+    "zod": "^4.5.4"
+  },
+  "engines": {
+    "node": ">=20.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "dependencies": {
+    "lucide-react": "^1.38.0",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8"
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "name": "@billmate/database",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "description": "BillMate POS — SQLite Database Connection, Transaction Manager, and Repositories",
+  "main": "./src/index.ts",
+  "scripts": {
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@billmate/shared-types": "workspace:*",
+    "@billmate/domain": "workspace:*",
+    "@billmate/database-schema": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.10",
+    "typescript": "^5.5.3"
+  }
+}

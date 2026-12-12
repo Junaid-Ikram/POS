@@ -1,0 +1,22 @@
+{
+  "name": "@billmate/sync-engine",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "description": "BillMate POS — High-Performance Distributed Synchronization Engine (LAN Mesh & Cloud Outbox)",
+  "main": "./src/index.ts",
+  "scripts": {
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@billmate/shared-types": "workspace:*",
+    "@billmate/database": "workspace:*",
+    "@billmate/database-schema": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.10",
+    "typescript": "^5.5.3"
+  }
+}
+

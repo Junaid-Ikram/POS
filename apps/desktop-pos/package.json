@@ -1,0 +1,109 @@
+{
+  "name": "billmate-pos",
+  "productName": "Billmate POS",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "description": "Billmate Desktop POS - Commercial Cashier Terminal",
+  "main": "./dist-electron/main.cjs",
+  "author": "Billmate Engineering",
+  "scripts": {
+    "dev": "vite",
+    "build:electron": "vite build --config vite.electron.config.ts",
+    "build:renderer": "vite build",
+    "build": "npm run build:electron && npm run build:renderer",
+    "dist:dir": "npx --yes electron-builder --dir",
+    "dist": "npx --yes electron-builder --win",
+    "dist:nsis": "npx --yes electron-builder --win nsis",
+    "dist:portable": "npx --yes electron-builder --win portable",
+    "start": "electron .",
+    "start:pos:desktop": "electron .",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@billmate/database": "workspace:*",
+    "@billmate/database-schema": "workspace:*",
+    "@billmate/domain": "workspace:*",
+    "@billmate/licensing-client": "workspace:*",
+    "@billmate/shared-types": "workspace:*",
+    "@types/node": "^20.14.10",
+    "@types/react": "^18.3.3",
+    "@types/react-dom": "^18.3.0",
+    "electron": "^44.1.0",
+    "lucide-react": "^0.395.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "typescript": "^5.5.3"
+  },
+  "build": {
+    "appId": "com.billmate.pos",
+    "productName": "Billmate POS",
+    "electronVersion": "44.1.0",
+    "npmRebuild": false,
+    "nodeGypRebuild": false,
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "build/icon.ico",
+      "build/icon.png",
+      "build/tray-icon.png",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "build/icon.ico",
+        "to": "billmate-pos.ico"
+      },
+      {
+        "from": "build/icon.png",
+        "to": "billmate-pos.png"
+      },
+      {
+        "from": "build/tray-icon.png",
+        "to": "tray-icon.png"
+      }
+    ],
+    "asar": true,
+    "win": {
+      "icon": "build/icon.ico",
+      "legalTrademarks": "Copyright (c) 2026 Billmate Engineering",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": true,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico",
+      "installerSidebar": "build/installerSidebar.bmp",
+      "uninstallerSidebar": "build/uninstallerSidebar.bmp",
+      "installerHeader": "build/installerHeader.bmp",
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Billmate POS",
+      "license": "build/license.txt",
+      "include": "build/installer.nsh",
+      "deleteAppDataOnUninstall": false,
+      "runAfterFinish": true
+    }
+  }
+}

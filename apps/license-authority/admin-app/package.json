@@ -1,0 +1,26 @@
+{
+  "name": "@billmate/license-authority-admin-app",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "description": "Billmate License Control Center — Native Windows Desktop Workstation (Admin UI Client)",
+  "main": "./electron/main.ts",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@billmate/licensing-client": "workspace:*",
+    "lucide-react": "^0.395.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.10",
+    "@types/react": "^18.3.3",
+    "@types/react-dom": "^18.3.0",
+    "electron": "^31.0.2",
+    "typescript": "^5.5.3"
+  }
+}
