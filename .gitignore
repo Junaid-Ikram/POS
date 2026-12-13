@@ -57,3 +57,5 @@ data/
 *.bmtdb
 *.bmtsnap
 *.bmtbak
+
+~$*.docx
