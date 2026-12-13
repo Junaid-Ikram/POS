@@ -125,6 +125,9 @@ export function App() {
           setFlowState('LEASE_EXPIRED');
           return;
         } else {
+          if (result.errorMessage && result.errorCode && result.errorCode !== 'NO_LICENSE') {
+            localStorage.setItem('billmate_license_revoked_notice', result.errorMessage);
+          }
           setLicensePayload(null);
           setFlowState('ACTIVATION_REQUIRED');
           return;
@@ -177,7 +180,9 @@ export function App() {
 
     if (win.billmateLicensing?.onLicenseRevoked) {
       const unbindRevoked = win.billmateLicensing.onLicenseRevoked((data: any) => {
-        setLeaseError(data?.reason || 'License has been revoked by the system administrator.');
+        const reason = data?.reason || 'License does not exist or has been revoked by the License Authority.';
+        localStorage.setItem('billmate_license_revoked_notice', reason);
+        setLeaseError(reason);
         setLicensePayload(null);
         setCurrentUser(null);
         setCurrentShift(null);
@@ -287,8 +292,21 @@ export function App() {
     const performHeartbeat = async () => {
       const win = window as any;
       if (win.billmateLicensing?.renewLeaseNow) {
-        await win.billmateLicensing.renewLeaseNow().catch(() => { });
-        // Enforce mid-session offline lease expiry & clock rollback checks
+        const renewRes = await win.billmateLicensing.renewLeaseNow().catch(() => null);
+        if (renewRes?.refresh?.invalidated) {
+          const reason =
+            renewRes.refresh.message ||
+            'License does not exist or was revoked on the License Authority.';
+          localStorage.setItem('billmate_license_revoked_notice', reason);
+          setLeaseError(reason);
+          setLicensePayload(null);
+          setCurrentUser(null);
+          setCurrentShift(null);
+          setFlowState('ACTIVATION_REQUIRED');
+          return;
+        }
+
+        // Enforce mid-session offline lease expiry, clock rollback & any license invalidation
         if (win.billmateLicensing.getLicenseStatus && flowState !== 'LEASE_EXPIRED') {
           try {
             const liveStatus = await win.billmateLicensing.getLicenseStatus();
@@ -299,38 +317,19 @@ export function App() {
                 setFlowState('LEASE_EXPIRED');
                 return;
               }
-              if (liveStatus.errorCode === 'LICENSE_REVOKED' || liveStatus.errorCode === 'EXPIRED') {
-                setLeaseError(liveStatus.errorMessage || 'License is no longer active.');
-                setLicensePayload(null);
-                setCurrentUser(null);
-                setCurrentShift(null);
-                setFlowState('ACTIVATION_REQUIRED');
-                return;
-              }
+              const reason = liveStatus.errorMessage || 'License is no longer valid on the License Authority.';
+              localStorage.setItem('billmate_license_revoked_notice', reason);
+              setLeaseError(reason);
+              setLicensePayload(null);
+              setCurrentUser(null);
+              setCurrentShift(null);
+              setFlowState('ACTIVATION_REQUIRED');
+              return;
+            } else if (liveStatus.payload) {
+              setLicensePayload(liveStatus.payload);
             }
           } catch { /* ignore */ }
         }
-        // Also check if admin upgraded plan/seats/features on Authority Server
-        try {
-          const authUrl = await win.billmateLicensing.getAuthorityUrl();
-          const devInfo = await win.billmateLicensing.getDeviceInfo();
-          if (licensePayload?.license_id && authUrl && devInfo?.deviceId) {
-            const vRes = await fetch(`${authUrl}/api/v1/licensing/validate`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ licenseId: licensePayload.license_id, deviceId: devInfo.deviceId })
-            });
-            if (vRes.ok) {
-              const vJson = await vRes.json();
-              if (vJson.success && vJson.data?.licenseArtifact && win.billmateLicensing.updateArtifact) {
-                const upd = await win.billmateLicensing.updateArtifact(vJson.data.licenseArtifact, vJson.data.syncToken);
-                if (upd?.success && upd.payload) {
-                  setLicensePayload(upd.payload);
-                }
-              }
-            }
-          }
-        } catch { /* offline */ }
         return;
       }
 
@@ -355,11 +354,13 @@ export function App() {
 
     const interval = setInterval(performHeartbeat, 15000);
     window.addEventListener('focus', performHeartbeat);
+    window.addEventListener('online', performHeartbeat);
     window.addEventListener('storage', performHeartbeat);
 
     return () => {
       clearInterval(interval);
       window.removeEventListener('focus', performHeartbeat);
+      window.removeEventListener('online', performHeartbeat);
       window.removeEventListener('storage', performHeartbeat);
     };
   }, [flowState]);

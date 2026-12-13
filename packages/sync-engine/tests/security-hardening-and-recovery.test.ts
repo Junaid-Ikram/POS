@@ -35,6 +35,8 @@ import {
   verifyOfflineActivationBundle
 } from '../../licensing-client/src/index.ts';
 import { PosSecureVaultManager, type SafeStorageLike } from '../../../apps/desktop-pos/electron/storage/secure-vault.ts';
+import { DesktopLicenseCache } from '../../../apps/desktop-pos/electron/storage/license-cache.ts';
+import { verifyAndRenewOnlineLicense } from '../../../apps/desktop-pos/electron/licensing/online-license-verifier.ts';
 import { DesktopUpdateManager } from '../../../apps/desktop-pos/electron/updater/update-manager.ts';
 import {
   applyAuthoritativeRepairWithPostPullMerge,
@@ -1941,6 +1943,152 @@ describe('BillMate POS – Section 13 Security Hardening, Sync Conflict, Offline
       fs.rmSync(dirT1, { recursive: true, force: true });
       fs.rmSync(dirT2, { recursive: true, force: true });
       fs.rmSync(dirEdit, { recursive: true, force: true });
+    }
+  });
+
+  // ===========================================================================
+  // 7. NON-EXISTENT / DELETED LICENSE (404) & WRONG-AUTHORITY KEY PINNING LOCKDOWN
+  // ===========================================================================
+  it('13.7: immediately revokes cached licenses that do not exist (404), were deleted, or came from an old local dev server while preserving genuine offline leases', async () => {
+    const cacheDir = createTempDir('lic_lockdown_cache');
+    const safeStore = createMockDpapiSafeStorage();
+
+    // Old Local Dev Authority ("talha Store" signed by bmt_key_2027_01)
+    const oldDevService = new LicenseAuthorityService('bmt_key_2027_01', new InMemoryAuthorityRepository());
+    const oldDevServer = new LicenseAuthorityServer(oldDevService, 0, 'dev_tok', ':memory:', null, ':memory:', ':memory:');
+    const oldDevPort = await oldDevServer.listen('127.0.0.1');
+    const oldDevUrl = `http://127.0.0.1:${oldDevPort}`;
+
+    // New Production VPS Authority ("Rtx 5070 Store" ONLY — "talha Store" does NOT exist on VPS!)
+    const prodVpsService = new LicenseAuthorityService('bmt_key_2026_01', new InMemoryAuthorityRepository());
+    const prodVpsServer = new LicenseAuthorityServer(prodVpsService, 0, 'vps_tok', ':memory:', null, ':memory:', ':memory:');
+    const prodVpsPort = await prodVpsServer.listen('127.0.0.1');
+    const prodVpsUrl = `http://127.0.0.1:${prodVpsPort}`;
+
+    try {
+      // 1. Seed "talha Store" on old local dev server & activate POS terminal against oldDevUrl
+      const oldCust = oldDevService.createCustomer({ name: 'talha', email: 't@s.pk', phone: '0300', city: 'Islamabad' });
+      const oldBiz = oldDevService.createBusiness({ customerId: oldCust.id, name: 'talha Store (Main Branch)', vertical: 'restaurant' });
+      const oldLic = oldDevService.createLicense({
+        customerId: oldCust.id,
+        businessId: oldBiz.id,
+        plan: 'professional',
+        expiresAt: '2028-12-31T23:59:59.000Z',
+        maxDevices: 2,
+        maxBranches: 1,
+        maxUsers: 6,
+        offlineGraceDays: 30,
+        businessType: 'restaurant'
+      });
+
+      const oldAct = oldDevService.activateDevice({
+        licenseKey: oldLic.license.licenseKey,
+        deviceId: 'dev_b7fced6a18364dfc',
+        deviceName: 'Junaid Dev Laptop',
+        platform: 'win32',
+        appVersion: '1.0.0'
+      });
+
+      const posCache = new DesktopLicenseCache(cacheDir, safeStore);
+      posCache.saveAuthorityUrl(oldDevUrl);
+      posCache.saveLicense(oldAct.licenseArtifact);
+      posCache.saveLease(oldAct.leaseArtifact);
+      posCache.saveSyncToken(oldAct.syncToken);
+
+      // Shut down the old local dev server (exact reproduction of stopped localhost:4000!)
+      await oldDevServer.close();
+
+      // 2. Cold start / Refresh Online runs with dead localhost URL + live Production VPS fallback:
+      //    Must auto-failover to prodVpsUrl, pin prodVpsUrl's public keys, detect that "talha Store" is NOT signed/registered on prodVpsUrl, and IMMEDIATELY purge local license!
+      let invalidatedReason = '';
+      const checkTalha = await verifyAndRenewOnlineLicense({
+        licenseCache: posCache,
+        localDeviceId: 'dev_b7fced6a18364dfc',
+        authorityUrl: posCache.getAuthorityUrl()!,
+        fallbackProductionUrl: prodVpsUrl,
+        allowProductionFallback: true,
+        onInvalidated: (reason) => {
+          invalidatedReason = reason;
+        }
+      });
+
+      assert.equal(checkTalha.onlineReachable, true);
+      assert.equal(checkTalha.invalidated, true, 'Old dev-server license absent from production VPS must immediately lock down');
+      assert.equal(posCache.getLicense(), null, 'Purged license.json must be null');
+      assert.equal(posCache.getLease(), null, 'Purged lease.json must be null');
+      assert.equal(posCache.getAuthorityUrl(), prodVpsUrl, 'Authority URL must auto-failover from dead localhost to live VPS');
+      assert.ok(invalidatedReason.length > 10);
+
+      // 3. Now create a real license ("Rtx 5070 Store") on Production VPS & activate the terminal properly
+      const vpsCust = prodVpsService.createCustomer({ name: 'Rtx 5070', email: 'junaid@vps.pk', phone: '+92312', city: 'Islamabad' });
+      const vpsBiz = prodVpsService.createBusiness({ customerId: vpsCust.id, name: 'Rtx 5070 Store', vertical: 'grocery' });
+      const vpsLic = prodVpsService.createLicense({
+        customerId: vpsCust.id,
+        businessId: vpsBiz.id,
+        plan: 'professional',
+        expiresAt: '2029-12-31T23:59:59.000Z',
+        maxDevices: 2,
+        maxBranches: 1,
+        maxUsers: 5,
+        offlineGraceDays: 14,
+        businessType: 'grocery'
+      });
+
+      const vpsAct = prodVpsService.activateDevice({
+        licenseKey: vpsLic.license.licenseKey,
+        deviceId: 'dev_b7fced6a18364dfc',
+        deviceName: 'Junaid Main POS',
+        platform: 'win32',
+        appVersion: '1.0.0'
+      });
+      posCache.saveLicense(vpsAct.licenseArtifact);
+      posCache.saveLease(vpsAct.leaseArtifact);
+      posCache.saveSyncToken(vpsAct.syncToken);
+
+      // Online check succeeds and renews lease while license exists on VPS
+      const validOnline = await verifyAndRenewOnlineLicense({
+        licenseCache: posCache,
+        localDeviceId: 'dev_b7fced6a18364dfc',
+        authorityUrl: prodVpsUrl,
+        allowProductionFallback: false
+      });
+      assert.equal(validOnline.onlineReachable, true);
+      assert.equal(validOnline.renewed, true);
+      assert.equal(validOnline.invalidated, false);
+
+      // 4. Genuine Offline Outage Check: if internet goes down (unreachable port), legitimate active license MUST NOT be wiped!
+      const genuineOffline = await verifyAndRenewOnlineLicense({
+        licenseCache: posCache,
+        localDeviceId: 'dev_b7fced6a18364dfc',
+        authorityUrl: 'http://127.0.0.1:1', // Unreachable network simulation
+        allowProductionFallback: false
+      });
+      assert.equal(genuineOffline.onlineReachable, false);
+      assert.equal(genuineOffline.invalidated, false);
+      assert.notEqual(posCache.getLicense(), null, 'Legitimate offline store must retain its signed offline lease during outage');
+
+      // 5. Super Admin DELETES "Rtx 5070 Store" license from Production VPS -> HTTP 404 NOT_FOUND MUST IMMEDIATELY REVOKE & LOCK TERMINAL!
+      prodVpsService.deleteLicense(vpsLic.license.id, 'SUPER_ADMIN', true);
+
+      let deletedLockReason = '';
+      const afterDeleteCheck = await verifyAndRenewOnlineLicense({
+        licenseCache: posCache,
+        localDeviceId: 'dev_b7fced6a18364dfc',
+        authorityUrl: prodVpsUrl,
+        allowProductionFallback: false,
+        onInvalidated: (reason) => {
+          deletedLockReason = reason;
+        }
+      });
+      assert.equal(afterDeleteCheck.onlineReachable, true);
+      assert.equal(afterDeleteCheck.invalidated, true, 'Deleted license returning 404 NOT_FOUND must immediately revoke local access');
+      assert.equal(posCache.getLicense(), null);
+      assert.equal(posCache.getLease(), null);
+      assert.match(deletedLockReason, /does not exist|deleted/i);
+    } finally {
+      try { await oldDevServer.close(); } catch { /* already closed */ }
+      await prodVpsServer.close();
+      fs.rmSync(cacheDir, { recursive: true, force: true });
     }
   });
 });

@@ -422,7 +422,13 @@ export class LicenseAuthorityService {
   public renewLease(licenseId: string, deviceId: string, clientNonce?: string): SignedLeaseArtifact {
     const license = this.licenses.get(licenseId);
     if (!license) {
-      throw new LicensingError('License not found.', 'NOT_FOUND');
+      throw new LicensingError('License not found on this License Authority.', 'NOT_FOUND');
+    }
+
+    const nowMs = Date.now();
+    if (license.status === 'ACTIVE' && new Date(license.expiresAt).getTime() <= nowMs) {
+      license.status = 'EXPIRED';
+      this.repository.saveLicense(license);
     }
 
     if (license.status === 'REVOKED') {
@@ -431,8 +437,8 @@ export class LicenseAuthorityService {
     if (license.status === 'SUSPENDED') {
       throw new LicensingError('License has been suspended.', 'LICENSE_SUSPENDED');
     }
-    if (license.status === 'EXPIRED') {
-      throw new LicensingError('License has expired.', 'LICENSE_EXPIRED');
+    if (license.status === 'EXPIRED' || new Date(license.expiresAt).getTime() <= nowMs) {
+      throw new LicensingError('License subscription has expired.', 'LICENSE_EXPIRED');
     }
 
     const deviceKey = `${licenseId}:${deviceId}`;
@@ -442,7 +448,7 @@ export class LicenseAuthorityService {
     }
 
     // Update lastSeenAt
-    dev.lastSeenAt = new Date().toISOString();
+    dev.lastSeenAt = new Date(nowMs).toISOString();
     this.repository.saveDevice(dev);
 
     const activeKey = this.keys.get(this.activeKid);
@@ -451,8 +457,12 @@ export class LicenseAuthorityService {
     }
 
     const graceDays = license.offlineGraceDays || 14;
-    const issuedAt = new Date();
-    const validUntil = new Date(issuedAt.getTime() + graceDays * 86400000);
+    const issuedAt = new Date(nowMs);
+    const clampedValidUntilMs = Math.min(
+      new Date(license.expiresAt).getTime(),
+      issuedAt.getTime() + graceDays * 86400000
+    );
+    const validUntil = new Date(clampedValidUntilMs);
 
     const payload: LeasePayload = {
       license_id: licenseId,

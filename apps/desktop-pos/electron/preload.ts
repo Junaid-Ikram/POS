@@ -3,7 +3,8 @@ import { contextBridge, ipcRenderer } from 'electron';
 contextBridge.exposeInMainWorld('billmateLicensing', {
   getLicenseStatus: () => ipcRenderer.invoke('pos:getLicenseStatus'),
   getLeaseStatus: () => ipcRenderer.invoke('pos:licensing:getLeaseStatus'),
-  renewLeaseNow: () => ipcRenderer.invoke('pos:licensing:renewLeaseNow'),
+  renewLeaseNow: (customAuthorityUrl?: string) => ipcRenderer.invoke('pos:licensing:renewLeaseNow', customAuthorityUrl),
+  deactivateLocal: (reason?: string) => ipcRenderer.invoke('pos:licensing:deactivateLocal', reason),
   emergencyUnlock: (code: string) => ipcRenderer.invoke('pos:licensing:emergencyUnlock', code),
   redeemAirgapPin: (code: string) => ipcRenderer.invoke('pos:licensing:redeemAirgapPin', code),
   getOrCreateAirgapChallenge: (opts?: any) => ipcRenderer.invoke('pos:licensing:getOrCreateAirgapChallenge', opts),

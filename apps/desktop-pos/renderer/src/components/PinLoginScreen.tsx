@@ -11,12 +11,13 @@ interface PinLoginScreenProps {
   onLogoutToActivation?: () => void;
 }
 
-export const PinLoginScreen: React.FC<PinLoginScreenProps> = ({ licensePayload, onLoginSuccess }) => {
+export const PinLoginScreen: React.FC<PinLoginScreenProps> = ({ licensePayload, onLoginSuccess, onLogoutToActivation }) => {
   const [users, setUsers] = useState<any[]>([]);
   const [selectedUserId, setSelectedUserId] = useState<string>('');
   const [pin, setPin] = useState<string>('');
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [confirmSwitchLicense, setConfirmSwitchLicense] = useState(false);
 
   useEffect(() => {
     const loadOperators = async () => {
@@ -240,8 +241,58 @@ export const PinLoginScreen: React.FC<PinLoginScreenProps> = ({ licensePayload, 
           {isLoading ? 'Verifying PIN...' : `Sign In as ${selectedUser?.fullName || 'Operator'}`}
         </button>
 
-        <div style={{ marginTop: '14px', fontSize: '11px', color: 'var(--text-muted)', textAlign: 'center' }}>
-          Offline Local Terminal Auth
+        <div style={{ marginTop: '14px', fontSize: '11px', color: 'var(--text-muted)', textAlign: 'center', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+            <span className="mono" style={{ fontSize: '10.5px' }}>
+              {licensePayload?.license_key ? `License: ${licensePayload.license_key}` : 'Local Terminal Auth'}
+            </span>
+            {!confirmSwitchLicense && (
+              <button
+                type="button"
+                onClick={() => setConfirmSwitchLicense(true)}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: 'var(--text-muted)',
+                  textDecoration: 'underline',
+                  fontSize: '10.5px',
+                  cursor: 'pointer',
+                  padding: 0
+                }}
+              >
+                Switch License
+              </button>
+            )}
+          </div>
+          {confirmSwitchLicense && (
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 10px', borderRadius: '6px', backgroundColor: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.3)' }}>
+              <span style={{ color: '#ef4444', fontWeight: 700, fontSize: '10.5px' }}>Disconnect active license?</span>
+              <div style={{ display: 'flex', gap: '6px' }}>
+                <button
+                  type="button"
+                  onClick={() => setConfirmSwitchLicense(false)}
+                  style={{ background: 'none', border: '1px solid var(--border-subtle)', borderRadius: '4px', padding: '2px 7px', fontSize: '10px', cursor: 'pointer', color: 'var(--text-secondary)' }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const win = window as any;
+                    if (win.billmateLicensing?.deactivateLocal) {
+                      await win.billmateLicensing.deactivateLocal();
+                    } else {
+                      localStorage.removeItem('billmate_license_artifact');
+                      onLogoutToActivation?.();
+                    }
+                  }}
+                  style={{ backgroundColor: '#ef4444', border: 'none', borderRadius: '4px', padding: '2px 8px', fontSize: '10px', fontWeight: 700, cursor: 'pointer', color: '#ffffff' }}
+                >
+                  Disconnect
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

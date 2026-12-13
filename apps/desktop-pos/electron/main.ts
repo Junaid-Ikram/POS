@@ -61,6 +61,11 @@ import {
 import { DesktopLicenseCache } from './storage/license-cache.ts';
 import { PosSecureVaultManager } from './storage/secure-vault.ts';
 import {
+  DEFAULT_PRODUCTION_AUTHORITY_URL,
+  verifyAndRenewOnlineLicense,
+  type OnlineLicenseRefreshResult
+} from './licensing/online-license-verifier.ts';
+import {
   PosDiagnosticManager,
   applyAuthoritativeCellPatch,
   applyAuthoritativeRepairWithPostPullMerge,
@@ -706,14 +711,14 @@ function updateSyncEngineStoreContext(
 function getAuthorityUrl(): string {
   const saved = licenseCache.getAuthorityUrl();
   if (saved) return saved;
-  return process.env.BILLMATE_AUTHORITY_URL || 'http://localhost:4000';
+  return process.env.BILLMATE_AUTHORITY_URL || DEFAULT_PRODUCTION_AUTHORITY_URL;
 }
 
 /**
  * Resolves a reachable Authority Server URL automatically:
  * - If a configured Cloud/LAN URL is reachable, uses it.
  * - If defaulting to localhost:4000 (or previous LAN IP changed) and unreachable,
- *   automatically scans Wi-Fi & direct LAN cable interfaces for the License Server or Main Terminal!
+ *   automatically scans Wi-Fi & direct LAN cable interfaces, then falls back to the production Cloud VPS!
  */
 async function resolveReachableAuthorityUrl(preferredUrl?: string): Promise<string> {
   let candidate = (preferredUrl && preferredUrl.trim()) || getAuthorityUrl();
@@ -722,18 +727,17 @@ async function resolveReachableAuthorityUrl(preferredUrl?: string): Promise<stri
   }
   candidate = candidate.replace(/\/+$/, '');
 
-  if (await verifyAuthorityHttpUrl(candidate, 550)) {
+  if (await verifyAuthorityHttpUrl(candidate, 900)) {
     return candidate;
   }
 
-  // Only auto-discover on LAN if user didn't configure a custom public internet domain that is merely offline,
-  // OR if candidate is localhost / private LAN / APIPA IP
   let isLocalOrPrivate = true;
+  let isLoopback = false;
   try {
     const host = new URL(candidate).hostname.toLowerCase();
+    isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1';
     isLocalOrPrivate =
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
+      isLoopback ||
       host.startsWith('192.168.') ||
       host.startsWith('10.') ||
       host.startsWith('169.254.') ||
@@ -741,12 +745,22 @@ async function resolveReachableAuthorityUrl(preferredUrl?: string): Promise<stri
   } catch { /* fallback */ }
 
   if (isLocalOrPrivate) {
-    const discovered = await discoverLicenseAuthorityUrl(2600);
+    const discovered = await discoverLicenseAuthorityUrl(2400);
     if (discovered) {
       licenseCache.saveAuthorityUrl(discovered);
       lanDaemon?.setAuthorityUrl(discovered);
       syncWorker?.setContext({ cloudSyncUrl: discovered });
       return discovered;
+    }
+
+    // If stuck on a dead legacy localhost:4000 dev server, auto-failover to live production VPS
+    if (isLoopback && candidate !== DEFAULT_PRODUCTION_AUTHORITY_URL) {
+      if (await verifyAuthorityHttpUrl(DEFAULT_PRODUCTION_AUTHORITY_URL, 2000)) {
+        licenseCache.saveAuthorityUrl(DEFAULT_PRODUCTION_AUTHORITY_URL);
+        lanDaemon?.setAuthorityUrl(DEFAULT_PRODUCTION_AUTHORITY_URL);
+        syncWorker?.setContext({ cloudSyncUrl: DEFAULT_PRODUCTION_AUTHORITY_URL });
+        return DEFAULT_PRODUCTION_AUTHORITY_URL;
+      }
     }
   }
 
@@ -1001,18 +1015,20 @@ function createWindow() {
 }
 
 // -------------------------------------------------------------
-// Background Dynamic Public Key Trust-Store Sync
+// Strict Online License Verification, Key Pinning & Revocation/404 Lockdown
 // -------------------------------------------------------------
+let lastOnlineLicenseRefresh: OnlineLicenseRefreshResult | null = null;
+
 async function syncTrustStoreWithAuthority(): Promise<void> {
   try {
     const authorityUrl = getAuthorityUrl();
-    const response = await fetch(`${authorityUrl}/api/v1/licensing/public-keys`);
+    const response = await fetch(`${authorityUrl}/api/v1/licensing/public-keys`, {
+      signal: AbortSignal.timeout(3000)
+    });
     if (response.ok) {
       const data = await response.json();
-      if (data.success && data.data) {
-        const currentStore = licenseCache.getTrustStore(BOOTSTRAP_PUBLIC_KEYS);
-        const updatedStore = { ...currentStore, ...data.data };
-        licenseCache.saveTrustStore(updatedStore);
+      if (data.success && data.data && Object.keys(data.data).length > 0) {
+        licenseCache.saveTrustStore(data.data, true);
       }
     }
   } catch {
@@ -1020,79 +1036,93 @@ async function syncTrustStoreWithAuthority(): Promise<void> {
   }
 }
 
-/**
- * Silently renews the 14-day rolling offline lease artifact with the License Authority VPS.
- * If the license has been REVOKED on the VPS, purges local credentials and locks down the POS immediately.
- */
-async function attemptLeaseRenewal(): Promise<boolean> {
-  const cachedLicense = licenseCache.getLicense();
-  if (!cachedLicense) return false;
+async function attemptLeaseRenewal(customAuthorityUrl?: string): Promise<OnlineLicenseRefreshResult> {
+  if (customAuthorityUrl && customAuthorityUrl.trim()) {
+    let clean = customAuthorityUrl.trim();
+    if (!clean.startsWith('http://') && !clean.startsWith('https://')) {
+      clean = `http://${clean}`;
+    }
+    clean = clean.replace(/\/+$/, '');
+    licenseCache.saveAuthorityUrl(clean);
+    lanDaemon?.setAuthorityUrl(clean);
+    syncWorker?.setContext({ cloudSyncUrl: clean });
+  }
 
-  const authorityUrl = getAuthorityUrl();
-  try {
-    const res = await fetch(`${authorityUrl}/api/v1/licensing/lease/renew`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        licenseId: cachedLicense.payload.license_id,
-        deviceId: localDevice.deviceId
-      })
-    });
-
-    if (res.status === 403) {
-      // License was REVOKED or terminal DEACTIVATED by administrator on VPS
-      console.warn('[Licensing] Authority returned 403: License revoked. Executing immediate lockdown.');
-      licenseCache.clearLicense();
+  const result = await verifyAndRenewOnlineLicense({
+    licenseCache,
+    localDeviceId: localDevice.deviceId,
+    authorityUrl: getAuthorityUrl(),
+    fallbackProductionUrl: DEFAULT_PRODUCTION_AUTHORITY_URL,
+    allowProductionFallback: true,
+    discoverLanUrl: () => discoverLicenseAuthorityUrl(2000),
+    onAuthorityUrlChanged: (newUrl) => {
+      lanDaemon?.setAuthorityUrl(newUrl);
+      syncWorker?.setContext({ cloudSyncUrl: newUrl });
+    },
+    onInvalidated: (reason, errorCode) => {
+      writeAppLog('WARN', `Online Authority invalidated local license [${errorCode}]: ${reason}`);
+      recordGlobalSecurityViolation({
+        violationType: 'LICENSE_INVALIDATED_BY_AUTHORITY',
+        severity: 'HIGH',
+        message: reason,
+        details: { errorCode, authorityUrl: getAuthorityUrl() }
+      });
+      // Switch away from any previously mounted tenant vault immediately
+      try {
+        switchOrInitDatabaseVault('', '', '');
+      } catch { /* ignore */ }
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('pos:license:revoked', {
-          reason: 'License has been revoked by the system administrator.'
+          reason,
+          errorCode
         });
       }
-      return false;
+    },
+    onArtifactRefreshed: (artifact, syncToken) => {
+      updateSyncEngineStoreContext(
+        resolveActiveStoreId(artifact.payload.business_id),
+        artifact.payload.max_devices,
+        artifact.payload.license_id,
+        getAuthorityUrl(),
+        syncToken
+      );
     }
+  });
 
-    if (res.ok) {
-      lastKnownAuthorityOnline = true;
-      const json = await res.json();
-      if (json.success && json.data?.leaseArtifact) {
-        licenseCache.saveLease(json.data.leaseArtifact);
-        console.log('[Licensing] 14-day offline lease successfully renewed until:', json.data.leaseArtifact.payload.valid_until);
-        return true;
-      }
-    }
-  } catch {
-    // Offline mode: no network access, retain existing lease artifact
-    lastKnownAuthorityOnline = false;
-  }
-  return false;
+  lastKnownAuthorityOnline = result.onlineReachable;
+  lastOnlineLicenseRefresh = result;
+  return result;
 }
 
-// Background lease renewal daemon: check every 6 hours
+// Continuous background license & lease verification daemon: check every 45 seconds
 setInterval(() => {
-  attemptLeaseRenewal().catch(() => {});
-}, 6 * 3600 * 1000);
+  if (licenseCache.getLicense()) {
+    attemptLeaseRenewal().catch(() => {});
+  }
+}, 45 * 1000);
 
 // -------------------------------------------------------------
-// 1. IPC Handlers for Licensing (Client-Side Verification Only)
+// 1. IPC Handlers for Licensing (Client-Side + Online Enforcement)
 // -------------------------------------------------------------
 
 ipcMain.handle('pos:getLicenseStatus', async (): Promise<OfflineVerificationResult> => {
-  syncTrustStoreWithAuthority().catch(() => {});
-
-  const cachedLicense = licenseCache.getLicense();
-  if (!cachedLicense) {
+  const cachedBefore = licenseCache.getLicense();
+  if (!cachedBefore) {
     return { isValid: false, errorCode: 'NO_LICENSE', errorMessage: 'Application not activated.' };
   }
 
-  // Attempt silent lease refresh if online
-  await attemptLeaseRenewal().catch(() => {});
+  // Always verify online against Authority Server whenever reachable (enforces 404 deleted, 403 revoked, & key pinning!)
+  const onlineCheck = await attemptLeaseRenewal().catch(() => null);
 
-  // If renewal resulted in immediate revocation, return REVOKED
-  if (!licenseCache.getLicense()) {
+  // If online verification purged a deleted / non-existent / revoked / wrong-server license, lock immediately!
+  const cachedLicense = licenseCache.getLicense();
+  if (!cachedLicense || onlineCheck?.invalidated) {
     return {
       isValid: false,
-      errorCode: 'LICENSE_REVOKED',
-      errorMessage: 'License has been revoked by the License Authority.'
+      errorCode: (onlineCheck?.statusCode as any) || 'LICENSE_REVOKED',
+      errorMessage:
+        onlineCheck?.message ||
+        'License does not exist or has been revoked on the License Authority Server.'
     };
   }
 
@@ -1123,8 +1153,8 @@ ipcMain.handle('pos:getLicenseStatus', async (): Promise<OfflineVerificationResu
   const airgapExt = licenseCache.getValidAirgapExtension(cachedLicense.payload.license_id, localDevice.deviceId);
   const cachedLease = licenseCache.getLease();
   if (!cachedLease && !airgapExt) {
-    const renewed = await attemptLeaseRenewal().catch(() => false);
-    if (!renewed) {
+    const refreshRes = await attemptLeaseRenewal().catch(() => null);
+    if (!refreshRes?.renewed) {
       return {
         isValid: false,
         errorCode: 'LEASE_EXPIRED',
@@ -1457,7 +1487,7 @@ ipcMain.handle('pos:licensing:updateArtifact', async (_event: IpcMainInvokeEvent
   return { success: true, payload: res.payload };
 });
 
-ipcMain.handle('pos:licensing:getLeaseStatus', async (): Promise<LeaseStatusSummary> => {
+ipcMain.handle('pos:licensing:getLeaseStatus', async () => {
   const trustStore = licenseCache.getTrustStore(BOOTSTRAP_PUBLIC_KEYS);
   const lastTrustedTs = licenseCache.getLastTrustedTimestamp();
   const cachedLicense = licenseCache.getLicense();
@@ -1468,12 +1498,17 @@ ipcMain.handle('pos:licensing:getLeaseStatus', async (): Promise<LeaseStatusSumm
   const summary = getLeaseStatusSummary(cachedLease, localDevice.deviceId, trustStore, lastTrustedTs, airgapExt);
   return {
     ...summary,
-    isOfflineOperating: !lastKnownAuthorityOnline
+    isOfflineOperating: !lastKnownAuthorityOnline,
+    authorityUrl: getAuthorityUrl(),
+    licenseKey: cachedLicense?.payload?.license_key || null,
+    businessName: cachedLicense?.payload?.business_name || null,
+    licenseId: cachedLicense?.payload?.license_id || null,
+    lastRefresh: lastOnlineLicenseRefresh
   };
 });
 
-ipcMain.handle('pos:licensing:renewLeaseNow', async () => {
-  const success = await attemptLeaseRenewal();
+ipcMain.handle('pos:licensing:renewLeaseNow', async (_event: IpcMainInvokeEvent, customAuthorityUrl?: string) => {
+  const refresh = await attemptLeaseRenewal(customAuthorityUrl);
   const trustStore = licenseCache.getTrustStore(BOOTSTRAP_PUBLIC_KEYS);
   const lastTrustedTs = licenseCache.getLastTrustedTimestamp();
   const cachedLicense = licenseCache.getLicense();
@@ -1482,9 +1517,36 @@ ipcMain.handle('pos:licensing:renewLeaseNow', async () => {
     ? licenseCache.getValidAirgapExtension(cachedLicense.payload.license_id, localDevice.deviceId)
     : null;
   return {
-    success,
-    leaseSummary: getLeaseStatusSummary(cachedLease, localDevice.deviceId, trustStore, lastTrustedTs, airgapExt)
+    success: refresh.renewed,
+    refresh,
+    leaseSummary: {
+      ...getLeaseStatusSummary(cachedLease, localDevice.deviceId, trustStore, lastTrustedTs, airgapExt),
+      isOfflineOperating: !refresh.onlineReachable,
+      authorityUrl: refresh.authorityUrl,
+      licenseKey: cachedLicense?.payload?.license_key || null,
+      businessName: cachedLicense?.payload?.business_name || null,
+      licenseId: cachedLicense?.payload?.license_id || null,
+      lastRefresh: refresh
+    }
   };
+});
+
+ipcMain.handle('pos:licensing:deactivateLocal', async (_event: IpcMainInvokeEvent, reason?: string) => {
+  const prev = licenseCache.getLicense();
+  licenseCache.clearLicense();
+  try {
+    switchOrInitDatabaseVault('', '', '');
+  } catch { /* ignore */ }
+  const msg =
+    reason ||
+    `Local license ${prev?.payload?.license_key || ''} disconnected from this terminal. Activate a commercial license to continue.`;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('pos:license:revoked', {
+      reason: msg,
+      errorCode: 'MANUAL_DEACTIVATION'
+    });
+  }
+  return { success: true };
 });
 
 ipcMain.handle('pos:getDeviceInfo', async () => {
@@ -1501,7 +1563,7 @@ ipcMain.handle('pos:licensing:checkServerHealth', async (_event: IpcMainInvokeEv
     target = `http://${target}`;
   }
   target = target.replace(/\/+$/, '');
-  const reachable = await verifyAuthorityHttpUrl(target, 900);
+  const reachable = await verifyAuthorityHttpUrl(target, 1200);
   if (reachable) {
     licenseCache.saveAuthorityUrl(target);
     lanDaemon?.setAuthorityUrl(target);
@@ -1511,7 +1573,7 @@ ipcMain.handle('pos:licensing:checkServerHealth', async (_event: IpcMainInvokeEv
 });
 
 ipcMain.handle('pos:licensing:discoverServer', async () => {
-  const discovered = await discoverLicenseAuthorityUrl(2600);
+  const discovered = await discoverLicenseAuthorityUrl(2400);
   if (discovered) {
     const existing = licenseCache.getAuthorityUrl();
     if (!existing || !(await verifyAuthorityHttpUrl(existing, 500))) {
@@ -1521,8 +1583,17 @@ ipcMain.handle('pos:licensing:discoverServer', async () => {
     }
     return { success: true, reachable: true, url: discovered };
   }
-  const fallback = getAuthorityUrl();
-  const reachable = await verifyAuthorityHttpUrl(fallback, 500);
+  let fallback = getAuthorityUrl();
+  let reachable = await verifyAuthorityHttpUrl(fallback, 900);
+  if (!reachable && fallback !== DEFAULT_PRODUCTION_AUTHORITY_URL) {
+    if (await verifyAuthorityHttpUrl(DEFAULT_PRODUCTION_AUTHORITY_URL, 1800)) {
+      fallback = DEFAULT_PRODUCTION_AUTHORITY_URL;
+      reachable = true;
+      licenseCache.saveAuthorityUrl(fallback);
+      lanDaemon?.setAuthorityUrl(fallback);
+      syncWorker?.setContext({ cloudSyncUrl: fallback });
+    }
+  }
   return { success: reachable, reachable, url: fallback };
 });
 

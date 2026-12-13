@@ -11,7 +11,7 @@ export const ActivationScreen: React.FC<ActivationScreenProps> = ({ onActivated 
   const [activationCode, setActivationCode] = useState('');
   const [deviceName, setDeviceName] = useState('POS Terminal');
   const [deviceInfo, setDeviceInfo] = useState<any>(null);
-  const [serverUrl, setServerUrl] = useState('http://localhost:4000');
+  const [serverUrl, setServerUrl] = useState('http://161.97.163.157:4000');
   const [isAutoDetecting, setIsAutoDetecting] = useState(false);
   const [autoDetected, setAutoDetected] = useState(false);
   const [serverReachable, setServerReachable] = useState<boolean | null>(null);
@@ -204,11 +204,9 @@ export const ActivationScreen: React.FC<ActivationScreenProps> = ({ onActivated 
     try {
       const win = window as any;
       if (win.billmateLicensing?.activateLicense) {
-        // Always pass non-default serverUrl even if user collapsed the custom URL drawer!
+        // Always pass serverUrl so user's configured VPS or LAN URL is respected
         const trimmedUrl = serverUrl.trim();
-        const customUrl = showServerConfig || (trimmedUrl && trimmedUrl !== 'http://localhost:4000')
-          ? trimmedUrl
-          : undefined;
+        const customUrl = trimmedUrl || undefined;
         const res = await win.billmateLicensing.activateLicense(activationCode, deviceName, customUrl);
         if (res.success) {
           if (res.authorityUrl) {

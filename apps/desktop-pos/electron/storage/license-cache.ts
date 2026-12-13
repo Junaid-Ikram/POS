@@ -189,6 +189,12 @@ export class DesktopLicenseCache {
     if (fs.existsSync(this.licenseFilePath)) {
       try { fs.unlinkSync(this.licenseFilePath); } catch {}
     }
+    if (fs.existsSync(this.syncTokenSealedPath)) {
+      try { fs.unlinkSync(this.syncTokenSealedPath); } catch {}
+    }
+    if (fs.existsSync(this.airgapSealedPath)) {
+      try { fs.unlinkSync(this.airgapSealedPath); } catch {}
+    }
     this.clearLease();
   }
 
@@ -221,19 +227,30 @@ export class DesktopLicenseCache {
   public getTrustStore(bootstrapKeys: Record<string, TrustedPublicKey>): Record<string, TrustedPublicKey> {
     try {
       if (!fs.existsSync(this.trustStorePath)) {
-        this.saveTrustStore(bootstrapKeys);
+        this.saveTrustStore(bootstrapKeys, false);
         return bootstrapKeys;
       }
       const content = fs.readFileSync(this.trustStorePath, 'utf-8');
       const loaded = JSON.parse(content);
-      return { ...bootstrapKeys, ...loaded };
+      if (loaded && loaded.__authoritativeServerSynced === true && loaded.keys && typeof loaded.keys === 'object') {
+        // Once synced with a live Authority Server, trust ONLY the Authority Server's published keys
+        // (never re-inject hardcoded local dev bootstrap keys from another server environment!)
+        if (Object.keys(loaded.keys).length > 0) {
+          return loaded.keys;
+        }
+      }
+      const flatKeys = loaded?.keys && typeof loaded.keys === 'object' ? loaded.keys : loaded;
+      return { ...bootstrapKeys, ...flatKeys };
     } catch {
       return bootstrapKeys;
     }
   }
 
-  public saveTrustStore(store: Record<string, TrustedPublicKey>): void {
-    writeFileAtomicSync(this.trustStorePath, Buffer.from(JSON.stringify(store, null, 2), 'utf-8'));
+  public saveTrustStore(store: Record<string, TrustedPublicKey>, authoritativeFromServer: boolean = false): void {
+    const payload = authoritativeFromServer
+      ? { __authoritativeServerSynced: true, syncedAt: new Date().toISOString(), keys: store }
+      : { __authoritativeServerSynced: false, keys: store };
+    writeFileAtomicSync(this.trustStorePath, Buffer.from(JSON.stringify(payload, null, 2), 'utf-8'));
   }
 
   public getLastTrustedTimestamp(): number {

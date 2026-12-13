@@ -6,7 +6,10 @@ import {
   Wifi,
   WifiOff,
   QrCode,
-  RefreshCw
+  RefreshCw,
+  Server,
+  LogOut,
+  CheckCircle2
 } from 'lucide-react';
 import { AirgapLeaseExtensionModal } from './AirgapLeaseExtensionModal.tsx';
 
@@ -24,6 +27,14 @@ export const LeaseStatusHeaderBadge: React.FC<LeaseStatusHeaderBadgeProps> = ({
   const [showDetailsPopover, setShowDetailsPopover] = useState(false);
   const [showAirgapModal, setShowAirgapModal] = useState(false);
   const [isRefreshingOnline, setIsRefreshingOnline] = useState(false);
+  const [authorityUrlDraft, setAuthorityUrlDraft] = useState<string>('');
+  const [editingServerUrl, setEditingServerUrl] = useState<boolean>(false);
+  const [refreshFeedback, setRefreshFeedback] = useState<{
+    type: 'success' | 'warning' | 'error';
+    text: string;
+    time: string;
+  } | null>(null);
+  const [confirmDeactivate, setConfirmDeactivate] = useState<boolean>(false);
 
   const pollLeaseAndNetwork = async () => {
     const win = window as any;
@@ -31,6 +42,12 @@ export const LeaseStatusHeaderBadge: React.FC<LeaseStatusHeaderBadgeProps> = ({
       if (win.billmateLicensing?.getLeaseStatus) {
         const st = await win.billmateLicensing.getLeaseStatus();
         setLeaseSummary(st);
+        if (st?.authorityUrl && !editingServerUrl) {
+          setAuthorityUrlDraft(st.authorityUrl);
+        }
+        if (typeof st?.isOfflineOperating === 'boolean') {
+          setIsOnlineReachable(!st.isOfflineOperating);
+        }
         if (st && !st.isValid && (st.errorCode === 'LEASE_EXPIRED' || st.errorCode === 'CLOCK_ROLLBACK')) {
           onLeaseExpired?.(st.errorMessage);
         }
@@ -38,6 +55,9 @@ export const LeaseStatusHeaderBadge: React.FC<LeaseStatusHeaderBadgeProps> = ({
       if (win.billmateLicensing?.checkServerHealth) {
         const health = await win.billmateLicensing.checkServerHealth();
         setIsOnlineReachable(Boolean(health?.reachable));
+        if (health?.url && !editingServerUrl) {
+          setAuthorityUrlDraft(health.url);
+        }
       } else {
         setIsOnlineReachable(navigator.onLine);
       }
@@ -60,14 +80,69 @@ export const LeaseStatusHeaderBadge: React.FC<LeaseStatusHeaderBadgeProps> = ({
     const win = window as any;
     if (!win.billmateLicensing?.renewLeaseNow) return;
     setIsRefreshingOnline(true);
+    setConfirmDeactivate(false);
+    const customUrl = editingServerUrl && authorityUrlDraft.trim() ? authorityUrlDraft.trim() : undefined;
     try {
-      const res = await win.billmateLicensing.renewLeaseNow();
+      const res = await win.billmateLicensing.renewLeaseNow(customUrl);
+      const timeLabel = new Date().toLocaleTimeString();
       if (res?.leaseSummary) {
         setLeaseSummary(res.leaseSummary);
+        if (res.leaseSummary.authorityUrl) {
+          setAuthorityUrlDraft(res.leaseSummary.authorityUrl);
+        }
       }
-      await pollLeaseAndNetwork();
+      setEditingServerUrl(false);
+
+      const ref = res?.refresh;
+      if (ref?.invalidated) {
+        setRefreshFeedback({
+          type: 'error',
+          text: ref.message || 'License invalidated by Authority Server. Locking terminal...',
+          time: timeLabel
+        });
+        return;
+      }
+
+      if (ref?.onlineReachable && ref?.renewed) {
+        setIsOnlineReachable(true);
+        setRefreshFeedback({
+          type: 'success',
+          text: ref.message || 'Verified online with License Authority — lease renewed.',
+          time: timeLabel
+        });
+      } else if (!ref?.onlineReachable) {
+        setIsOnlineReachable(false);
+        setRefreshFeedback({
+          type: 'warning',
+          text:
+            ref?.message ||
+            `Could not reach License Server (${authorityUrlDraft || 'offline'}). Continuing on signed offline lease.`,
+          time: timeLabel
+        });
+      } else {
+        setRefreshFeedback({
+          type: 'warning',
+          text: ref?.message || 'License check completed.',
+          time: timeLabel
+        });
+      }
+    } catch (err: any) {
+      setRefreshFeedback({
+        type: 'error',
+        text: err?.message || 'Online refresh failed.',
+        time: new Date().toLocaleTimeString()
+      });
     } finally {
       setIsRefreshingOnline(false);
+    }
+  };
+
+  const handleConfirmSwitchLicense = async () => {
+    const win = window as any;
+    if (win.billmateLicensing?.deactivateLocal) {
+      await win.billmateLicensing.deactivateLocal(
+        'Local license disconnected by operator so you can activate or switch licenses.'
+      );
     }
   };
 
@@ -204,9 +279,17 @@ export const LeaseStatusHeaderBadge: React.FC<LeaseStatusHeaderBadgeProps> = ({
                 color: 'var(--text-secondary)',
                 display: 'flex',
                 flexDirection: 'column',
-                gap: '4px'
+                gap: '5px'
               }}
             >
+              {leaseSummary.licenseKey && (
+                <div>
+                  <strong>License:</strong>{' '}
+                  <span className="mono" style={{ color: 'var(--text-primary)', fontWeight: 700 }}>
+                    {leaseSummary.licenseKey}
+                  </span>
+                </div>
+              )}
               <div>
                 <strong>Status:</strong>{' '}
                 <span style={{ color: palette.color, fontWeight: 800 }}>
@@ -220,7 +303,78 @@ export const LeaseStatusHeaderBadge: React.FC<LeaseStatusHeaderBadgeProps> = ({
                 <strong>Authorization Source:</strong>{' '}
                 <span>{leaseSummary.source === 'AIRGAP_EXTENSION' ? 'Air-Gapped QR/PIN Extension' : 'Ed25519 Signed Lease'}</span>
               </div>
+              <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: '5px', marginTop: '2px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                    <Server size={11} /> <strong>Server:</strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setEditingServerUrl((v) => !v)}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: 'var(--accent-primary)',
+                      fontSize: '10.5px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      padding: 0
+                    }}
+                  >
+                    {editingServerUrl ? 'Cancel' : 'Change URL'}
+                  </button>
+                </div>
+                {editingServerUrl ? (
+                  <input
+                    type="text"
+                    className="form-input mono"
+                    style={{ marginTop: '5px', fontSize: '11px', padding: '5px 8px' }}
+                    value={authorityUrlDraft}
+                    onChange={(e) => setAuthorityUrlDraft(e.target.value)}
+                    placeholder="http://161.97.163.157:4000"
+                  />
+                ) : (
+                  <div className="mono" style={{ fontSize: '10.5px', color: 'var(--text-muted)', marginTop: '2px', wordBreak: 'break-all' }}>
+                    {leaseSummary.authorityUrl || authorityUrlDraft || 'http://161.97.163.157:4000'}
+                  </div>
+                )}
+              </div>
             </div>
+
+            {refreshFeedback && (
+              <div
+                style={{
+                  padding: '8px 10px',
+                  borderRadius: '8px',
+                  fontSize: '11px',
+                  lineHeight: 1.4,
+                  backgroundColor:
+                    refreshFeedback.type === 'success'
+                      ? 'rgba(16, 185, 129, 0.13)'
+                      : refreshFeedback.type === 'error'
+                      ? 'rgba(239, 68, 68, 0.14)'
+                      : 'rgba(245, 158, 11, 0.14)',
+                  border:
+                    refreshFeedback.type === 'success'
+                      ? '1px solid rgba(16, 185, 129, 0.35)'
+                      : refreshFeedback.type === 'error'
+                      ? '1px solid rgba(239, 68, 68, 0.4)'
+                      : '1px solid rgba(245, 158, 11, 0.35)',
+                  color:
+                    refreshFeedback.type === 'success'
+                      ? '#10b981'
+                      : refreshFeedback.type === 'error'
+                      ? '#ef4444'
+                      : '#f59e0b'
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '5px', fontWeight: 700, marginBottom: '2px' }}>
+                  {refreshFeedback.type === 'success' ? <CheckCircle2 size={12} /> : <AlertTriangle size={12} />}
+                  <span>Checked {refreshFeedback.time}</span>
+                </div>
+                <div>{refreshFeedback.text}</div>
+              </div>
+            )}
 
             <div style={{ display: 'flex', gap: '7px' }}>
               <button
@@ -231,7 +385,7 @@ export const LeaseStatusHeaderBadge: React.FC<LeaseStatusHeaderBadgeProps> = ({
                 onClick={handleOnlineRefresh}
               >
                 <RefreshCw size={12} />
-                <span>{isRefreshingOnline ? 'Syncing...' : 'Refresh Online'}</span>
+                <span>{isRefreshingOnline ? 'Verifying...' : editingServerUrl ? 'Save & Verify' : 'Refresh Online'}</span>
               </button>
               <button
                 type="button"
@@ -245,6 +399,50 @@ export const LeaseStatusHeaderBadge: React.FC<LeaseStatusHeaderBadgeProps> = ({
                 <QrCode size={12} />
                 <span>Extend via QR / PIN</span>
               </button>
+            </div>
+
+            <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              {!confirmDeactivate ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeactivate(true)}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    color: 'var(--text-muted)',
+                    fontSize: '10.5px',
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    padding: 0
+                  }}
+                >
+                  <LogOut size={11} /> Switch / Disconnect Local License
+                </button>
+              ) : (
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', gap: '6px' }}>
+                  <span style={{ fontSize: '10.5px', color: '#ef4444', fontWeight: 700 }}>Clear local activation?</span>
+                  <div style={{ display: 'flex', gap: '5px' }}>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ fontSize: '10px', padding: '3px 8px' }}
+                      onClick={() => setConfirmDeactivate(false)}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      style={{ fontSize: '10px', padding: '3px 8px', backgroundColor: '#ef4444', borderColor: '#ef4444' }}
+                      onClick={handleConfirmSwitchLicense}
+                    >
+                      Disconnect
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         )}

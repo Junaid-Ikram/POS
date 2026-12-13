@@ -346,6 +346,7 @@ export class LicenseAuthorityServer {
           const isRevokedOrForbidden =
             renewErr.code === 'LICENSE_REVOKED' ||
             renewErr.code === 'LICENSE_SUSPENDED' ||
+            renewErr.code === 'LICENSE_EXPIRED' ||
             renewErr.code === 'DEVICE_DEACTIVATED';
           const statusCode = isRevokedOrForbidden ? 403 : renewErr.code === 'NOT_FOUND' ? 404 : 400;
           res.writeHead(statusCode);
