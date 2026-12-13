@@ -59,7 +59,11 @@ export function App() {
       return { isValid: false, status: 'NO_LICENSE', error: 'No license artifact found.' };
     }
     const devId = localStorage.getItem('billmate_terminal_device_id') || artifact.payload.device_binding?.device_id || 'dev_terminal_01';
-    const authorityUrl = localStorage.getItem('billmate_authority_url') || 'http://localhost:4000';
+    const rawStoredUrl = localStorage.getItem('billmate_authority_url') || '';
+    const authorityUrl =
+      !rawStoredUrl || /^https?:\/\/(localhost|127\.0\.0\.1)(:4000)?\/?$/i.test(rawStoredUrl.trim())
+        ? 'http://161.97.163.157:4000'
+        : rawStoredUrl;
 
     try {
       const res = await fetch(`${authorityUrl}/api/v1/licensing/validate`, {

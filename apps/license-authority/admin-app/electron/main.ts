@@ -10,7 +10,7 @@ function getConfigPath(): string {
 
 function loadWorkstationConfig(): { authorityUrl: string; adminToken: string } {
   const defaults = {
-    authorityUrl: process.env.BILLMATE_AUTHORITY_URL || 'http://localhost:4000',
+    authorityUrl: process.env.BILLMATE_AUTHORITY_URL || 'http://161.97.163.157:4000',
     adminToken: process.env.BILLMATE_ADMIN_TOKEN || ''
   };
   try {
@@ -29,7 +29,7 @@ function loadWorkstationConfig(): { authorityUrl: string; adminToken: string } {
 }
 
 let activeConfig = {
-  authorityUrl: process.env.BILLMATE_AUTHORITY_URL || 'http://localhost:4000',
+  authorityUrl: process.env.BILLMATE_AUTHORITY_URL || 'http://161.97.163.157:4000',
   adminToken: process.env.BILLMATE_ADMIN_TOKEN || ''
 };
 

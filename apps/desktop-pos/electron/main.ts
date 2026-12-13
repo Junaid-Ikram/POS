@@ -708,9 +708,27 @@ function updateSyncEngineStoreContext(
   }
 }
 
+function isLegacyLocalhostUrl(urlStr?: string | null): boolean {
+  if (!urlStr) return false;
+  try {
+    const parsed = new URL(urlStr.trim());
+    const h = parsed.hostname.toLowerCase();
+    return (h === 'localhost' || h === '127.0.0.1' || h === '::1') && (parsed.port === '4000' || !parsed.port);
+  } catch {
+    return /^https?:\/\/(localhost|127\.0\.0\.1)(:4000)?\/?$/i.test(urlStr.trim());
+  }
+}
+
 function getAuthorityUrl(): string {
   const saved = licenseCache.getAuthorityUrl();
-  if (saved) return saved;
+  if (saved) {
+    // Migrate legacy localhost:4000 cache in packaged installations directly to the production Cloud VPS URL
+    if (app.isPackaged && isLegacyLocalhostUrl(saved) && !process.env.BILLMATE_AUTHORITY_URL) {
+      licenseCache.saveAuthorityUrl(DEFAULT_PRODUCTION_AUTHORITY_URL);
+      return DEFAULT_PRODUCTION_AUTHORITY_URL;
+    }
+    return saved;
+  }
   return process.env.BILLMATE_AUTHORITY_URL || DEFAULT_PRODUCTION_AUTHORITY_URL;
 }
 
@@ -1573,28 +1591,26 @@ ipcMain.handle('pos:licensing:checkServerHealth', async (_event: IpcMainInvokeEv
 });
 
 ipcMain.handle('pos:licensing:discoverServer', async () => {
+  // 1. Always prefer the configured Cloud VPS / non-localhost Authority URL first when reachable
+  const current = getAuthorityUrl();
+  const primaryCloudTarget = isLegacyLocalhostUrl(current) ? DEFAULT_PRODUCTION_AUTHORITY_URL : current;
+  if (await verifyAuthorityHttpUrl(primaryCloudTarget, 1800)) {
+    licenseCache.saveAuthorityUrl(primaryCloudTarget);
+    lanDaemon?.setAuthorityUrl(primaryCloudTarget);
+    syncWorker?.setContext({ cloudSyncUrl: primaryCloudTarget });
+    return { success: true, reachable: true, url: primaryCloudTarget };
+  }
+
+  // 2. If Cloud VPS is unreachable (offline LAN deployment), scan local LAN / Wi-Fi / direct cable
   const discovered = await discoverLicenseAuthorityUrl(2400);
-  if (discovered) {
-    const existing = licenseCache.getAuthorityUrl();
-    if (!existing || !(await verifyAuthorityHttpUrl(existing, 500))) {
-      licenseCache.saveAuthorityUrl(discovered);
-      lanDaemon?.setAuthorityUrl(discovered);
-      syncWorker?.setContext({ cloudSyncUrl: discovered });
-    }
+  if (discovered && (!app.isPackaged || !isLegacyLocalhostUrl(discovered))) {
+    licenseCache.saveAuthorityUrl(discovered);
+    lanDaemon?.setAuthorityUrl(discovered);
+    syncWorker?.setContext({ cloudSyncUrl: discovered });
     return { success: true, reachable: true, url: discovered };
   }
-  let fallback = getAuthorityUrl();
-  let reachable = await verifyAuthorityHttpUrl(fallback, 900);
-  if (!reachable && fallback !== DEFAULT_PRODUCTION_AUTHORITY_URL) {
-    if (await verifyAuthorityHttpUrl(DEFAULT_PRODUCTION_AUTHORITY_URL, 1800)) {
-      fallback = DEFAULT_PRODUCTION_AUTHORITY_URL;
-      reachable = true;
-      licenseCache.saveAuthorityUrl(fallback);
-      lanDaemon?.setAuthorityUrl(fallback);
-      syncWorker?.setContext({ cloudSyncUrl: fallback });
-    }
-  }
-  return { success: reachable, reachable, url: fallback };
+
+  return { success: false, reachable: false, url: primaryCloudTarget };
 });
 
 ipcMain.handle('pos:licensing:setAuthorityUrl', async (_event: IpcMainInvokeEvent, url: string) => {

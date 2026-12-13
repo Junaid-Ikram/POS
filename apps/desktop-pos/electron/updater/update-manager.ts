@@ -336,7 +336,7 @@ export class DesktopUpdateManager {
   }
 
   private resolveBaseFeedUrl(): string {
-    const raw = (this.settings.customUpdateUrl || this.opts.getAuthorityUrl() || 'http://localhost:4000').trim().replace(/\/+$/, '');
+    const raw = (this.settings.customUpdateUrl || this.opts.getAuthorityUrl() || 'http://161.97.163.157:4000').trim().replace(/\/+$/, '');
     const parsed = new URL(raw);
     if (
       parsed.protocol !== 'https:' &&

@@ -33,8 +33,14 @@ function getActiveLicenseId(): string {
   return 'license_default';
 }
 
+const PRODUCTION_CLOUD_AUTHORITY_URL = 'http://161.97.163.157:4000';
+
 function getBrowserAuthorityUrl(): string {
-  return (localStorage.getItem('billmate_authority_url') || 'http://localhost:4000').replace(/\/+$/, '');
+  const stored = (localStorage.getItem('billmate_authority_url') || '').trim();
+  if (!stored || /^https?:\/\/(localhost|127\.0\.0\.1)(:4000)?\/?$/i.test(stored)) {
+    return PRODUCTION_CLOUD_AUTHORITY_URL;
+  }
+  return stored.replace(/\/+$/, '');
 }
 
 async function computeWebPbkdf2Pin(pin: string, saltHex: string): Promise<string> {
@@ -2518,7 +2524,7 @@ export const POSBridge = {
         dataDir: '%APPDATA%\\Billmate POS',
         dbPath: '%APPDATA%\\Billmate POS\\billmate_pos.db',
         logPath: '%APPDATA%\\Billmate POS\\logs\\app.log',
-        authorityUrl: localStorage.getItem('billmate_authority_url') || 'http://localhost:4000'
+        authorityUrl: getBrowserAuthorityUrl()
       };
     },
     getStartupSettings: async () => {
@@ -2736,7 +2742,7 @@ export const POSBridge = {
       if (win.billmateUpdates?.checkForUpdates) {
         return win.billmateUpdates.checkForUpdates(manual);
       }
-      const authUrl = (localStorage.getItem('billmate_authority_url') || 'http://localhost:4000').replace(/\/+$/, '');
+      const authUrl = getBrowserAuthorityUrl();
       try {
         const res = await fetch(`${authUrl}/api/v1/updates/latest?currentVersion=1.0.0&channel=stable&platform=win32`);
         const json = await res.json();
@@ -2810,7 +2816,7 @@ export const POSBridge = {
       if (win.billmateUpdates?.getReleaseHistory) {
         return win.billmateUpdates.getReleaseHistory();
       }
-      const authUrl = (localStorage.getItem('billmate_authority_url') || 'http://localhost:4000').replace(/\/+$/, '');
+      const authUrl = getBrowserAuthorityUrl();
       try {
         const res = await fetch(`${authUrl}/api/v1/updates/history?channel=stable`);
         const json = await res.json();

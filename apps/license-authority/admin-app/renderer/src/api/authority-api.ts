@@ -24,7 +24,7 @@ export function resolveDefaultServerOrigin(): string {
   } catch {
     /* fallback */
   }
-  return 'http://localhost:4000';
+  return 'http://161.97.163.157:4000';
 }
 
 function getServerBaseUrl(): string {

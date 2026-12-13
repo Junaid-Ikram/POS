@@ -176,16 +176,32 @@ export const ActivationScreen: React.FC<ActivationScreenProps> = ({ onActivated 
     }
 
     if (win.billmateLicensing?.getAuthorityUrl) {
-      win.billmateLicensing.getAuthorityUrl().then((url: string) => {
-        if (url) setServerUrl(url);
-        // Automatically detect License Server across LAN cable / Wi-Fi with zero manual IP entry
-        runServerAutoDiscovery();
+      win.billmateLicensing.getAuthorityUrl().then(async (url: string) => {
+        const isOldLocal = /^https?:\/\/(localhost|127\.0\.0\.1)(:4000)?\/?$/i.test((url || '').trim());
+        const targetUrl = !url || isOldLocal ? 'http://161.97.163.157:4000' : url.trim();
+        setServerUrl(targetUrl);
+        localStorage.setItem('billmate_authority_url', targetUrl);
+        if (isOldLocal && win.billmateLicensing?.setAuthorityUrl) {
+          await win.billmateLicensing.setAuthorityUrl(targetUrl).catch(() => {});
+        }
+        // Verify Cloud VPS directly first; only auto-scan LAN if Cloud VPS is unreachable
+        const health = win.billmateLicensing?.checkServerHealth
+          ? await win.billmateLicensing.checkServerHealth(targetUrl).catch(() => null)
+          : null;
+        if (health?.reachable) {
+          setServerReachable(true);
+          setServerUrl(health.url || targetUrl);
+          localStorage.setItem('billmate_authority_url', health.url || targetUrl);
+        } else {
+          runServerAutoDiscovery();
+        }
       });
     } else {
       const storedUrl = localStorage.getItem('billmate_authority_url');
-      if (storedUrl) {
-        setServerUrl(storedUrl);
-      }
+      const isOldLocal = /^https?:\/\/(localhost|127\.0\.0\.1)(:4000)?\/?$/i.test((storedUrl || '').trim());
+      const clean = !storedUrl || isOldLocal ? 'http://161.97.163.157:4000' : storedUrl;
+      setServerUrl(clean);
+      localStorage.setItem('billmate_authority_url', clean);
     }
 
     const savedKey = localStorage.getItem('billmate_license_key');
@@ -230,7 +246,7 @@ export const ActivationScreen: React.FC<ActivationScreenProps> = ({ onActivated 
 
       // Direct HTTP Fallback for browser preview mode
       const devId = deviceInfo?.deviceId || localStorage.getItem('billmate_terminal_device_id') || 'dev_terminal_01';
-      let cleanUrl = serverUrl.trim() || 'http://localhost:4000';
+      let cleanUrl = serverUrl.trim() || 'http://161.97.163.157:4000';
       if (!cleanUrl.startsWith('http://') && !cleanUrl.startsWith('https://')) {
         cleanUrl = `http://${cleanUrl}`;
       }
@@ -395,23 +411,23 @@ export const ActivationScreen: React.FC<ActivationScreenProps> = ({ onActivated 
 
         {revokedNotice && (
           <div style={{
-            backgroundColor: 'rgba(239, 68, 68, 0.16)',
+            backgroundColor: 'rgba(239, 68, 68, 0.14)',
             border: '1px solid rgba(239, 68, 68, 0.45)',
             borderRadius: '8px',
             padding: '12px 14px',
-            color: '#f87171',
+            color: '#dc2626',
             fontSize: '12px',
             marginBottom: '18px',
             textAlign: 'left',
             display: 'flex',
             alignItems: 'flex-start',
             gap: '10px',
-            lineHeight: '1.4'
+            lineHeight: '1.45'
           }}>
-            <AlertTriangle size={18} color="#ef4444" style={{ flexShrink: 0, marginTop: '2px' }} />
+            <AlertTriangle size={18} color="#dc2626" style={{ flexShrink: 0, marginTop: '2px' }} />
             <div>
-              <strong style={{ color: '#ffffff', display: 'block', marginBottom: '2px' }}>
-                Commercial License Revoked
+              <strong style={{ color: '#b91c1c', display: 'block', marginBottom: '2px', fontWeight: 800 }}>
+                Commercial License Disconnected
               </strong>
               <span>{revokedNotice}</span>
             </div>
