@@ -11,6 +11,14 @@ import {
   SyncChangeType,
   SyncStatus
 } from '../../../shared-types/src/index.ts';
+import {
+  BulkProductImportService,
+  type NormalizedImportProductRow,
+  type BulkImportPreviewOptions,
+  type BulkImportPreviewSummary,
+  type BulkImportCommitOptions,
+  type BulkImportCommitResult
+} from '../services/bulk-product-import.ts';
 
 export class ProductRepository {
   private db: DatabaseSync;
@@ -33,7 +41,7 @@ export class ProductRepository {
       SELECT p.*, tr.rate_basis_points as tax_rate_basis_points, tr.tax_type as tax_rate_type, il.current_stock, il.reorder_point
       FROM products p
       LEFT JOIN tax_rates tr ON p.tax_rate_id = tr.id AND tr.is_active = 1
-      LEFT JOIN inventory_levels il ON p.id = il.product_id AND il.variant_id IS NULL
+      LEFT JOIN inventory_levels il ON p.id = il.product_id AND il.variant_id IS NULL AND il.store_id = p.store_id
       WHERE p.id = ?
       LIMIT 1
     `).get(productId) as any;
@@ -42,18 +50,18 @@ export class ProductRepository {
 
   /**
    * Fast Barcode Lookup (< 15ms)
-   * Resolves standard products, variants, or embedded scale items isolated by store.
+   * Resolves standard products, variants, additional barcodes, or embedded scale PLUs isolated by store.
    */
   public findByBarcode(barcodeOrSku: string, storeId?: string): ProductLookupResult | null {
-    const raw = barcodeOrSku.trim();
+    const raw = (barcodeOrSku || '').trim();
     if (!raw) return null;
 
     let prodSql = `
       SELECT p.*, tr.rate_basis_points as tax_rate_basis_points, tr.tax_type as tax_rate_type, il.current_stock, il.reorder_point
       FROM products p
       LEFT JOIN tax_rates tr ON p.tax_rate_id = tr.id AND tr.is_active = 1
-      LEFT JOIN inventory_levels il ON p.id = il.product_id AND il.variant_id IS NULL
-      WHERE (p.barcode = ? OR p.sku = ?) AND p.is_active = 1
+      LEFT JOIN inventory_levels il ON p.id = il.product_id AND il.variant_id IS NULL AND il.store_id = p.store_id
+      WHERE (p.barcode = ? OR UPPER(p.sku) = UPPER(?)) AND p.is_active = 1
     `;
     const prodParams: any[] = [raw, raw];
     if (storeId) {
@@ -75,8 +83,8 @@ export class ProductRepository {
       FROM product_variants pv
       JOIN products p ON pv.product_id = p.id
       LEFT JOIN tax_rates tr ON p.tax_rate_id = tr.id AND tr.is_active = 1
-      LEFT JOIN inventory_levels il ON pv.product_id = il.product_id AND pv.id = il.variant_id
-      WHERE (pv.barcode = ? OR pv.sku = ?) AND pv.is_active = 1 AND p.is_active = 1
+      LEFT JOIN inventory_levels il ON pv.product_id = il.product_id AND pv.id = il.variant_id AND il.store_id = p.store_id
+      WHERE (pv.barcode = ? OR UPPER(pv.sku) = UPPER(?)) AND pv.is_active = 1 AND p.is_active = 1
     `;
     const varParams: any[] = [raw, raw];
     if (storeId) {
@@ -111,6 +119,50 @@ export class ProductRepository {
       };
     }
 
+    // Secondary / additional barcodes JSON lookup
+    let addSql = `
+      SELECT p.*, tr.rate_basis_points as tax_rate_basis_points, tr.tax_type as tax_rate_type, il.current_stock, il.reorder_point
+      FROM products p
+      LEFT JOIN tax_rates tr ON p.tax_rate_id = tr.id AND tr.is_active = 1
+      LEFT JOIN inventory_levels il ON p.id = il.product_id AND il.variant_id IS NULL AND il.store_id = p.store_id
+      WHERE p.additional_barcodes_json IS NOT NULL AND p.additional_barcodes_json LIKE ? AND p.is_active = 1
+    `;
+    const addParams: any[] = [`%${raw}%`];
+    if (storeId) {
+      addSql += ` AND p.store_id = ?`;
+      addParams.push(storeId);
+    }
+    const candidateAddRows = this.db.prepare(addSql).all(...addParams) as any[];
+    for (const cand of candidateAddRows) {
+      try {
+        const list = JSON.parse(cand.additional_barcodes_json || '[]');
+        if (Array.isArray(list) && list.some((b) => String(b).trim() === raw)) {
+          return this.enrichProductRow(cand);
+        }
+      } catch { /* ignore */ }
+    }
+
+    // 5-digit weighing scale PLU fallback (matches scale items stored with 20XXXXX... or 21XXXXX... prefix)
+    if (/^\d{5}$/.test(raw)) {
+      let scaleSql = `
+        SELECT p.*, tr.rate_basis_points as tax_rate_basis_points, tr.tax_type as tax_rate_type, il.current_stock, il.reorder_point
+        FROM products p
+        LEFT JOIN tax_rates tr ON p.tax_rate_id = tr.id AND tr.is_active = 1
+        LEFT JOIN inventory_levels il ON p.id = il.product_id AND il.variant_id IS NULL AND il.store_id = p.store_id
+        WHERE p.is_active = 1 AND (p.barcode LIKE ? OR p.barcode LIKE ?)
+      `;
+      const scaleParams: any[] = [`20${raw}%`, `21${raw}%`];
+      if (storeId) {
+        scaleSql += ` AND p.store_id = ?`;
+        scaleParams.push(storeId);
+      }
+      scaleSql += ` LIMIT 1`;
+      const scaleRow = this.db.prepare(scaleSql).get(...scaleParams) as any;
+      if (scaleRow) {
+        return this.enrichProductRow(scaleRow);
+      }
+    }
+
     return null;
   }
 
@@ -123,7 +175,7 @@ export class ProductRepository {
       SELECT p.*, tr.rate_basis_points as tax_rate_basis_points, tr.tax_type as tax_rate_type, il.current_stock, il.reorder_point
       FROM products p
       LEFT JOIN tax_rates tr ON p.tax_rate_id = tr.id AND tr.is_active = 1
-      LEFT JOIN inventory_levels il ON p.id = il.product_id AND il.variant_id IS NULL
+      LEFT JOIN inventory_levels il ON p.id = il.product_id AND il.variant_id IS NULL AND il.store_id = p.store_id
       WHERE p.is_active = 1
     `;
 
@@ -150,7 +202,7 @@ export class ProductRepository {
       SELECT p.*, tr.rate_basis_points as tax_rate_basis_points, tr.tax_type as tax_rate_type, il.current_stock, il.reorder_point
       FROM products p
       LEFT JOIN tax_rates tr ON p.tax_rate_id = tr.id AND tr.is_active = 1
-      LEFT JOIN inventory_levels il ON p.id = il.product_id AND il.variant_id IS NULL
+      LEFT JOIN inventory_levels il ON p.id = il.product_id AND il.variant_id IS NULL AND il.store_id = p.store_id
       WHERE p.is_active = 1
     `;
     const params: any[] = [];
@@ -1045,7 +1097,7 @@ export class ProductRepository {
       SELECT p.*, tr.rate_basis_points as tax_rate_basis_points, tr.tax_type as tax_rate_type, il.current_stock, il.reorder_point
       FROM products p
       LEFT JOIN tax_rates tr ON p.tax_rate_id = tr.id AND tr.is_active = 1
-      JOIN inventory_levels il ON p.id = il.product_id AND il.variant_id IS NULL
+      JOIN inventory_levels il ON p.id = il.product_id AND il.variant_id IS NULL AND il.store_id = p.store_id
       WHERE p.is_active = 1 AND il.current_stock <= COALESCE(il.reorder_point, ?)
     `;
     const params: any[] = [threshold];
@@ -1057,6 +1109,22 @@ export class ProductRepository {
 
     const rows = this.db.prepare(sql).all(...params) as any[];
     return rows.map((r) => this.enrichProductRow(r));
+  }
+
+  public previewBulkImport(
+    rows: NormalizedImportProductRow[],
+    options: BulkImportPreviewOptions = {}
+  ): BulkImportPreviewSummary {
+    const svc = new BulkProductImportService(this.db, this);
+    return svc.previewRows(rows, options);
+  }
+
+  public commitBulkImport(
+    rows: NormalizedImportProductRow[],
+    options: BulkImportCommitOptions = {}
+  ): BulkImportCommitResult {
+    const svc = new BulkProductImportService(this.db, this);
+    return svc.commitRows(rows, options);
   }
 
   public generateBarcode(prefix: string = '8964'): string {

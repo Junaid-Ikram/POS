@@ -19,6 +19,7 @@ import {
 import { POSBridge } from '../../api/pos-bridge.ts';
 import { EntitlementService } from '../../services/entitlement.ts';
 import { Money } from '../../../../../../packages/domain/src/money.ts';
+import { useBarcodeScannerGun } from '../../hooks/useBarcodeScannerGun.ts';
 import {
   STANDARD_SIZE_GROUPS,
   addCustomColor,
@@ -181,8 +182,49 @@ export const InventoryManagementTab: React.FC<InventoryManagementTabProps> = ({
   useEffect(() => {
     loadData();
     window.addEventListener('billmate:sync-replicated', loadData);
-    return () => window.removeEventListener('billmate:sync-replicated', loadData);
+    window.addEventListener('billmate:products-updated', loadData);
+    return () => {
+      window.removeEventListener('billmate:sync-replicated', loadData);
+      window.removeEventListener('billmate:products-updated', loadData);
+    };
   }, [activeSubTab, activeStoreId, branches.length]);
+
+  // Hands-free USB/Bluetooth Barcode Scanner support in Inventory Management
+  useBarcodeScannerGun({
+    enabled: !resolvingConflict && (activeSubTab === 'ADJUST' || activeSubTab === 'GRN' || activeSubTab === 'TRANSFER'),
+    interceptHardwareBurstInInputs: false,
+    onScan: async (scannedCode) => {
+      const found = await POSBridge.products.lookupBarcode(scannedCode, activeStoreId);
+      if (!found) {
+        setMessage({
+          type: 'error',
+          text: `Barcode "${scannedCode}" was not found in store inventory.`
+        });
+        return;
+      }
+      const parentProd = products.find((p) => p.id === found.id) || found;
+      if (activeSubTab === 'ADJUST') {
+        setAdjustProductId(found.id);
+        if ((found as any).size) setAdjustSize((found as any).size);
+        if ((found as any).color) setAdjustColor((found as any).color);
+        if (!(found as any).variantId) syncDefaultVariantSelection(parentProd, 'ADJUST');
+      } else if (activeSubTab === 'GRN') {
+        setGrnProductId(found.id);
+        if ((found as any).size) setGrnSize((found as any).size);
+        if ((found as any).color) setGrnColor((found as any).color);
+        setGrnUnitCostRupees(Money.toRupees(found.costPriceCents || 0));
+        if (!(found as any).variantId) syncDefaultVariantSelection(parentProd, 'GRN');
+      } else if (activeSubTab === 'TRANSFER') {
+        setTransferProductId(found.id);
+        if ((found as any).variantId) setTransferVariantId((found as any).variantId);
+        else syncDefaultVariantSelection(parentProd, 'TRANSFER');
+      }
+      setMessage({
+        type: 'success',
+        text: `Scanned "${found.name}" (Current Stock: ${found.currentStock ?? 0}) — selected for ${activeSubTab}.`
+      });
+    }
+  });
 
   const adjustProduct = useMemo(() => products.find((p) => p.id === adjustProductId), [products, adjustProductId]);
   const grnProduct = useMemo(() => products.find((p) => p.id === grnProductId), [products, grnProductId]);

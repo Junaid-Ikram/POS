@@ -928,7 +928,11 @@ export const POSBridge = {
     create: async (dto: any) => {
       const win = window as any;
       if (win.billmateAPI?.products?.create) {
-        return win.billmateAPI.products.create(dto);
+        const res = await win.billmateAPI.products.create(dto);
+        if (res?.success && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('billmate:products-updated'));
+        }
+        return res;
       }
       const prods = getStoredProducts();
       const calculatedStock = dto.variants && dto.variants.length > 0
@@ -962,7 +966,11 @@ export const POSBridge = {
     update: async (id: string, dto: any) => {
       const win = window as any;
       if (win.billmateAPI?.products?.update) {
-        return win.billmateAPI.products.update(id, dto);
+        const res = await win.billmateAPI.products.update(id, dto);
+        if (res?.success && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('billmate:products-updated'));
+        }
+        return res;
       }
       const prods = getStoredProducts();
       const p = prods.find((item) => item.id === id);
@@ -996,7 +1004,11 @@ export const POSBridge = {
     delete: async (id: string) => {
       const win = window as any;
       if (win.billmateAPI?.products?.delete) {
-        return win.billmateAPI.products.delete(id);
+        const res = await win.billmateAPI.products.delete(id);
+        if (res?.success && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('billmate:products-updated'));
+        }
+        return res;
       }
       const prods = getStoredProducts();
       const idx = prods.findIndex((item) => item.id === id);
@@ -1009,7 +1021,11 @@ export const POSBridge = {
     updateVariantStock: async (productId: string, variantId: string, newStock: number) => {
       const win = window as any;
       if (win.billmateAPI?.products?.updateVariantStock) {
-        return win.billmateAPI.products.updateVariantStock(productId, variantId, newStock);
+        const res = await win.billmateAPI.products.updateVariantStock(productId, variantId, newStock);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('billmate:products-updated'));
+        }
+        return res;
       }
       const prods = getStoredProducts();
       const p = prods.find((item) => item.id === productId);
@@ -1027,7 +1043,11 @@ export const POSBridge = {
     bulkUpdateVariantStock: async (productId: string, updates: Record<string, number> | Array<{ variantId: string; currentStock: number }>) => {
       const win = window as any;
       if (win.billmateAPI?.products?.bulkUpdateVariantStock) {
-        return win.billmateAPI.products.bulkUpdateVariantStock(productId, updates);
+        const res = await win.billmateAPI.products.bulkUpdateVariantStock(productId, updates);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('billmate:products-updated'));
+        }
+        return res;
       }
       const prods = getStoredProducts();
       const p = prods.find((item) => item.id === productId);
@@ -1192,6 +1212,272 @@ export const POSBridge = {
         return win.billmateAPI.products.getLowStock(threshold);
       }
       return getStoredProducts().filter((p) => p.currentStock <= (threshold || 20));
+    },
+    parseImportFile: async (payload?: { fileName?: string; base64Data?: string; openDialog?: boolean }) => {
+      const win = window as any;
+      if (win.billmateAPI?.products?.parseImportFile) {
+        return win.billmateAPI.products.parseImportFile(payload);
+      }
+      if (!payload?.base64Data) {
+        return { success: false, error: 'Please choose a CSV file in browser preview mode.' };
+      }
+      const binary = atob(payload.base64Data);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      const text = new TextDecoder('utf-8').decode(bytes).replace(/^\uFEFF/, '');
+      const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
+      if (lines.length === 0) return { success: false, error: 'The selected file is empty.' };
+      const splitCsvLine = (line: string): string[] => {
+        const out: string[] = [];
+        let cur = '';
+        let q = false;
+        for (let i = 0; i < line.length; i++) {
+          const ch = line[i];
+          if (q) {
+            if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; }
+            else if (ch === '"') q = false;
+            else cur += ch;
+          } else {
+            if (ch === '"') q = true;
+            else if (ch === ',') { out.push(cur.trim()); cur = ''; }
+            else cur += ch;
+          }
+        }
+        out.push(cur.trim());
+        return out;
+      };
+      const headers = splitCsvLine(lines[0]);
+      const rawRows = lines.slice(1).map((l, idx) => {
+        const vals = splitCsvLine(l);
+        const rec: Record<string, string> = {};
+        headers.forEach((h, cIdx) => { rec[h] = vals[cIdx] ?? ''; });
+        return { sourceRowNumber: idx + 2, values: rec };
+      });
+      const findHdr = (cands: string[]) =>
+        headers.find((h) => cands.some((c) => h.toLowerCase().trim() === c || h.toLowerCase().includes(c)));
+      const suggestedMapping: Record<string, string | undefined> = {
+        barcode: findHdr(['barcode', 'ean', 'upc']),
+        sku: findHdr(['sku', 'item code']),
+        name: findHdr(['product name', 'name', 'title']),
+        urduName: findHdr(['urdu name', 'urdu']),
+        categoryName: findHdr(['category', 'department']),
+        brandName: findHdr(['brand', 'manufacturer']),
+        unit: findHdr(['unit', 'uom']),
+        costPrice: findHdr(['purchase price', 'cost price', 'cost']),
+        sellingPrice: findHdr(['selling price', 'sale price', 'price', 'mrp']),
+        wholesalePrice: findHdr(['wholesale']),
+        stockQty: findHdr(['stock quantity', 'stock', 'quantity', 'qty']),
+        lowStockThreshold: findHdr(['low stock', 'reorder']),
+        rackLocation: findHdr(['rack', 'shelf']),
+        description: findHdr(['description', 'notes'])
+      };
+      return {
+        success: true,
+        fileName: payload.fileName || 'import.csv',
+        format: 'CSV',
+        sheetName: 'CSV Import',
+        headers,
+        rawRows,
+        suggestedMapping
+      };
+    },
+    previewBulkImport: async (payload: any) => {
+      const win = window as any;
+      if (win.billmateAPI?.products?.previewBulkImport) {
+        return win.billmateAPI.products.previewBulkImport(payload);
+      }
+      const prods = getStoredProducts();
+      const mapping = payload?.mapping || {};
+      const inputRows: any[] = Array.isArray(payload?.rows)
+        ? payload.rows
+        : (payload?.rawRows || []).map((r: any, idx: number) => {
+            const pick = (k: string) => (mapping[k] ? String(r.values?.[mapping[k]] ?? '').trim() : '');
+            return {
+              rowId: `imp_row_${r.sourceRowNumber}_${idx}`,
+              rowNumber: r.sourceRowNumber || idx + 2,
+              barcode: pick('barcode'),
+              sku: pick('sku'),
+              name: pick('name'),
+              urduName: pick('urduName'),
+              categoryName: pick('categoryName'),
+              brandName: pick('brandName'),
+              unit: pick('unit') || 'PIECE',
+              costPrice: pick('costPrice'),
+              sellingPrice: pick('sellingPrice'),
+              wholesalePrice: pick('wholesalePrice'),
+              stockQty: pick('stockQty'),
+              lowStockThreshold: pick('lowStockThreshold'),
+              rackLocation: pick('rackLocation'),
+              description: pick('description'),
+              fabric: pick('fabric')
+            };
+          });
+
+      const seenBc = new Map<string, number>();
+      let validNewCount = 0;
+      let validUpdateCount = 0;
+      let duplicateCount = 0;
+      let invalidCount = 0;
+      const dupStrategy = payload?.options?.duplicateStrategy || 'REJECT_DUPLICATES';
+
+      const rows = inputRows.map((r: any, idx: number) => {
+        const errors: string[] = [];
+        const warnings: string[] = [];
+        if (!r.name?.trim()) errors.push('Product Name is required.');
+        const bc = (r.barcode || '').trim();
+        if (!bc && !payload?.options?.autoGenerateMissingBarcode) errors.push('Barcode is required.');
+        const sell = Number(String(r.sellingPrice ?? '').replace(/,/g, ''));
+        if (String(r.sellingPrice ?? '').trim() === '' || !Number.isFinite(sell) || sell < 0) errors.push('Valid Selling Price is required.');
+        const cost = String(r.costPrice ?? '').trim() === '' ? 0 : Number(String(r.costPrice).replace(/,/g, ''));
+        if (!Number.isFinite(cost) || cost < 0) errors.push('Invalid Purchase Price.');
+        const qty = String(r.stockQty ?? '').trim() === '' ? 0 : Number(String(r.stockQty).replace(/,/g, ''));
+        if (!Number.isFinite(qty) || qty < 0) errors.push('Invalid Stock Quantity.');
+
+        let isDup = false;
+        if (bc) {
+          const prev = seenBc.get(bc.toUpperCase());
+          if (prev !== undefined) {
+            isDup = true;
+            errors.push(`Duplicate barcode "${bc}" already appears on Row ${prev}.`);
+          } else {
+            seenBc.set(bc.toUpperCase(), r.rowNumber || idx + 2);
+          }
+        }
+        const existing = bc ? prods.find((p: any) => String(p.barcode).toUpperCase() === bc.toUpperCase()) : undefined;
+        let status = 'VALID_NEW';
+        if (errors.length > 0) status = isDup ? 'DUPLICATE' : 'INVALID';
+        else if (existing) {
+          if (dupStrategy === 'UPDATE_EXISTING') status = 'VALID_UPDATE';
+          else {
+            status = 'DUPLICATE';
+            errors.push(`Barcode "${bc}" already exists on "${existing.name}".`);
+          }
+        }
+        if (status === 'VALID_NEW') validNewCount++;
+        else if (status === 'VALID_UPDATE') validUpdateCount++;
+        else if (status === 'DUPLICATE') duplicateCount++;
+        else invalidCount++;
+        return {
+          rowId: r.rowId || `row_${idx}`,
+          rowNumber: r.rowNumber || idx + 2,
+          status,
+          row: r,
+          parsedValues: {
+            costPriceCents: Math.round((Number.isFinite(cost) ? cost : 0) * 100),
+            sellingPriceCents: Math.round((Number.isFinite(sell) ? sell : 0) * 100),
+            wholesalePriceCents: 0,
+            stockQty: Number.isFinite(qty) ? qty : 0,
+            lowStockThreshold: Number(r.lowStockThreshold) || 10,
+            normalizedUnit: (r.unit || 'PIECE').toUpperCase(),
+            resolvedBarcode: bc || `8964${Math.floor(10000000 + Math.random() * 90000000)}`,
+            resolvedSku: (r.sku || '').trim() || `SKU-${Date.now().toString().slice(-5)}-${idx + 1}`
+          },
+          errors,
+          warnings,
+          existingProduct: existing
+        };
+      });
+
+      return {
+        success: true,
+        summary: {
+          totalRows: rows.length,
+          validNewCount,
+          validUpdateCount,
+          duplicateCount,
+          invalidCount,
+          readyToCommitCount: validNewCount + validUpdateCount,
+          rows
+        }
+      };
+    },
+    commitBulkImport: async (payload: any) => {
+      const win = window as any;
+      if (win.billmateAPI?.products?.commitBulkImport) {
+        const res = await win.billmateAPI.products.commitBulkImport(payload);
+        if (res?.result?.succeededCount > 0 && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('billmate:products-updated'));
+        }
+        return res;
+      }
+      const prevRes = await POSBridge.products.previewBulkImport(payload);
+      const summary = prevRes.summary;
+      const prods = getStoredProducts();
+      const succeeded: any[] = [];
+      const failed: any[] = [];
+      let createdCount = 0;
+      let updatedCount = 0;
+
+      for (const item of summary.rows) {
+        if (item.status === 'VALID_NEW') {
+          const newP = {
+            id: `prod_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            sku: item.parsedValues.resolvedSku,
+            barcode: item.parsedValues.resolvedBarcode,
+            name: item.row.name,
+            urduName: item.row.urduName || undefined,
+            categoryName: item.row.categoryName || 'General',
+            unit: item.parsedValues.normalizedUnit,
+            costPriceCents: item.parsedValues.costPriceCents,
+            sellingPriceCents: item.parsedValues.sellingPriceCents,
+            currentStock: item.parsedValues.stockQty,
+            lowStockThreshold: item.parsedValues.lowStockThreshold
+          };
+          prods.unshift(newP);
+          createdCount++;
+          succeeded.push({ rowId: item.rowId, rowNumber: item.rowNumber, action: 'CREATED', product: newP });
+        } else if (item.status === 'VALID_UPDATE' && item.existingProduct) {
+          const p = prods.find((x: any) => x.id === item.existingProduct.id);
+          if (p) {
+            p.name = item.row.name;
+            p.sellingPriceCents = item.parsedValues.sellingPriceCents;
+            if (item.row.costPrice !== '') p.costPriceCents = item.parsedValues.costPriceCents;
+            if (item.row.stockQty !== '') {
+              p.currentStock =
+                payload?.options?.duplicateStockMode === 'REPLACE_STOCK'
+                  ? item.parsedValues.stockQty
+                  : (p.currentStock || 0) + item.parsedValues.stockQty;
+            }
+            updatedCount++;
+            succeeded.push({ rowId: item.rowId, rowNumber: item.rowNumber, action: 'UPDATED', product: p });
+          }
+        } else {
+          failed.push(item);
+        }
+      }
+      saveStoredProducts(prods);
+      return {
+        success: true,
+        result: {
+          totalSubmitted: summary.rows.length,
+          succeededCount: succeeded.length,
+          createdCount,
+          updatedCount,
+          failedCount: failed.length,
+          succeeded,
+          failed
+        }
+      };
+    },
+    downloadImportTemplate: async (payload?: { format?: 'xlsx' | 'csv'; vertical?: string }) => {
+      const win = window as any;
+      if (win.billmateAPI?.products?.downloadImportTemplate) {
+        return win.billmateAPI.products.downloadImportTemplate(payload);
+      }
+      const csvContent =
+        '\uFEFFBarcode,SKU,Product Name,Urdu Name,Category,Brand,Unit,Purchase Price,Selling Price,Wholesale Price,Stock Quantity,Low Stock Alert,Rack Location,Description\r\n' +
+        '8964000100101,GRC-1001,Super Kernel Basmati Rice 5kg,,Staples & Grains,Guard,PACK,1420,1750,1640,45,10,AISLE-1,Aged aromatic basmati rice\r\n' +
+        '8964000100102,GRC-1002,Full Cream UHT Milk 1L,,Dairy & Milk,Olpers,PACK,245,290,275,120,24,AISLE-2,1 Liter UHT milk carton\r\n';
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'Billmate_Product_Import_Sample.csv';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      return { success: true, fileName: 'Billmate_Product_Import_Sample.csv' };
     }
   },
 
@@ -1273,7 +1559,11 @@ export const POSBridge = {
     adjustStock: async (dto: any) => {
       const win = window as any;
       if (win.billmateAPI?.inventory?.adjustStock) {
-        return win.billmateAPI.inventory.adjustStock(dto);
+        const res = await win.billmateAPI.inventory.adjustStock(dto);
+        if (res?.success && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('billmate:products-updated'));
+        }
+        return res;
       }
       const prods = getStoredProducts();
       const p = prods.find((item) => item.id === dto.productId);
@@ -1310,7 +1600,11 @@ export const POSBridge = {
     restockPurchase: async (dto: any) => {
       const win = window as any;
       if (win.billmateAPI?.inventory?.restockPurchase) {
-        return win.billmateAPI.inventory.restockPurchase(dto);
+        const res = await win.billmateAPI.inventory.restockPurchase(dto);
+        if (res?.success && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('billmate:products-updated'));
+        }
+        return res;
       }
       const prods = getStoredProducts();
       const movements = getStoredMovements();

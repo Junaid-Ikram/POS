@@ -16,11 +16,15 @@ import {
   Zap,
   Check,
   Scale,
-  Tag
+  Tag,
+  FileSpreadsheet
 } from 'lucide-react';
 import { POSBridge } from '../../api/pos-bridge.ts';
 import { EntitlementService } from '../../services/entitlement.ts';
 import { Money } from '../../../../../../packages/domain/src/money.ts';
+import { useBarcodeScannerGun } from '../../hooks/useBarcodeScannerGun.ts';
+import { BulkBarcodeScanModal } from './BulkBarcodeScanModal.tsx';
+import { BulkFileImportModal } from './BulkFileImportModal.tsx';
 import {
   BOUTIQUE_FABRICS,
   ColorSwatch,
@@ -64,8 +68,11 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
   const [quickScanInput, setQuickScanInput] = useState('');
   const [quickScanNotice, setQuickScanNotice] = useState<string | null>(null);
 
-  // Edit / Add Modal
+  // Edit / Add Modal + Bulk Scanner & Bulk File Import Modals
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isBulkScanOpen, setIsBulkScanOpen] = useState(false);
+  const [bulkScanSeedBarcode, setBulkScanSeedBarcode] = useState<string | null>(null);
+  const [isBulkImportOpen, setIsBulkImportOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<any | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -197,26 +204,44 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
     }
   };
 
-  const handleQuickBarcodeScan = (e: React.FormEvent) => {
+  const routeScannedBarcodeInProductMgmt = async (rawCode: string) => {
+    const code = (rawCode || '').trim();
+    if (!code) return;
+
+    const matchedInDb =
+      (await POSBridge.products.lookupBarcode(code, activeStoreId)) ||
+      products.find((p) => p.barcode === code || p.sku?.toUpperCase() === code.toUpperCase());
+
+    if (matchedInDb) {
+      const fullProduct =
+        (matchedInDb.id ? await POSBridge.products.getById(matchedInDb.id) : null) || matchedInDb;
+      setQuickScanNotice(`Existing barcode "${code}" matched "${fullProduct.name}". Opening product editor.`);
+      setTimeout(() => setQuickScanNotice(null), 4000);
+      setQuickScanInput('');
+      handleOpenEdit(fullProduct);
+    } else {
+      setQuickScanNotice(`Captured new barcode "${code}" — opened Bulk Barcode Scan Queue for continuous scanning.`);
+      setTimeout(() => setQuickScanNotice(null), 4000);
+      setQuickScanInput('');
+      setBulkScanSeedBarcode(code);
+      setIsBulkScanOpen(true);
+    }
+  };
+
+  // Hands-free USB / Bluetooth HID barcode gun listener on Product Management screen
+  useBarcodeScannerGun({
+    enabled: !isModalOpen && !isBulkScanOpen && !isBulkImportOpen,
+    interceptHardwareBurstInInputs: false,
+    onScan: (scannedCode) => {
+      routeScannedBarcodeInProductMgmt(scannedCode);
+    }
+  });
+
+  const handleQuickBarcodeScan = async (e: React.FormEvent) => {
     e.preventDefault();
     const code = quickScanInput.trim();
     if (!code) return;
-
-    const matched = products.find(
-      (p) => p.barcode === code || p.sku?.toUpperCase() === code.toUpperCase()
-    );
-
-    if (matched) {
-      setQuickScanNotice(`Found existing product: "${matched.name}". Opening editor.`);
-      setTimeout(() => setQuickScanNotice(null), 3500);
-      setQuickScanInput('');
-      handleOpenEdit(matched);
-    } else {
-      setQuickScanNotice(`New barcode scanned: ${code}. Opening new product dialog.`);
-      setTimeout(() => setQuickScanNotice(null), 3500);
-      setQuickScanInput('');
-      handleOpenAdd(code);
-    }
+    await routeScannedBarcodeInProductMgmt(code);
   };
 
   const generateRandomBarcode = () => {
@@ -704,30 +729,60 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
           </select>
         </div>
 
-        {/* Right: Quick Barcode Gun + Low Stock Filter + Add Product CTA */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginLeft: 'auto' }}>
+        {/* Right: Quick Barcode Gun + Bulk Scan + File Import + Low Stock Filter + Add Product CTA */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginLeft: 'auto' }}>
           <form onSubmit={handleQuickBarcodeScan} style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <div style={{ position: 'relative', width: '205px' }}>
+            <div style={{ position: 'relative', width: '190px' }}>
               <Scan size={14} color="var(--accent-indigo)" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }} />
               <input
                 type="text"
-                placeholder="Scan Barcode to Add/Edit..."
+                data-barcode-input="true"
+                placeholder="Scan Barcode Anywhere..."
                 className="form-input mono"
                 style={{ paddingLeft: '32px', fontSize: '11.5px', height: '38px', borderColor: 'var(--border-accent)' }}
                 value={quickScanInput}
                 onChange={(e) => setQuickScanInput(e.target.value)}
               />
             </div>
-            <button
-              type="submit"
-              className="btn-secondary"
-              style={{ height: '38px', padding: '0 12px', fontSize: '11.5px' }}
-              title="Scan with Barcode Gun or Enter Code to Edit/Add"
-            >
-              <Barcode size={14} />
-              <span>Scan Gun</span>
-            </button>
           </form>
+
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => {
+              setBulkScanSeedBarcode(null);
+              setIsBulkScanOpen(true);
+            }}
+            style={{
+              height: '38px',
+              padding: '0 13px',
+              fontSize: '12px',
+              fontWeight: 700,
+              borderColor: 'rgba(6, 182, 212, 0.38)',
+              color: 'var(--accent-cyan)'
+            }}
+            title="Continuously scan multiple product barcodes to create or restock items in bulk"
+          >
+            <Barcode size={15} />
+            <span>Bulk Scan Entry</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => setIsBulkImportOpen(true)}
+            style={{
+              height: '38px',
+              padding: '0 13px',
+              fontSize: '12px',
+              fontWeight: 700,
+              borderColor: 'var(--border-accent)'
+            }}
+            title="Import products in bulk from Excel (.xlsx, .xls) or CSV files"
+          >
+            <FileSpreadsheet size={15} />
+            <span>Import Excel / CSV</span>
+          </button>
 
           <label style={{
             display: 'inline-flex',
@@ -735,7 +790,7 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
             gap: '7px',
             fontSize: '12px',
             cursor: 'pointer',
-            padding: '0 12px',
+            padding: '0 11px',
             height: '38px',
             borderRadius: '8px',
             backgroundColor: lowStockOnly ? 'rgba(239, 68, 68, 0.1)' : 'var(--bg-surface-elevated)',
@@ -748,7 +803,7 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
               onChange={(e) => setLowStockOnly(e.target.checked)}
             />
             <span style={{ color: lowStockOnly ? 'var(--accent-rose)' : 'var(--text-secondary)', fontWeight: 600 }}>
-              Low Stock Only
+              Low Stock
             </span>
           </label>
 
@@ -756,10 +811,10 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
             type="button"
             className="btn-primary"
             onClick={() => handleOpenAdd()}
-            style={{ height: '38px', padding: '0 16px', fontSize: '12.5px', fontWeight: 700 }}
+            style={{ height: '38px', padding: '0 15px', fontSize: '12.5px', fontWeight: 700 }}
           >
             <Plus size={15} />
-            <span>Add New Product</span>
+            <span>Add Product</span>
           </button>
         </div>
       </div>
@@ -1849,6 +1904,45 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
           </div>
         </div>
       )}
+
+      {/* Continuous Multi-Product Bulk Barcode Scanner Modal */}
+      <BulkBarcodeScanModal
+        isOpen={isBulkScanOpen}
+        onClose={() => {
+          setIsBulkScanOpen(false);
+          setBulkScanSeedBarcode(null);
+        }}
+        storeId={activeStoreId}
+        categories={categories}
+        initialBarcode={bulkScanSeedBarcode}
+        onSaved={() => {
+          loadData();
+        }}
+        onOpenExistingInEditor={(prod) => {
+          handleOpenEdit(prod);
+        }}
+      />
+
+      {/* Bulk Product Import via Excel (.xlsx, .xls) & CSV Wizard */}
+      <BulkFileImportModal
+        isOpen={isBulkImportOpen}
+        onClose={() => setIsBulkImportOpen(false)}
+        storeId={activeStoreId}
+        vertical={
+          isPharmacyLicensed
+            ? 'PHARMACY'
+            : isBoutiqueLicensed
+            ? 'BOUTIQUE'
+            : isRestaurantLicensed
+            ? 'RESTAURANT'
+            : isGroceryLicensed
+            ? 'GROCERY'
+            : 'GENERAL_RETAIL'
+        }
+        onImported={() => {
+          loadData();
+        }}
+      />
     </div>
   );
 };

@@ -39,6 +39,19 @@ import {
   type SecurityViolationType
 } from '../../../packages/database/src/encrypted-storage.ts';
 import { ProductRepository } from '../../../packages/database/src/repositories/product.repository.ts';
+import {
+  parseSpreadsheetBuffer,
+  generateSampleProductTemplateXlsx,
+  generateSampleProductTemplateCsv
+} from '../../../packages/database/src/services/spreadsheet-codec.ts';
+import {
+  autoMapProductColumns,
+  mapRawRowsToNormalizedProductRows,
+  type NormalizedImportProductRow,
+  type ProductColumnMapping,
+  type BulkImportPreviewOptions,
+  type BulkImportCommitOptions
+} from '../../../packages/database/src/services/bulk-product-import.ts';
 import { InventoryRepository } from '../../../packages/database/src/repositories/inventory.repository.ts';
 import { SaleRepository } from '../../../packages/database/src/repositories/sale.repository.ts';
 import { ShiftRepository } from '../../../packages/database/src/repositories/shift.repository.ts';
@@ -2610,6 +2623,148 @@ ipcMain.handle('pos:products:bulkUpdateVariantStock', async (event: IpcMainInvok
     return res;
   } catch (err: any) {
     return { success: false, error: err.message };
+  }
+});
+
+ipcMain.handle('pos:products:parseImportFile', async (_event: IpcMainInvokeEvent, payload?: {
+  fileName?: string;
+  base64Data?: string;
+  openDialog?: boolean;
+}) => {
+  try {
+    let fileName = payload?.fileName || '';
+    let fileBytes: Buffer | null = null;
+
+    if (payload?.base64Data) {
+      fileBytes = Buffer.from(payload.base64Data, 'base64');
+    } else if (payload?.openDialog) {
+      const pick = await dialog.showOpenDialog(mainWindow || undefined as any, {
+        title: 'Select Excel or CSV Product File to Import',
+        properties: ['openFile'],
+        filters: [
+          { name: 'Spreadsheets (*.xlsx, *.xls, *.csv)', extensions: ['xlsx', 'xls', 'csv'] },
+          { name: 'Excel Workbooks (*.xlsx, *.xls)', extensions: ['xlsx', 'xls'] },
+          { name: 'CSV Files (*.csv)', extensions: ['csv'] }
+        ]
+      });
+      if (pick.canceled || !pick.filePaths[0]) {
+        return { success: false, canceled: true };
+      }
+      const chosenPath = pick.filePaths[0];
+      fileName = path.basename(chosenPath);
+      fileBytes = fs.readFileSync(chosenPath);
+    }
+
+    if (!fileBytes) {
+      return { success: false, error: 'No spreadsheet file data received.' };
+    }
+
+    const parsed = parseSpreadsheetBuffer(fileBytes, fileName || 'products.csv');
+    if (parsed.headers.length === 0) {
+      return { success: false, error: 'The selected file contains no column headers or rows.' };
+    }
+    const suggestedMapping = autoMapProductColumns(parsed.headers);
+    const initialRows = mapRawRowsToNormalizedProductRows(parsed.rows, suggestedMapping);
+    const effectiveStoreId = resolveActiveStoreId();
+    const initialPreview = productRepo.previewBulkImport(initialRows, { storeId: effectiveStoreId });
+
+    return {
+      success: true,
+      fileName,
+      format: parsed.format,
+      sheetName: parsed.sheetName,
+      headers: parsed.headers,
+      rawRows: parsed.rows,
+      suggestedMapping,
+      preview: initialPreview
+    };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to parse product import file.' };
+  }
+});
+
+ipcMain.handle('pos:products:previewBulkImport', async (_event: IpcMainInvokeEvent, payload: {
+  rows?: NormalizedImportProductRow[];
+  rawRows?: Array<{ sourceRowNumber: number; values: Record<string, string> }>;
+  mapping?: ProductColumnMapping;
+  options?: BulkImportPreviewOptions;
+}) => {
+  try {
+    const effectiveStoreId = resolveActiveStoreId(payload?.options?.storeId);
+    const normalizedRows =
+      Array.isArray(payload?.rows)
+        ? payload.rows
+        : mapRawRowsToNormalizedProductRows(payload?.rawRows || [], payload?.mapping || {});
+    const summary = productRepo.previewBulkImport(normalizedRows, {
+      ...(payload?.options || {}),
+      storeId: effectiveStoreId
+    });
+    return { success: true, summary };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to validate bulk product import.' };
+  }
+});
+
+ipcMain.handle('pos:products:commitBulkImport', async (_event: IpcMainInvokeEvent, payload: {
+  rows: NormalizedImportProductRow[];
+  options?: BulkImportCommitOptions;
+}) => {
+  try {
+    const effectiveStoreId = resolveActiveStoreId(payload?.options?.storeId);
+    const result = productRepo.commitBulkImport(payload?.rows || [], {
+      ...(payload?.options || {}),
+      storeId: effectiveStoreId
+    });
+    if (result.succeededCount > 0) {
+      syncWorker?.notifyOutboxAvailable();
+    }
+    return { success: true, result };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to commit bulk products.' };
+  }
+});
+
+ipcMain.handle('pos:products:downloadImportTemplate', async (_event: IpcMainInvokeEvent, payload?: {
+  format?: 'xlsx' | 'csv';
+  vertical?: string;
+}) => {
+  try {
+    const fmt = payload?.format === 'csv' ? 'csv' : 'xlsx';
+    const ctx = getActiveLicenseContext();
+    const effectiveVertical = payload?.vertical || ctx.businessType || 'GENERAL_RETAIL';
+    const defaultFileName =
+      fmt === 'xlsx'
+        ? 'Billmate_Product_Import_Sample.xlsx'
+        : 'Billmate_Product_Import_Sample.csv';
+
+    const saveRes = await dialog.showSaveDialog(mainWindow || undefined as any, {
+      title: `Save Sample Product Import Template (.${fmt})`,
+      defaultPath: path.join(app.getPath('downloads'), defaultFileName),
+      filters:
+        fmt === 'xlsx'
+          ? [{ name: 'Excel Workbook (*.xlsx)', extensions: ['xlsx'] }]
+          : [{ name: 'CSV Spreadsheet (*.csv)', extensions: ['csv'] }]
+    });
+
+    if (saveRes.canceled || !saveRes.filePath) {
+      return { success: false, canceled: true };
+    }
+
+    if (fmt === 'xlsx') {
+      const xlsxBuf = generateSampleProductTemplateXlsx(effectiveVertical);
+      fs.writeFileSync(saveRes.filePath, xlsxBuf);
+    } else {
+      const csvText = generateSampleProductTemplateCsv(effectiveVertical);
+      fs.writeFileSync(saveRes.filePath, csvText, 'utf8');
+    }
+
+    return {
+      success: true,
+      savedPath: saveRes.filePath,
+      fileName: path.basename(saveRes.filePath)
+    };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to save sample template.' };
   }
 });
 

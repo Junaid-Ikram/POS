@@ -36,10 +36,12 @@ import {
   Scale,
   User,
   X,
-  Delete
+  Delete,
+  Scan
 } from 'lucide-react';
 import { BillmateLogo } from './BillmateLogo.tsx';
 import { POSBridge } from '../api/pos-bridge.ts';
+import { useBarcodeScannerGun } from '../hooks/useBarcodeScannerGun.ts';
 import { BarcodeParser } from '../../../../../packages/domain/src/barcode.ts';
 import { CartEngine, type CartLineItem } from '../../../../../packages/domain/src/cart.ts';
 import { Money } from '../../../../../packages/domain/src/money.ts';
@@ -415,11 +417,15 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
   }, [priceTier]);
 
   // Add Product to Cart
-  const handleAddToCart = async (product: any, overrideQty?: number) => {
+  const handleAddToCart = async (
+    product: any,
+    overrideQty?: number,
+    overrideUnitPriceCents?: number
+  ): Promise<boolean> => {
     // 1. Boutique Matrix check
     if (product.variants && product.variants.length > 0 && !product.variantId) {
       setSelectedProductForVariants(product);
-      return;
+      return true;
     }
 
     // 2. Pharmacy Batch Expiry & Recall Guard + Near-Expiry Discount
@@ -431,7 +437,7 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
       );
       if (sellableBatches.length === 0) {
         notifyPos('error', `Blocked: "${product.name}" has only EXPIRED or RECALLED batches in stock and cannot be dispensed.`);
-        return;
+        return false;
       }
       const earliest = sellableBatches[0];
       if (earliest?.expiryDate && product.nearExpiryDiscountPct > 0) {
@@ -451,7 +457,7 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
           finalQty = Number(reading.weightKg.toFixed(3));
         } else {
           const entered = await requestInput('Weighing Scale Item', `Enter weight in KG for "${product.name}":`, '1.000', 'number');
-          if (!entered || isNaN(Number(entered)) || Number(entered) <= 0) return;
+          if (!entered || isNaN(Number(entered)) || Number(entered) <= 0) return false;
           finalQty = Number(Number(entered).toFixed(3));
         }
       } catch {
@@ -459,17 +465,38 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
       }
     }
 
+    const effectiveAddQty = finalQty !== undefined ? finalQty : 1;
+    const matchVariantId = product.variantId || null;
+    const existingCartLine = cartItems.find(
+      (item) => item.productId === product.id && (item.variantId || null) === matchVariantId && !product.serialTrackingEnabled
+    );
+    const projectedQty = Number(((existingCartLine?.quantity || 0) + effectiveAddQty).toFixed(3));
+    const availableStock = Number(product.currentStock ?? 0);
+
+    if (Boolean(storeSettings?.preventLocalOversell) && projectedQty > availableStock) {
+      notifyPos(
+        'error',
+        `Out of Stock: "${product.name}" has ${availableStock} available (requested ${projectedQty}).`
+      );
+      return false;
+    }
+
+    const baseUnitPrice =
+      overrideUnitPriceCents !== undefined ? overrideUnitPriceCents : product.sellingPriceCents;
+
     setCartItems((prev) => {
-      const matchVariantId = product.variantId || null;
       const existingIdx = prev.findIndex(
         (item) => item.productId === product.id && (item.variantId || null) === matchVariantId && !product.serialTrackingEnabled
       );
       if (existingIdx >= 0) {
         const updated = [...prev];
-        const nextQty = finalQty !== undefined ? updated[existingIdx].quantity + finalQty : updated[existingIdx].quantity + 1;
+        const nextQty = Number((updated[existingIdx].quantity + effectiveAddQty).toFixed(3));
         updated[existingIdx] = applyLinePricingRules({
           ...updated[existingIdx],
-          quantity: Number(nextQty.toFixed(3))
+          ...(overrideUnitPriceCents !== undefined
+            ? { retailPriceCents: overrideUnitPriceCents, unitPriceCents: overrideUnitPriceCents }
+            : {}),
+          quantity: nextQty
         });
         return updated;
       }
@@ -484,11 +511,11 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
         name: product.name,
         sku: product.sku,
         barcode: product.barcode,
-        quantity: finalQty !== undefined ? finalQty : 1,
+        quantity: effectiveAddQty,
         unitCostCents: product.costPriceCents,
-        retailPriceCents: product.sellingPriceCents,
+        retailPriceCents: baseUnitPrice,
         wholesalePriceCents: product.wholesalePriceCents || 0,
-        unitPriceCents: product.sellingPriceCents,
+        unitPriceCents: baseUnitPrice,
         minPriceCents: product.minPriceCents,
         bundlePromo: product.bundlePromo,
         bulkTier: product.bulkTier,
@@ -505,29 +532,87 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
       return [...prev, newLine];
     });
     setSearchQuery('');
-    if (barcodeInputRef.current) barcodeInputRef.current.focus();
+    return true;
   };
 
-  // Barcode Scanning / Fast Search
-  const handleBarcodeSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!searchQuery.trim()) return;
+  // Unified Barcode Scan & Fast Search Processor (works identically from USB/Bluetooth Scan Gun & Search Form)
+  const processBarcodeOrSearchCode = async (
+    rawCode: string,
+    source: 'SCANNER_GUN' | 'SEARCH_FORM'
+  ) => {
+    const trimmed = (rawCode || '').trim();
+    if (!trimmed) return;
 
-    const parsed = BarcodeParser.parse(searchQuery.trim());
-    const found = await POSBridge.products.lookupBarcode(parsed.itemCode);
-    if (found && isProductPermitted(found)) {
-      const qty = parsed.embeddedWeightKg !== undefined ? parsed.embeddedWeightKg : 1;
-      handleAddToCart(found, qty);
+    const parsed = BarcodeParser.parse(trimmed);
+    const found =
+      (await POSBridge.products.lookupBarcode(parsed.itemCode, shift?.storeId)) ||
+      (parsed.itemCode !== trimmed
+        ? await POSBridge.products.lookupBarcode(trimmed, shift?.storeId)
+        : null);
+
+    if (found) {
+      if (!isProductPermitted(found)) {
+        notifyPos('error', `"${found.name}" requires an entitlement not active on this terminal license.`);
+        return;
+      }
+      let qty = 1;
+      let overrideUnitPriceCents: number | undefined = undefined;
+      if (parsed.type === 'SCALE_WEIGHT_EMBEDDED' && parsed.embeddedWeightKg && parsed.embeddedWeightKg > 0) {
+        qty = parsed.embeddedWeightKg;
+      } else if (parsed.type === 'SCALE_PRICE_EMBEDDED' && parsed.embeddedPriceCents && parsed.embeddedPriceCents > 0) {
+        if (found.sellingPriceCents > 0) {
+          qty = Number((parsed.embeddedPriceCents / found.sellingPriceCents).toFixed(3));
+        } else {
+          qty = 1;
+          overrideUnitPriceCents = parsed.embeddedPriceCents;
+        }
+      }
+      const added = await handleAddToCart(found, qty, overrideUnitPriceCents);
+      if (added && source === 'SCANNER_GUN') {
+        notifyPos('success', `Scanned "${found.name}" (+${qty} ${found.unit || 'PC'})`);
+      }
       return;
     }
 
-    const results = await POSBridge.products.search(searchQuery.trim(), 20);
-    const validResult = results.find(isProductPermitted);
-    if (validResult) {
-      handleAddToCart(validResult);
-    } else {
-      notifyPos('error', `No product found for "${searchQuery}" in active store catalog.`);
+    // Hardware barcode scanner or pure barcode digits should never fuzzy-match an unrelated product name
+    if (source === 'SCANNER_GUN' || /^\d{6,18}$/.test(trimmed)) {
+      notifyPos('error', `Barcode "${trimmed}" was not found in the active store catalog.`);
+      if (source === 'SEARCH_FORM') setSearchQuery('');
+      return;
     }
+
+    const results = await POSBridge.products.search(trimmed, 20, shift?.storeId);
+    const validResult = (results || []).find(isProductPermitted);
+    if (validResult) {
+      await handleAddToCart(validResult);
+    } else {
+      notifyPos('error', `No product found for "${trimmed}" in active store catalog.`);
+    }
+  };
+
+  // Global USB / Bluetooth HID Barcode Scanner Gun Capture (no manual click on input required)
+  const isPosScannerActive =
+    activeNavTab === 'REGISTER' &&
+    !showPaymentModal &&
+    !showReceiptModal &&
+    !showDrawerModal &&
+    !showCustomerModal &&
+    !showStoreMgmtModal &&
+    !selectedProductForVariants &&
+    !posDialog;
+
+  const { isScannerArmed, lastScannedCode, lastScannedAt } = useBarcodeScannerGun({
+    enabled: isPosScannerActive,
+    onScan: (scannedBarcode) => {
+      processBarcodeOrSearchCode(scannedBarcode, 'SCANNER_GUN');
+    }
+  });
+
+  // Barcode Scanning / Fast Search Form Submit
+  const handleBarcodeSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!searchQuery.trim()) return;
+    await processBarcodeOrSearchCode(searchQuery.trim(), 'SEARCH_FORM');
   };
 
   // Quantity updates
@@ -916,8 +1001,8 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
   );
   const activeCategoryTabs = [...defaultCategoryTabs, ...dynamicCategories];
 
-  // Filtered by selected Category tab or Search query
-  const filteredProducts = activeCategory === 'ALL'
+  // Filtered by selected Category tab and live Search / Barcode query
+  const categoryScopedProducts = activeCategory === 'ALL'
     ? scopedProducts
     : scopedProducts.filter((p) => {
         const cat = (p.categoryName || '').toLowerCase();
@@ -953,6 +1038,35 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
         if (active.includes('spice') || active.includes('recipe')) return nm.includes('masala') || nm.includes('shan') || nm.includes('recipe');
         if (active.includes('snack') || active.includes('beverage')) return nm.includes('snack') || nm.includes('chip') || nm.includes('drink') || nm.includes('biscuit') || nm.includes('juice');
 
+        return false;
+      });
+
+  const normalizedPosSearch = searchQuery.trim().toLowerCase();
+  const filteredProducts = !normalizedPosSearch
+    ? categoryScopedProducts
+    : categoryScopedProducts.filter((p) => {
+        const nm = (p.name || '').toLowerCase();
+        const skuVal = (p.sku || '').toLowerCase();
+        const bcVal = (p.barcode || '').toLowerCase();
+        const urVal = (p.urduName || '').toLowerCase();
+        const catVal = (p.categoryName || '').toLowerCase();
+        if (
+          nm.includes(normalizedPosSearch) ||
+          skuVal.includes(normalizedPosSearch) ||
+          bcVal.includes(normalizedPosSearch) ||
+          urVal.includes(normalizedPosSearch) ||
+          catVal.includes(normalizedPosSearch)
+        ) {
+          return true;
+        }
+        if (Array.isArray(p.variants)) {
+          return p.variants.some(
+            (v: any) =>
+              (v.barcode || '').toLowerCase().includes(normalizedPosSearch) ||
+              (v.sku || '').toLowerCase().includes(normalizedPosSearch) ||
+              (v.variantName || '').toLowerCase().includes(normalizedPosSearch)
+          );
+        }
         return false;
       });
 
@@ -1164,20 +1278,69 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
           justifyContent: 'space-between',
           gap: '16px'
         }}>
-          {/* Global Search & Barcode Scan Input */}
-          <form onSubmit={handleBarcodeSubmit} style={{ flex: 1, maxWidth: '460px', position: 'relative' }}>
-            <Search size={16} color="var(--text-muted)" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
-            <input
-              ref={barcodeInputRef}
-              type="text"
-              placeholder="Search products or scan barcode (F2)..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="form-input"
-              style={{ paddingLeft: '36px', height: '38px', fontSize: '13px', backgroundColor: 'var(--input-bg)' }}
-              autoFocus
-            />
-          </form>
+          {/* Global Search & Barcode Scan Input + Hands-Free HID Scanner Status */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1, maxWidth: '610px' }}>
+            <form onSubmit={handleBarcodeSubmit} style={{ flex: 1, position: 'relative' }}>
+              <Search size={16} color="var(--text-muted)" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
+              <input
+                ref={barcodeInputRef}
+                data-barcode-input="true"
+                type="text"
+                placeholder="Search products or scan barcode anywhere (F2)..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="form-input"
+                style={{ paddingLeft: '36px', height: '38px', fontSize: '13px', backgroundColor: 'var(--input-bg)' }}
+                autoFocus
+              />
+            </form>
+            <div
+              title={
+                isScannerArmed
+                  ? 'Hands-Free USB/Bluetooth Barcode Scanner Active — Scan at any time without clicking the search box'
+                  : 'Barcode Scanner Paused while dialog is open'
+              }
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                height: '36px',
+                padding: '0 11px',
+                borderRadius: '9px',
+                fontSize: '11px',
+                fontWeight: 700,
+                whiteSpace: 'nowrap',
+                backgroundColor:
+                  lastScannedAt && Date.now() - lastScannedAt < 3500
+                    ? 'rgba(16, 185, 129, 0.16)'
+                    : isScannerArmed
+                    ? 'rgba(6, 182, 212, 0.10)'
+                    : 'var(--bg-surface-elevated)',
+                color:
+                  lastScannedAt && Date.now() - lastScannedAt < 3500
+                    ? 'var(--accent-emerald)'
+                    : isScannerArmed
+                    ? 'var(--accent-cyan)'
+                    : 'var(--text-muted)',
+                border: `1px solid ${
+                  lastScannedAt && Date.now() - lastScannedAt < 3500
+                    ? 'rgba(16, 185, 129, 0.35)'
+                    : isScannerArmed
+                    ? 'rgba(6, 182, 212, 0.28)'
+                    : 'var(--border-subtle)'
+                }`
+              }}
+            >
+              <Scan size={13} />
+              <span>
+                {lastScannedCode && Date.now() - lastScannedAt < 3500
+                  ? `Scanned: ${lastScannedCode}`
+                  : isScannerArmed
+                  ? 'Scanner Ready'
+                  : 'Scanner Paused'}
+              </span>
+            </div>
+          </div>
 
           {/* Top Right Action & Cashier Profile */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>

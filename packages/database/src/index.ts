@@ -11,3 +11,5 @@ export * from './repositories/operations.repository.ts';
 export * from './repositories/sync-outbox.repository.ts';
 export * from './repositories/sync-inbox.repository.ts';
 export * from './repositories/sync-peer.repository.ts';
+export * from './services/spreadsheet-codec.ts';
+export * from './services/bulk-product-import.ts';
