@@ -50,6 +50,7 @@ import { BoutiqueManagementTab } from './store-management/BoutiqueManagementTab.
 import { ThemeSwitcher } from './ThemeSwitcher.tsx';
 import { LeaseStatusHeaderBadge } from './LeaseStatusHeaderBadge.tsx';
 import { SupportAndDiagnosticsPanel } from './SupportAndDiagnosticsPanel.tsx';
+import { ExpiryNotificationsBell } from './ExpiryNotificationsBell.tsx';
 import { POSBridge } from '../api/pos-bridge.ts';
 import { Money } from '../../../../../packages/domain/src/money.ts';
 import { EntitlementService } from '../services/entitlement.ts';
@@ -528,9 +529,12 @@ export const AdminHubScreen: React.FC<AdminHubScreenProps> = ({
 
               <LeaseStatusHeaderBadge />
               <ThemeSwitcher compact={true} />
-              <button type="button" className="btn-secondary" style={{ padding: '6px 8px' }} title="Notifications" onClick={() => setActiveNavTab('INVENTORY')}>
-                <Bell size={15} color="var(--text-secondary)" />
-              </button>
+              <ExpiryNotificationsBell
+                storeId={selectedStoreId || user?.storeId}
+                onNavigateToInventory={() =>
+                  setActiveNavTab(isPharmacyLicensed ? 'PHARMACY' : 'INVENTORY')
+                }
+              />
               <button type="button" className="btn-secondary" style={{ padding: '6px 8px' }} title="Report Issue & Technical Support" onClick={() => setActiveNavTab('SUPPORT')}>
                 <HelpCircle size={15} color="var(--text-secondary)" />
               </button>

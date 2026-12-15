@@ -151,6 +151,12 @@ export class AuthorityDiagnosticsRepository {
       );
       CREATE INDEX IF NOT EXISTS idx_auth_sec_violations ON authority_security_violations(license_id, violation_type, received_at);
 
+      CREATE TABLE IF NOT EXISTS authority_deleted_security_violations (
+        id TEXT PRIMARY KEY,
+        deleted_by TEXT NOT NULL,
+        deleted_at TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS authority_sync_conflicts (
         id TEXT PRIMARY KEY,
         license_id TEXT NOT NULL DEFAULT '',
@@ -691,6 +697,9 @@ export class AuthorityDiagnosticsRepository {
   ): number {
     const now = new Date().toISOString();
     let count = 0;
+    const isTombstonedStmt = this.db.prepare(
+      'SELECT 1 FROM authority_deleted_security_violations WHERE id = ?'
+    );
     const stmt = this.db.prepare(`
       INSERT OR IGNORE INTO authority_security_violations (
         id, license_id, business_id, terminal_id, app_version, violation_type,
@@ -700,8 +709,12 @@ export class AuthorityDiagnosticsRepository {
 
     for (const ev of events) {
       if (!ev || !ev.violationType) continue;
+      const evId = ev.id || `sec_${crypto.randomBytes(8).toString('hex')}`;
+      if (ev.id && isTombstonedStmt.get(ev.id)) {
+        continue;
+      }
       stmt.run(
-        ev.id || `sec_${crypto.randomBytes(8).toString('hex')}`,
+        evId,
         ev.licenseId || fallbackCtx.licenseId || '',
         ev.businessId || fallbackCtx.businessId || '',
         ev.terminalId || fallbackCtx.terminalId || '',
@@ -720,6 +733,7 @@ export class AuthorityDiagnosticsRepository {
   }
 
   public listSecurityViolations(licenseId?: string): any[] {
+    // Strictly read-only query: viewing/reading security violations NEVER mutates or deletes records
     const rows = licenseId
       ? (this.db.prepare('SELECT * FROM authority_security_violations WHERE license_id = ? ORDER BY received_at DESC LIMIT 200').all(licenseId) as any[])
       : (this.db.prepare('SELECT * FROM authority_security_violations ORDER BY received_at DESC LIMIT 200').all() as any[]);
@@ -737,6 +751,54 @@ export class AuthorityDiagnosticsRepository {
       createdAt: r.created_at,
       receivedAt: r.received_at
     }));
+  }
+
+  public deleteSecurityViolation(id: string, deletedBy: string): { deleted: boolean; record: any | null } {
+    const cleanId = String(id || '').trim();
+    if (!cleanId) return { deleted: false, record: null };
+
+    const existing = this.db
+      .prepare('SELECT * FROM authority_security_violations WHERE id = ?')
+      .get(cleanId) as any;
+    if (!existing) {
+      return { deleted: false, record: null };
+    }
+
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        'INSERT OR REPLACE INTO authority_deleted_security_violations (id, deleted_by, deleted_at) VALUES (?, ?, ?)'
+      )
+      .run(cleanId, deletedBy || 'SUPER_ADMIN', now);
+    const res = this.db
+      .prepare('DELETE FROM authority_security_violations WHERE id = ?')
+      .run(cleanId);
+
+    return {
+      deleted: Number(res.changes || 0) > 0,
+      record: {
+        id: existing.id,
+        licenseId: existing.license_id,
+        terminalId: existing.terminal_id,
+        violationType: existing.violation_type,
+        severity: existing.severity,
+        message: existing.message
+      }
+    };
+  }
+
+  public bulkDeleteSecurityViolations(ids: string[], deletedBy: string): { deletedCount: number; deletedIds: string[] } {
+    const deletedIds: string[] = [];
+    for (const rawId of ids || []) {
+      const out = this.deleteSecurityViolation(rawId, deletedBy);
+      if (out.deleted) {
+        deletedIds.push(String(rawId).trim());
+      }
+    }
+    return {
+      deletedCount: deletedIds.length,
+      deletedIds
+    };
   }
 
   public ingestSyncConflicts(

@@ -217,6 +217,10 @@ export const AuthorityApiClient = {
   ) => fetchAdmin<any>(`/admin/issues/${encodeURIComponent(issueId)}`, 'PATCH', dto),
   getSecurityEvents: (licenseId?: string) =>
     fetchAdmin<any[]>(`/admin/security-events${licenseId ? `?licenseId=${encodeURIComponent(licenseId)}` : ''}`),
+  deleteSecurityViolation: (violationId: string) =>
+    fetchAdmin<{ deleted: boolean; id: string }>(`/admin/security-events/${encodeURIComponent(violationId)}`, 'DELETE'),
+  bulkDeleteSecurityViolations: (ids: string[]) =>
+    fetchAdmin<{ deletedCount: number; deletedIds: string[] }>('/admin/security-events/bulk-delete', 'POST', { ids }),
   getSyncConflicts: (licenseId?: string) =>
     fetchAdmin<any[]>(`/admin/conflicts${licenseId ? `?licenseId=${encodeURIComponent(licenseId)}` : ''}`),
   getBackupTelemetry: (licenseId?: string) =>
@@ -319,6 +323,129 @@ export const AuthorityApiClient = {
       fixes?: string[];
     };
   }) => fetchAdmin<any>('/admin/updates/publish', 'POST', dto),
+  uploadSoftwareUpdateBinary: (
+    params: {
+      version: string;
+      channel: 'stable' | 'beta';
+      mandatory?: boolean;
+      minSupportedVersion?: string;
+      fileName: string;
+      summary: string;
+      features?: string[];
+      fixes?: string[];
+    },
+    file: File,
+    onProgress?: (percent: number) => void
+  ): Promise<any> => {
+    return new Promise((resolve, reject) => {
+      const qs = new URLSearchParams({
+        version: params.version.trim(),
+        channel: params.channel,
+        mandatory: params.mandatory ? 'true' : 'false',
+        minSupportedVersion: params.minSupportedVersion || '1.0.0',
+        fileName: params.fileName,
+        summary: params.summary
+      });
+      if (params.features && params.features.length > 0) {
+        qs.set('features', params.features.join('\n'));
+      }
+      if (params.fixes && params.fixes.length > 0) {
+        qs.set('fixes', params.fixes.join('\n'));
+      }
+
+      const url = `${getServerBaseUrl()}/admin/updates/upload-binary?${qs.toString()}`;
+      const token = getStoredAdminToken();
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', url, true);
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      if (token) {
+        xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      }
+
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && onProgress) {
+          onProgress(Math.min(100, Math.round((ev.loaded / ev.total) * 100)));
+        }
+      };
+
+      xhr.onload = () => {
+        try {
+          const json = JSON.parse(xhr.responseText || '{}');
+          if (xhr.status >= 200 && xhr.status < 300 && json?.success) {
+            onProgress?.(100);
+            resolve(json.data);
+          } else {
+            if (xhr.status === 401) onUnauthorizedListener?.();
+            reject(new Error(json?.error || `Upload failed with HTTP ${xhr.status}`));
+          }
+        } catch {
+          reject(new Error(`Invalid server response (HTTP ${xhr.status})`));
+        }
+      };
+
+      xhr.onerror = () => reject(new Error('Network error while uploading installer binary.'));
+      xhr.send(file);
+    });
+  },
+  deleteSoftwareUpdate: (version: string, channel?: 'stable' | 'beta') =>
+    fetchAdmin<{ deleted: boolean; version: string }>(
+      `/admin/updates/${encodeURIComponent(version)}${channel ? `?channel=${encodeURIComponent(channel)}` : ''}`,
+      'DELETE'
+    ),
+  getInstallerInfo: () =>
+    fetchAdmin<{
+      available: boolean;
+      version?: string;
+      channel?: string;
+      fileName?: string;
+      sizeBytes?: number;
+      fileSize?: number;
+      sha256?: string;
+      publishedAt?: string;
+      latestInstaller: {
+        version: string;
+        channel: string;
+        fileName: string;
+        fileSize: number;
+        sizeBytes?: number;
+        sha256: string;
+        publishedAt: string;
+      } | null;
+      releases: any[];
+    }>('/admin/installer/info'),
+  downloadInstallerExe: async (version?: string, suggestedFileName?: string): Promise<{ fileName: string; sizeBytes: number }> => {
+    const baseUrl = getServerBaseUrl();
+    const token = getStoredAdminToken();
+    const qs = version ? `?version=${encodeURIComponent(version)}` : '';
+    const res = await fetch(`${baseUrl}/admin/installer/download${qs}`, {
+      method: 'GET',
+      headers: token ? { Authorization: `Bearer ${token}` } : {}
+    });
+    if (!res.ok) {
+      if (res.status === 401) onUnauthorizedListener?.();
+      let msg = `Download failed (HTTP ${res.status})`;
+      try {
+        const j = await res.json();
+        if (j?.error) msg = j.error;
+      } catch {
+        /* ignore */
+      }
+      throw new Error(msg);
+    }
+    const disp = res.headers.get('content-disposition') || '';
+    const fnMatch = /filename="?([^";]+)"?/i.exec(disp);
+    const resolvedName = fnMatch?.[1] || suggestedFileName || `Billmate-POS-Setup-${version || 'latest'}.exe`;
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = resolvedName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    return { fileName: resolvedName, sizeBytes: blob.size };
+  },
 
   // Keys, Audit, Sync & Connection Config
   getSyncStatus: () => fetchAdmin<any>('/admin/sync-status'),

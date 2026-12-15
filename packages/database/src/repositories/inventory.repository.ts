@@ -7,6 +7,50 @@ import {
   SyncStatus
 } from '../../../shared-types/src/index.ts';
 
+function computeLocalCalendarDayDiff(expiryDateStr: string, referenceNow: Date = new Date()): number {
+  const trimmed = String(expiryDateStr || '').trim();
+  const ymdMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  const todayStart = new Date(referenceNow.getFullYear(), referenceNow.getMonth(), referenceNow.getDate());
+  if (ymdMatch) {
+    const expLocal = new Date(Number(ymdMatch[1]), Number(ymdMatch[2]) - 1, Number(ymdMatch[3]));
+    return Math.round((expLocal.getTime() - todayStart.getTime()) / (1000 * 60 * 60 * 24));
+  }
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return 9999;
+  const expDay = new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate());
+  return Math.round((expDay.getTime() - todayStart.getTime()) / (1000 * 60 * 60 * 24));
+}
+
+export interface ProductExpiryAlertItem {
+  batchId: string;
+  productId: string;
+  productName: string;
+  productSku: string;
+  barcode: string;
+  unit: string;
+  batchNumber: string;
+  expiryDate: string;
+  daysUntilExpiry: number;
+  remainingQty: number;
+  currentStock: number;
+  isRecalled: boolean;
+  status: 'EXPIRED' | 'EXPIRING_CRITICAL' | 'EXPIRING_SOON';
+  severity: 'CRITICAL' | 'HIGH' | 'MEDIUM';
+  message: string;
+}
+
+export interface ProductExpiryNotificationsPayload {
+  summary: {
+    totalAlerts: number;
+    expiredCount: number;
+    critical7DaysCount: number;
+    expiringSoonCount: number;
+    warningWindowDays: number;
+    checkedAt: string;
+  };
+  alerts: ProductExpiryAlertItem[];
+}
+
 export class InventoryRepository {
   private db: DatabaseSync;
 
@@ -387,8 +431,7 @@ export class InventoryRepository {
     const now = new Date();
 
     const mapped = rows.map((r) => {
-      const expDate = new Date(r.expiry_date);
-      const diffDays = Math.ceil((expDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
+      const diffDays = computeLocalCalendarDayDiff(r.expiry_date, now);
 
       let status: 'HEALTHY' | 'EXPIRING_SOON' | 'EXPIRED' = 'HEALTHY';
       if (diffDays <= 0) {
@@ -419,6 +462,105 @@ export class InventoryRepository {
       return mapped.filter((b) => b.daysUntilExpiry <= filters.expiringWithinDays!);
     }
     return mapped;
+  }
+
+  /**
+   * Computes structured, store-isolated product expiry notifications across all active products & batches.
+   * Categorizes into EXPIRED (<= 0 days), EXPIRING_CRITICAL (1..7 days), and EXPIRING_SOON (8..warningDays).
+   */
+  public getExpiryNotifications(storeId?: string, warningDays: number = 30): ProductExpiryNotificationsPayload {
+    const safeWindow = Math.max(1, Number(warningDays) || 30);
+    let sql = `
+      SELECT pb.id as batch_id, pb.product_id, pb.batch_number, pb.expiry_date, pb.remaining_qty, pb.is_recalled,
+             p.name as product_name, p.sku as product_sku, p.barcode, p.unit, p.store_id,
+             COALESCE(il.current_stock, pb.remaining_qty) as current_stock
+      FROM product_batches pb
+      JOIN products p ON pb.product_id = p.id
+      LEFT JOIN inventory_levels il ON p.id = il.product_id AND il.variant_id IS NULL AND il.store_id = p.store_id
+      WHERE p.is_active = 1 AND pb.remaining_qty > 0
+    `;
+    const params: any[] = [];
+    if (storeId) {
+      sql += ` AND p.store_id = ?`;
+      params.push(this.resolveStoreId(storeId));
+    }
+    sql += ` ORDER BY pb.expiry_date ASC`;
+
+    const rows = this.db.prepare(sql).all(...params) as any[];
+    const now = new Date();
+    const alerts: ProductExpiryAlertItem[] = [];
+    let expiredCount = 0;
+    let critical7DaysCount = 0;
+    let expiringSoonCount = 0;
+
+    for (const r of rows) {
+      if (!r.expiry_date) continue;
+      // Skip items whose actual live store stock has reached 0
+      const liveStock = Number(r.current_stock ?? r.remaining_qty ?? 0);
+      if (liveStock <= 0 && Number(r.remaining_qty || 0) <= 0) continue;
+
+      const diffDays = computeLocalCalendarDayDiff(r.expiry_date, now);
+      if (diffDays > safeWindow && !r.is_recalled) continue;
+
+      let status: 'EXPIRED' | 'EXPIRING_CRITICAL' | 'EXPIRING_SOON';
+      let severity: 'CRITICAL' | 'HIGH' | 'MEDIUM';
+      let message: string;
+
+      if (r.is_recalled) {
+        status = 'EXPIRED';
+        severity = 'CRITICAL';
+        expiredCount++;
+        message = `${r.product_name} (Batch ${r.batch_number}) is quarantined / recalled.`;
+      } else if (diffDays <= 0) {
+        status = 'EXPIRED';
+        severity = 'CRITICAL';
+        expiredCount++;
+        message =
+          diffDays === 0
+            ? `${r.product_name} expires TODAY (${r.expiry_date}).`
+            : `${r.product_name} expired ${Math.abs(diffDays)} day(s) ago (${r.expiry_date}).`;
+      } else if (diffDays <= 7) {
+        status = 'EXPIRING_CRITICAL';
+        severity = 'HIGH';
+        critical7DaysCount++;
+        message = `${r.product_name} expires in ${diffDays} day(s) (${r.expiry_date}).`;
+      } else {
+        status = 'EXPIRING_SOON';
+        severity = 'MEDIUM';
+        expiringSoonCount++;
+        message = `${r.product_name} expires in ${diffDays} days (${r.expiry_date}).`;
+      }
+
+      alerts.push({
+        batchId: r.batch_id,
+        productId: r.product_id,
+        productName: r.product_name,
+        productSku: r.product_sku,
+        barcode: r.barcode || r.product_sku,
+        unit: r.unit || 'PIECE',
+        batchNumber: r.batch_number,
+        expiryDate: r.expiry_date,
+        daysUntilExpiry: diffDays,
+        remainingQty: Number(r.remaining_qty || 0),
+        currentStock: liveStock,
+        isRecalled: Boolean(r.is_recalled),
+        status,
+        severity,
+        message
+      });
+    }
+
+    return {
+      summary: {
+        totalAlerts: alerts.length,
+        expiredCount,
+        critical7DaysCount,
+        expiringSoonCount,
+        warningWindowDays: safeWindow,
+        checkedAt: now.toISOString()
+      },
+      alerts
+    };
   }
 
   /**

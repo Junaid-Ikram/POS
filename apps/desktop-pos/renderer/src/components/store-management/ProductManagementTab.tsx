@@ -17,14 +17,21 @@ import {
   Check,
   Scale,
   Tag,
-  FileSpreadsheet
+  FileSpreadsheet,
+  Printer,
+  Calendar
 } from 'lucide-react';
 import { POSBridge } from '../../api/pos-bridge.ts';
 import { EntitlementService } from '../../services/entitlement.ts';
 import { Money } from '../../../../../../packages/domain/src/money.ts';
+import {
+  generateValidEan13Barcode,
+  renderBarcodeSvgMarkup
+} from '../../../../../../packages/domain/src/barcode-svg.ts';
 import { useBarcodeScannerGun } from '../../hooks/useBarcodeScannerGun.ts';
 import { BulkBarcodeScanModal } from './BulkBarcodeScanModal.tsx';
 import { BulkFileImportModal } from './BulkFileImportModal.tsx';
+import { BarcodeStickerPrintModal, type StickerProductInput } from './BarcodeStickerPrintModal.tsx';
 import {
   BOUTIQUE_FABRICS,
   ColorSwatch,
@@ -68,11 +75,15 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
   const [quickScanInput, setQuickScanInput] = useState('');
   const [quickScanNotice, setQuickScanNotice] = useState<string | null>(null);
 
-  // Edit / Add Modal + Bulk Scanner & Bulk File Import Modals
+  // Edit / Add Modal + Bulk Scanner & Bulk File Import + Barcode Sticker Print Modals
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isBulkScanOpen, setIsBulkScanOpen] = useState(false);
   const [bulkScanSeedBarcode, setBulkScanSeedBarcode] = useState<string | null>(null);
   const [isBulkImportOpen, setIsBulkImportOpen] = useState(false);
+  const [stickerModalProducts, setStickerModalProducts] = useState<StickerProductInput[] | null>(null);
+  const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
+  const [generatingRowId, setGeneratingRowId] = useState<string | null>(null);
+  const [storeDisplayName, setStoreDisplayName] = useState<string>('');
   const [editingProduct, setEditingProduct] = useState<any | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -132,6 +143,7 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
 
   // Grocery & General Retail fields
   const [isWeighingScale, setIsWeighingScale] = useState(false);
+  const [trackProductExpiry, setTrackProductExpiry] = useState<boolean>(false);
   const [wholesalePriceRupees, setWholesalePriceRupees] = useState<number>(0);
   const [serialTrackingEnabled, setSerialTrackingEnabled] = useState<boolean>(false);
   const [warrantyDays, setWarrantyDays] = useState<number>(0);
@@ -148,7 +160,7 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
   const loadData = async () => {
     setIsLoading(true);
     try {
-      const [prods, cats, brds, txs] = await Promise.all([
+      const [prods, cats, brds, txs, st] = await Promise.all([
         POSBridge.products.listAll({
           storeId: activeStoreId,
           search: searchQuery,
@@ -157,9 +169,16 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
         }),
         (POSBridge.products.getCategories as any)(activeStoreId),
         (POSBridge.products.getBrands as any)(activeStoreId),
-        (POSBridge.products.getTaxRates as any)(activeStoreId)
+        (POSBridge.products.getTaxRates as any)(activeStoreId),
+        POSBridge.settings.get(activeStoreId).catch(() => null)
       ]);
       setProducts(prods);
+      setSelectedProductIds((prev) => {
+        if (prev.length === 0) return prev;
+        const valid = new Set(prods.map((p: any) => p.id));
+        return prev.filter((id) => valid.has(id));
+      });
+      if (st?.name) setStoreDisplayName(st.name);
       setCategories(cats);
       setBrands(brds);
       setTaxRates(txs);
@@ -230,7 +249,7 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
 
   // Hands-free USB / Bluetooth HID barcode gun listener on Product Management screen
   useBarcodeScannerGun({
-    enabled: !isModalOpen && !isBulkScanOpen && !isBulkImportOpen,
+    enabled: !isModalOpen && !isBulkScanOpen && !isBulkImportOpen && !stickerModalProducts,
     interceptHardwareBurstInInputs: false,
     onScan: (scannedCode) => {
       routeScannedBarcodeInProductMgmt(scannedCode);
@@ -245,7 +264,68 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
   };
 
   const generateRandomBarcode = () => {
-    return `8964${Math.floor(10000000 + Math.random() * 90000000).toString().slice(0, 8)}`;
+    return generateValidEan13Barcode('8964');
+  };
+
+  const handleRequestUniqueBarcode = async () => {
+    try {
+      const res = await POSBridge.products.generateBarcode(activeStoreId);
+      if (res?.success && res.barcode) {
+        setBarcode(res.barcode);
+        return;
+      }
+    } catch {
+      /* fallback */
+    }
+    setBarcode(generateRandomBarcode());
+  };
+
+  const handleAssignBarcodeOnRow = async (p: any) => {
+    setGeneratingRowId(p.id);
+    try {
+      const res = await POSBridge.products.assignGeneratedBarcode(p.id, activeStoreId);
+      if (res?.success && res.barcode) {
+        setQuickScanNotice(`Generated & linked unique EAN-13 barcode ${res.barcode} for "${p.name}".`);
+        setTimeout(() => setQuickScanNotice(null), 4000);
+        await loadData();
+      }
+    } finally {
+      setGeneratingRowId(null);
+    }
+  };
+
+  type SellingWeightMode = 'UNIT' | '1KG' | '500G' | 'CUSTOM_WEIGHT';
+  const currentWeightMode: SellingWeightMode = isWeighingScale
+    ? 'CUSTOM_WEIGHT'
+    : unit === 'KG'
+      ? '1KG'
+      : unit === '500G'
+        ? '500G'
+        : 'UNIT';
+
+  const handleSelectWeightMode = (mode: SellingWeightMode) => {
+    if (mode === 'UNIT') {
+      setUnit('PIECE');
+      setIsWeighingScale(false);
+    } else if (mode === '1KG') {
+      setUnit('KG');
+      setIsWeighingScale(false);
+    } else if (mode === '500G') {
+      setUnit('500G');
+      setIsWeighingScale(false);
+    } else {
+      setUnit('KG');
+      setIsWeighingScale(true);
+    }
+  };
+
+  const formatProductUnitBadge = (p: any): string => {
+    if (p.isWeighingScale) return 'Custom Weight (kg)';
+    const u = String(p.unit || 'PIECE').toUpperCase();
+    if (u === 'KG') return '1 kg';
+    if (u === '500G') return '500 g';
+    if (u === 'PIECE') return 'Per Unit';
+    return u;
   };
 
   const availableSizeChoices = useMemo(() => {
@@ -365,6 +445,11 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
     setName('');
     setUrduName('');
     setBarcode(scannedBarcode || generateRandomBarcode());
+    if (!scannedBarcode) {
+      POSBridge.products.generateBarcode(activeStoreId).then((res) => {
+        if (res?.success && res.barcode) setBarcode(res.barcode);
+      }).catch(() => {});
+    }
     setSku(`SKU-${Date.now().toString().slice(-6)}`);
     setCostPriceRupees(isBoutiqueLicensed ? 1800 : 100);
     setSellingPriceRupees(isBoutiqueLicensed ? 2800 : 150);
@@ -387,15 +472,16 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
     setQuickComboQty(5);
     setPaletteColors(getAllPaletteColors(activeStoreId, products.flatMap((p) => p.variants || [])));
 
-    // Pharmacy defaults (ONLY enabled when pharmacy license is active)
+    // Pharmacy & Perishable Expiry defaults
     setIsMedicineProduct(isPharmacyLicensed);
+    setTrackProductExpiry(isPharmacyLicensed);
     setIsControlledMedicine(false);
     setGenericFormula('');
     setStrength('');
     setDosageForm('Tablets');
-    setBatchNumber(`B-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`);
+    setBatchNumber(`LOT-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`);
     const futureExp = new Date();
-    futureExp.setFullYear(futureExp.getFullYear() + 2);
+    futureExp.setMonth(futureExp.getMonth() + (isPharmacyLicensed ? 24 : 6));
     setExpiryDate(futureExp.toISOString().split('T')[0]);
     setRequiresPrescription(false);
     setRackLocation('');
@@ -473,9 +559,11 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
       setExistingVariantMetaMap({});
     }
 
-    // Pharmacy details ONLY if licensed
-    const isMed = isPharmacyLicensed && Boolean(p.isControlledMedicine || p.genericFormula || p.batches?.length > 0);
+    // Pharmacy details & universal perishable expiry hydration
+    const hasExistingExpiry = Boolean((p.batches && p.batches.length > 0) || p.expiryDate);
+    const isMed = isPharmacyLicensed && Boolean(p.isControlledMedicine || p.genericFormula || hasExistingExpiry);
     setIsMedicineProduct(isMed);
+    setTrackProductExpiry(isPharmacyLicensed ? isMed : hasExistingExpiry);
     setIsControlledMedicine(Boolean(p.isControlledMedicine));
     setGenericFormula(p.genericFormula || '');
     setStrength(p.strength || '');
@@ -483,10 +571,13 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
     if (p.batches && p.batches.length > 0) {
       setBatchNumber(p.batches[0].batchNumber || '');
       setExpiryDate(p.batches[0].expiryDate ? p.batches[0].expiryDate.split('T')[0] : '');
+    } else if (p.expiryDate) {
+      setBatchNumber(`LOT-${p.sku || 'ITEM'}`);
+      setExpiryDate(String(p.expiryDate).split('T')[0]);
     } else {
-      setBatchNumber(`B-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`);
+      setBatchNumber(`LOT-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`);
       const futureExp = new Date();
-      futureExp.setFullYear(futureExp.getFullYear() + 2);
+      futureExp.setMonth(futureExp.getMonth() + (isPharmacyLicensed ? 24 : 6));
       setExpiryDate(futureExp.toISOString().split('T')[0]);
     }
     setRequiresPrescription(Boolean(p.requiresPrescription || p.isControlledMedicine));
@@ -553,21 +644,29 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
 
     try {
       const effectiveMed = isPharmacyLicensed && isMedicineProduct;
+      const shouldSaveExpiryBatch = Boolean(
+        (effectiveMed || (!isPharmacyLicensed && !isBoutiqueLicensed && trackProductExpiry)) &&
+          expiryDate &&
+          expiryDate.trim()
+      );
       const effectiveInitialStock = builtVariants
         ? builtVariants.reduce((sum, v) => sum + (v.currentStock || 0), 0)
         : initialStock;
 
-      const medicineBatches = effectiveMed
+      const cleanExpiryYmd = expiryDate ? expiryDate.trim().slice(0, 10) : '';
+      const expiryBatches = shouldSaveExpiryBatch
         ? [
             {
-              id: `bat_${Date.now()}`,
-              batchNumber: batchNumber.trim() || `B-${Date.now().toString().slice(-4)}`,
-              expiryDate: expiryDate ? new Date(expiryDate).toISOString() : new Date(Date.now() + 730 * 86400000).toISOString(),
-              remainingQty: effectiveInitialStock,
+              batchNumber: batchNumber.trim() || `LOT-${cleanBaseSku}`,
+              expiryDate: cleanExpiryYmd,
+              quantity: Math.max(effectiveInitialStock, 1),
+              remainingQty: Math.max(effectiveInitialStock, 1),
               costPriceCents: costCents
             }
           ]
-        : undefined;
+        : [];
+
+      const resolvedUnit = isWeighingScale ? 'KG' : (unit || 'PIECE');
 
       const payload: any = {
         name: name.trim(),
@@ -577,15 +676,16 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
         categoryId: categoryId || undefined,
         brandId: brandId || undefined,
         taxRateId: taxRateId || undefined,
-        unit: (isGroceryLicensed && isWeighingScale ? 'KG' : unit) as any,
+        unit: resolvedUnit as any,
         costPriceCents: costCents,
         sellingPriceCents: sellCents,
         wholesalePriceCents: isGeneralRetail && wholesalePriceRupees > 0 ? Money.toCents(wholesalePriceRupees) : 0,
         lowStockThreshold,
+        currentStock: effectiveInitialStock,
         fabric: isBoutiqueLicensed ? (fabric.trim() || undefined) : undefined,
         hasVariants: Boolean(builtVariants && builtVariants.length > 0),
         variants: isBoutiqueLicensed ? (builtVariants || []) : undefined,
-        isWeighingScale: isGroceryLicensed ? isWeighingScale : false,
+        isWeighingScale: !isBoutiqueLicensed ? Boolean(isWeighingScale) : false,
         serialTrackingEnabled: isGeneralRetail ? serialTrackingEnabled : false,
         warrantyDays: isGeneralRetail && warrantyDays > 0 ? warrantyDays : 0,
         bundlePromo: isGroceryLicensed ? (bundlePromo.trim() || undefined) : undefined,
@@ -598,8 +698,9 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
         strength: effectiveMed ? strength.trim() || undefined : undefined,
         dosageForm: effectiveMed ? dosageForm : undefined,
         requiresPrescription: effectiveMed ? requiresPrescription : false,
-        hasBatches: Boolean(effectiveMed),
-        batches: medicineBatches
+        hasBatches: shouldSaveExpiryBatch,
+        batches: expiryBatches,
+        expiryDate: shouldSaveExpiryBatch ? cleanExpiryYmd : ''
       };
 
       if (editingProduct) {
@@ -610,6 +711,9 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
           storeId: activeStoreId,
           initialStock: effectiveInitialStock
         });
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('billmate:products-updated'));
       }
       setIsModalOpen(false);
       loadData();
@@ -784,6 +888,38 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
             <span>Import Excel / CSV</span>
           </button>
 
+          {products.length > 0 && (
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => {
+                const targets =
+                  selectedProductIds.length > 0
+                    ? products.filter((p) => selectedProductIds.includes(p.id))
+                    : products.slice(0, 25);
+                if (targets.length > 0) {
+                  setStickerModalProducts(targets);
+                }
+              }}
+              style={{
+                height: '38px',
+                padding: '0 13px',
+                fontSize: '12px',
+                fontWeight: 700,
+                borderColor: selectedProductIds.length > 0 ? 'rgba(99, 102, 241, 0.55)' : 'var(--border-subtle)',
+                color: selectedProductIds.length > 0 ? 'var(--accent-indigo)' : 'var(--text-primary)'
+              }}
+              title="Print barcode stickers in bulk for selected products (or current catalog view)"
+            >
+              <Printer size={15} />
+              <span>
+                {selectedProductIds.length > 0
+                  ? `Print Stickers (${selectedProductIds.length})`
+                  : 'Bulk Print Stickers'}
+              </span>
+            </button>
+          )}
+
           <label style={{
             display: 'inline-flex',
             alignItems: 'center',
@@ -824,9 +960,23 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
         <table className="data-table">
           <thead>
             <tr>
+              <th style={{ width: '36px' }}>
+                <input
+                  type="checkbox"
+                  checked={products.length > 0 && selectedProductIds.length === products.length}
+                  onChange={() => {
+                    if (selectedProductIds.length === products.length) {
+                      setSelectedProductIds([]);
+                    } else {
+                      setSelectedProductIds(products.map((p) => p.id));
+                    }
+                  }}
+                  title="Select products for bulk barcode sticker printing"
+                />
+              </th>
               <th>Product</th>
               <th>SKU / Barcode</th>
-              <th>Unit</th>
+              <th>Unit / Scale</th>
               <th style={{ textAlign: 'right' }}>Cost Price</th>
               <th style={{ textAlign: 'right' }}>Selling Price</th>
               <th style={{ textAlign: 'right' }}>Gross Margin</th>
@@ -837,13 +987,13 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
           <tbody>
             {isLoading ? (
               <tr>
-                <td colSpan={8} style={{ textAlign: 'center', padding: '48px 20px', color: 'var(--text-muted)' }}>
+                <td colSpan={9} style={{ textAlign: 'center', padding: '48px 20px', color: 'var(--text-muted)' }}>
                   Loading catalog products...
                 </td>
               </tr>
             ) : products.length === 0 ? (
               <tr>
-                <td colSpan={8} style={{ textAlign: 'center', padding: '48px 20px', color: 'var(--text-muted)' }}>
+                <td colSpan={9} style={{ textAlign: 'center', padding: '48px 20px', color: 'var(--text-muted)' }}>
                   No products found. Scan a product's barcode above or click "+ Add New Product" to start building your catalog.
                 </td>
               </tr>
@@ -858,9 +1008,22 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
                 const uniqueColors: string[] = Array.from(
                   new Set(varList.map((v) => (v.color || v.variantName?.split('/')[1]?.trim() || '')).filter(Boolean))
                 );
+                const isChecked = selectedProductIds.includes(p.id);
+                const needsGeneratedBarcode = !p.barcode || p.barcode === p.sku || String(p.barcode).startsWith('SKU-');
 
                 return (
-                  <tr key={p.id}>
+                  <tr key={p.id} style={isChecked ? { backgroundColor: 'rgba(99, 102, 241, 0.06)' } : undefined}>
+                    <td>
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={() =>
+                          setSelectedProductIds((prev) =>
+                            prev.includes(p.id) ? prev.filter((id) => id !== p.id) : [...prev, p.id]
+                          )
+                        }
+                      />
+                    </td>
                     <td style={{ minWidth: '220px' }}>
                       <div style={{ fontWeight: 700, fontSize: '13.5px', color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
                         {isMedicine ? <Pill size={14} color="var(--accent-indigo)" /> : null}
@@ -877,6 +1040,36 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
                         </div>
                       )}
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', marginTop: '4px' }}>
+                        {p.expiryDate && (
+                          <span
+                            className="mono"
+                            style={{
+                              fontSize: '10px',
+                              fontWeight: 700,
+                              padding: '1px 7px',
+                              borderRadius: '4px',
+                              backgroundColor:
+                                p.expiryStatus === 'EXPIRED'
+                                  ? 'rgba(239, 68, 68, 0.14)'
+                                  : p.expiryStatus === 'EXPIRING_CRITICAL' || p.expiryStatus === 'EXPIRING_SOON'
+                                    ? 'rgba(245, 158, 11, 0.14)'
+                                    : 'rgba(16, 185, 129, 0.12)',
+                              color:
+                                p.expiryStatus === 'EXPIRED'
+                                  ? 'var(--accent-rose)'
+                                  : p.expiryStatus === 'EXPIRING_CRITICAL' || p.expiryStatus === 'EXPIRING_SOON'
+                                    ? 'var(--accent-amber)'
+                                    : 'var(--accent-emerald)',
+                              border: '1px solid currentColor'
+                            }}
+                          >
+                            {p.expiryStatus === 'EXPIRED'
+                              ? `EXPIRED (${p.expiryDate})`
+                              : p.daysUntilExpiry !== undefined && p.daysUntilExpiry <= 30
+                                ? `Exp in ${p.daysUntilExpiry}d (${p.expiryDate})`
+                                : `Exp: ${p.expiryDate}`}
+                          </span>
+                        )}
                         {p.fabric && (
                           <span style={{
                             fontSize: '10.5px',
@@ -928,11 +1121,46 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
                     </td>
                     <td style={{ whiteSpace: 'nowrap' }}>
                       <div className="mono" style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-primary)' }}>{p.sku}</div>
-                      <div className="mono" style={{ fontSize: '10.5px', color: 'var(--text-muted)', marginTop: '2px' }}>{p.barcode}</div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '2px' }}>
+                        <span className="mono" style={{ fontSize: '10.5px', color: needsGeneratedBarcode ? 'var(--accent-amber)' : 'var(--text-muted)' }}>
+                          {p.barcode || 'No Barcode'}
+                        </span>
+                        {needsGeneratedBarcode && (
+                          <button
+                            type="button"
+                            disabled={generatingRowId === p.id}
+                            onClick={() => handleAssignBarcodeOnRow(p)}
+                            style={{
+                              background: 'none',
+                              border: '1px solid var(--border-accent)',
+                              borderRadius: '4px',
+                              padding: '1px 6px',
+                              fontSize: '10px',
+                              fontWeight: 700,
+                              color: 'var(--accent-indigo)',
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '3px'
+                            }}
+                            title="Generate and link a unique 13-digit EAN-13 barcode for this loose/unbarcoded item"
+                          >
+                            <Zap size={10} />
+                            <span>{generatingRowId === p.id ? '...' : 'Generate'}</span>
+                          </button>
+                        )}
+                      </div>
                     </td>
                     <td style={{ whiteSpace: 'nowrap' }}>
-                      <span className="badge" style={{ backgroundColor: 'var(--bg-surface-elevated)', color: 'var(--text-secondary)', border: '1px solid var(--border-subtle)' }}>
-                        {p.unit}
+                      <span
+                        className="badge"
+                        style={{
+                          backgroundColor: p.isWeighingScale ? 'rgba(16, 185, 129, 0.12)' : 'var(--bg-surface-elevated)',
+                          color: p.isWeighingScale ? 'var(--accent-emerald)' : 'var(--text-secondary)',
+                          border: `1px solid ${p.isWeighingScale ? 'rgba(16, 185, 129, 0.35)' : 'var(--border-subtle)'}`
+                        }}
+                      >
+                        {formatProductUnitBadge(p)}
                       </span>
                     </td>
                     <td className="mono" style={{ textAlign: 'right', whiteSpace: 'nowrap', color: 'var(--text-secondary)', fontWeight: 600 }}>
@@ -940,6 +1168,7 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
                     </td>
                     <td className="mono" style={{ textAlign: 'right', whiteSpace: 'nowrap', fontWeight: 700, color: 'var(--price-text)' }}>
                       {Money.formatPKR(p.sellingPriceCents)}
+                      {p.isWeighingScale ? <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}> /kg</span> : ''}
                     </td>
                     <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                       <span className="mono" style={{ color: Number(margin) > 20 ? 'var(--accent-emerald)' : 'var(--accent-amber)', fontWeight: 700, fontSize: '12px' }}>
@@ -948,19 +1177,33 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
                     </td>
                     <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
                       <span className={`badge ${p.currentStock <= 0 ? 'badge-danger' : isLow ? 'badge-warning' : 'badge-success'}`}>
-                        {p.currentStock <= 0 ? 'OUT OF STOCK' : `${p.currentStock} IN STOCK`}
+                        {p.currentStock <= 0
+                          ? 'OUT OF STOCK'
+                          : `${p.currentStock} ${p.isWeighingScale || String(p.unit).toUpperCase() === 'KG' ? 'kg' : 'IN STOCK'}`}
                       </span>
                     </td>
                     <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                      <button
-                        type="button"
-                        className="btn-secondary"
-                        style={{ padding: '6px 12px', fontSize: '11.5px' }}
-                        onClick={() => handleOpenEdit(p)}
-                      >
-                        <Edit size={13} />
-                        <span>Edit</span>
-                      </button>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          style={{ padding: '6px 10px', fontSize: '11.5px' }}
+                          title="Print barcode sticker(s) for this product"
+                          onClick={() => setStickerModalProducts([p])}
+                        >
+                          <Printer size={13} />
+                          <span>Sticker</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          style={{ padding: '6px 12px', fontSize: '11.5px' }}
+                          onClick={() => handleOpenEdit(p)}
+                        >
+                          <Edit size={13} />
+                          <span>Edit</span>
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );
@@ -1080,7 +1323,7 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
                     <label className="form-label" style={{ margin: 0 }}>Barcode *</label>
                     <button
                       type="button"
-                      onClick={() => setBarcode(generateRandomBarcode())}
+                      onClick={handleRequestUniqueBarcode}
                       style={{
                         background: 'none',
                         border: 'none',
@@ -1093,19 +1336,50 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
                         alignItems: 'center',
                         gap: '4px'
                       }}
-                      title="Generate local EAN-13 compatible barcode"
+                      title="Generate unique checksum-valid 13-digit EAN-13 barcode for loose/unbarcoded items"
                     >
-                      <Zap size={11} /> Auto-Generate
+                      <Zap size={11} /> Generate Unique Barcode
                     </button>
                   </div>
                   <input
                     type="text"
                     required
-                    placeholder="Point scanner gun here"
+                    placeholder="Scan or click Generate Unique Barcode"
                     className="form-input mono"
                     value={barcode}
                     onChange={(e) => setBarcode(e.target.value)}
                   />
+                  {barcode && barcode.trim().length >= 4 && (
+                    <div
+                      style={{
+                        marginTop: '6px',
+                        padding: '4px 8px',
+                        borderRadius: '6px',
+                        backgroundColor: '#ffffff',
+                        border: '1px solid var(--border-subtle)',
+                        height: '38px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center'
+                      }}
+                      title="Live scannable barcode preview"
+                      dangerouslySetInnerHTML={{
+                        __html: (() => {
+                          try {
+                            return renderBarcodeSvgMarkup(barcode.trim(), {
+                              height: 20,
+                              moduleWidth: 1.2,
+                              quietZoneModules: 6,
+                              showText: true,
+                              fontSize: 8
+                            });
+                          } catch {
+                            return '';
+                          }
+                        })()
+                      }}
+                    />
+                  )}
                 </div>
 
                 <div className="form-group">
@@ -1181,14 +1455,85 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
                 </div>
               </div>
 
+              {/* Selling Unit & Weight Scale Selector (Crystal-Clear Quantity vs Weight Modes) */}
+              {!isBoutiqueLicensed && (
+                <div
+                  style={{
+                    marginBottom: '14px',
+                    padding: '12px 14px',
+                    borderRadius: '10px',
+                    backgroundColor: 'var(--bg-surface-elevated)',
+                    border: '1px solid var(--border-subtle)'
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap', gap: '6px' }}>
+                    <label className="form-label" style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                      <Scale size={13} color="var(--accent-emerald)" />
+                      <span>Selling Unit / Weight Scale</span>
+                    </label>
+                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                      {currentWeightMode === 'CUSTOM_WEIGHT'
+                        ? 'Loose item sold by custom weight at checkout (e.g. 250g, 750g, 1.5kg, or by PKR amount)'
+                        : currentWeightMode === '1KG'
+                          ? 'Fixed 1 kg pack or unit'
+                          : currentWeightMode === '500G'
+                            ? 'Fixed 500 g pack or portion'
+                            : 'Standard countable unit / item'}
+                    </span>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px' }}>
+                    {(
+                      [
+                        { id: 'UNIT', title: 'Per Unit / Piece', sub: 'Countable item' },
+                        { id: '1KG', title: '1 kg', sub: 'Fixed 1 kg pack' },
+                        { id: '500G', title: '500 g', sub: 'Fixed 500 g pack' },
+                        { id: 'CUSTOM_WEIGHT', title: 'Custom Weight', sub: 'Loose / Scale (kg/g)' }
+                      ] as Array<{ id: SellingWeightMode; title: string; sub: string }>
+                    ).map((opt) => {
+                      const active = currentWeightMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => handleSelectWeightMode(opt.id)}
+                          style={{
+                            padding: '8px 10px',
+                            borderRadius: '8px',
+                            textAlign: 'left',
+                            cursor: 'pointer',
+                            border: active ? '2px solid var(--accent-indigo)' : '1px solid var(--border-subtle)',
+                            backgroundColor: active ? 'var(--accent-soft)' : 'var(--bg-card)',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '2px'
+                          }}
+                        >
+                          <div style={{ fontSize: '12px', fontWeight: 800, color: active ? 'var(--text-primary)' : 'var(--text-secondary)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <span>{opt.title}</span>
+                            {active && <Check size={12} color="var(--accent-indigo)" />}
+                          </div>
+                          <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>{opt.sub}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* Pricing, Stock & Tax Rate */}
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1.15fr', gap: '12px' }}>
                 <div className="form-group">
-                  <label className="form-label">Cost Price (PKR) *</label>
+                  <label className="form-label">
+                    {currentWeightMode === 'CUSTOM_WEIGHT' || currentWeightMode === '1KG'
+                      ? 'Cost Price (per 1 kg) *'
+                      : currentWeightMode === '500G'
+                        ? 'Cost Price (per 500 g) *'
+                        : 'Cost Price (PKR) *'}
+                  </label>
                   <input
                     type="number"
                     min="0"
-                    step="1"
+                    step="any"
                     required
                     className="form-input mono"
                     value={costPriceRupees}
@@ -1197,11 +1542,17 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
                 </div>
 
                 <div className="form-group">
-                  <label className="form-label">Selling Price (PKR) *</label>
+                  <label className="form-label">
+                    {currentWeightMode === 'CUSTOM_WEIGHT' || currentWeightMode === '1KG'
+                      ? 'Selling Price (per 1 kg) *'
+                      : currentWeightMode === '500G'
+                        ? 'Selling Price (per 500 g) *'
+                        : 'Selling Price (PKR) *'}
+                  </label>
                   <input
                     type="number"
                     min="0"
-                    step="1"
+                    step="any"
                     required
                     className="form-input mono"
                     style={{ fontWeight: 700, color: 'var(--price-text)' }}
@@ -1212,7 +1563,15 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
 
                 <div className="form-group">
                   <label className="form-label">
-                    {isBoutiqueLicensed && useVariantMatrix ? 'Matrix Stock' : 'Stock Quantity *'}
+                    {isBoutiqueLicensed && useVariantMatrix
+                      ? 'Matrix Stock'
+                      : currentWeightMode === 'CUSTOM_WEIGHT'
+                        ? 'Total Loose Stock (kg) *'
+                        : currentWeightMode === '1KG'
+                          ? 'Stock (1 kg packs) *'
+                          : currentWeightMode === '500G'
+                            ? 'Stock (500 g packs) *'
+                            : 'Stock Quantity *'}
                   </label>
                   {isBoutiqueLicensed && useVariantMatrix ? (
                     <div
@@ -1235,6 +1594,7 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
                     <input
                       type="number"
                       min="0"
+                      step={currentWeightMode === 'CUSTOM_WEIGHT' ? '0.001' : '1'}
                       required
                       className="form-input mono"
                       value={initialStock}
@@ -1843,18 +2203,73 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
               )}
 
               {/* ========================================================================
-                  GROCERY & MART LICENSE ONLY: Scale KG, Bundle Promos & Bulk Tiers
+                  PERISHABLE EXPIRY TRACKING (Grocery, Supermarket, Restaurant & Retail)
+                  ======================================================================== */}
+              {!isPharmacyLicensed && !isBoutiqueLicensed && (
+                <div
+                  style={{
+                    marginBottom: '14px',
+                    padding: '12px 14px',
+                    borderRadius: '10px',
+                    border: '1px solid rgba(245, 158, 11, 0.32)',
+                    backgroundColor: 'rgba(245, 158, 11, 0.05)'
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', cursor: 'pointer', margin: 0 }}>
+                      <input
+                        type="checkbox"
+                        checked={trackProductExpiry}
+                        onChange={(e) => setTrackProductExpiry(e.target.checked)}
+                      />
+                      <span style={{ fontSize: '12.5px', fontWeight: 700, color: 'var(--text-primary)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                        <Calendar size={14} color="var(--accent-amber)" />
+                        <span>Track Product Expiry Date &amp; Expiry Notifications</span>
+                      </span>
+                    </label>
+                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                      Triggers automatic header bell alerts &amp; blocks expired checkout
+                    </span>
+                  </div>
+
+                  {trackProductExpiry && (
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginTop: '10px' }}>
+                      <div className="form-group" style={{ margin: 0 }}>
+                        <label className="form-label" style={{ fontSize: '11px' }}>Expiry Date *</label>
+                        <input
+                          type="date"
+                          required={trackProductExpiry}
+                          className="form-input mono"
+                          style={{ fontSize: '12px' }}
+                          value={expiryDate}
+                          onChange={(e) => setExpiryDate(e.target.value)}
+                        />
+                      </div>
+                      <div className="form-group" style={{ margin: 0 }}>
+                        <label className="form-label" style={{ fontSize: '11px' }}>Batch / Lot Number (Optional)</label>
+                        <input
+                          type="text"
+                          placeholder="e.g. LOT-2026-01"
+                          className="form-input mono"
+                          style={{ fontSize: '12px' }}
+                          value={batchNumber}
+                          onChange={(e) => setBatchNumber(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* ========================================================================
+                  GROCERY & MART LICENSE ONLY: Bundle Promos & Bulk Tiers
                   ======================================================================== */}
               {isGroceryLicensed && (
                 <div style={{ marginBottom: '14px', padding: '14px', border: '1px solid rgba(16, 185, 129, 0.3)', borderRadius: '10px', backgroundColor: 'rgba(16, 185, 129, 0.05)' }}>
                   <div style={{ fontSize: '12.5px', fontWeight: 700, color: 'var(--accent-emerald)', marginBottom: '10px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <Scale size={14} /> Grocery Scale, Bundle Promos & Bulk Tiers
+                    <Tag size={14} /> Multi-Buy Bundle Promos &amp; Bulk Quantity Tiers (Optional)
                   </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px', alignItems: 'end' }}>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', cursor: 'pointer', paddingBottom: '8px' }}>
-                      <input type="checkbox" checked={isWeighingScale} onChange={(e) => setIsWeighingScale(e.target.checked)} />
-                      <span>Sold by Scale Weight (KG)</span>
-                    </label>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', alignItems: 'end' }}>
                     <div className="form-group" style={{ margin: 0 }}>
                       <label className="form-label" style={{ fontSize: '11px' }}>Bundle Promo (Qty:TotalPKR)</label>
                       <input type="text" placeholder="e.g. 3:400" className="form-input mono" style={{ fontSize: '12px' }} value={bundlePromo} onChange={(e) => setBundlePromo(e.target.value)} />
@@ -1892,13 +2307,41 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
                 </div>
               )}
 
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '18px', paddingTop: '14px', borderTop: '1px solid var(--border-subtle)' }}>
-                <button type="button" className="btn-secondary" onClick={() => setIsModalOpen(false)}>
-                  Cancel
-                </button>
-                <button type="submit" className="btn-primary" style={{ padding: '9px 22px', fontWeight: 700 }}>
-                  {editingProduct ? 'Update Product' : 'Save Product'}
-                </button>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', marginTop: '18px', paddingTop: '14px', borderTop: '1px solid var(--border-subtle)', flexWrap: 'wrap' }}>
+                <div>
+                  {editingProduct && (
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => {
+                        setIsModalOpen(false);
+                        setStickerModalProducts([
+                          {
+                            id: editingProduct.id,
+                            name: name.trim() || editingProduct.name,
+                            sku: sku.trim() || editingProduct.sku,
+                            barcode: barcode.trim() || editingProduct.barcode,
+                            sellingPriceCents: Money.toCents(sellingPriceRupees),
+                            unit: isWeighingScale ? 'KG' : unit,
+                            isWeighingScale,
+                            currentStock: initialStock
+                          }
+                        ]);
+                      }}
+                    >
+                      <Printer size={14} />
+                      <span>Print Barcode Sticker</span>
+                    </button>
+                  )}
+                </div>
+                <div style={{ display: 'flex', gap: '10px' }}>
+                  <button type="button" className="btn-secondary" onClick={() => setIsModalOpen(false)}>
+                    Cancel
+                  </button>
+                  <button type="submit" className="btn-primary" style={{ padding: '9px 22px', fontWeight: 700 }}>
+                    {editingProduct ? 'Update Product' : 'Save Product'}
+                  </button>
+                </div>
               </div>
             </form>
           </div>
@@ -1940,6 +2383,18 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
             : 'GENERAL_RETAIL'
         }
         onImported={() => {
+          loadData();
+        }}
+      />
+
+      {/* Individual & Bulk Thermal Barcode Sticker Print Modal */}
+      <BarcodeStickerPrintModal
+        isOpen={Boolean(stickerModalProducts && stickerModalProducts.length > 0)}
+        products={stickerModalProducts || []}
+        storeId={activeStoreId}
+        storeName={storeDisplayName}
+        onClose={() => setStickerModalProducts(null)}
+        onProductBarcodeUpdated={() => {
           loadData();
         }}
       />

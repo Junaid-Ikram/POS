@@ -19,6 +19,21 @@ import {
   type BulkImportCommitOptions,
   type BulkImportCommitResult
 } from '../services/bulk-product-import.ts';
+import { generateValidEan13Barcode } from '../../../domain/src/barcode-svg.ts';
+
+function computeCalendarDayDiff(expiryDateStr: string, referenceNow: Date = new Date()): number {
+  const trimmed = String(expiryDateStr || '').trim();
+  const ymdMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  const todayStart = new Date(referenceNow.getFullYear(), referenceNow.getMonth(), referenceNow.getDate());
+  if (ymdMatch) {
+    const expLocal = new Date(Number(ymdMatch[1]), Number(ymdMatch[2]) - 1, Number(ymdMatch[3]));
+    return Math.round((expLocal.getTime() - todayStart.getTime()) / (1000 * 60 * 60 * 24));
+  }
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return 9999;
+  const expDay = new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate());
+  return Math.round((expDay.getTime() - todayStart.getTime()) / (1000 * 60 * 60 * 24));
+}
 
 export class ProductRepository {
   private db: DatabaseSync;
@@ -265,6 +280,20 @@ export class ProductRepository {
 
     const bundlePromoJson = dto.bundlePromo ? JSON.stringify(dto.bundlePromo) : null;
     const bulkTierJson = dto.bulkTier ? JSON.stringify(dto.bulkTier) : null;
+    const incomingBatches: Array<{ batchNumber?: string; expiryDate: string; quantity?: number; costPriceCents?: number }> =
+      Array.isArray((dto as any).batches) && (dto as any).batches.length > 0
+        ? (dto as any).batches.filter((b: any) => b && String(b.expiryDate || '').trim())
+        : (dto as any).expiryDate && String((dto as any).expiryDate).trim()
+          ? [
+              {
+                batchNumber: (dto as any).batchNumber || `LOT-${finalSku}`,
+                expiryDate: String((dto as any).expiryDate).trim(),
+                quantity: dto.initialStock,
+                costPriceCents: dto.costPriceCents
+              }
+            ]
+          : [];
+    const hasBatches = Boolean(dto.hasBatches || incomingBatches.length > 0);
 
     this.db.prepare(`
       INSERT INTO products (
@@ -291,7 +320,7 @@ export class ProductRepository {
       dto.wholesalePriceCents ?? null,
       dto.minPriceCents ?? null,
       hasVariants ? 1 : 0,
-      dto.hasBatches ? 1 : 0,
+      hasBatches ? 1 : 0,
       dto.isWeighingScale ? 1 : 0,
       dto.isControlledMedicine ? 1 : 0,
       dto.requiresPrescription ? 1 : 0,
@@ -404,6 +433,61 @@ export class ProductRepository {
         validUser,
         now
       );
+    }
+
+    // Persist expiry/batch tracking records into product_batches so expiry alerts & FEFO checkout work immediately
+    if (incomingBatches.length > 0) {
+      for (let bIdx = 0; bIdx < incomingBatches.length; bIdx++) {
+        const b = incomingBatches[bIdx];
+        const batchId = `batch_${crypto.randomUUID().replace(/-/g, '').substring(0, 16)}`;
+        const batchNumber = String(b.batchNumber || `LOT-${finalSku}-${bIdx + 1}`).trim();
+        const expiryDate = String(b.expiryDate).trim();
+        const qtyRaw = b.quantity !== undefined ? Number(b.quantity) : initialStock;
+        const batchQty = Math.max(qtyRaw > 0 ? qtyRaw : (initialStock > 0 ? initialStock : 1), 0);
+        const batchCost = b.costPriceCents !== undefined ? Number(b.costPriceCents) : (dto.costPriceCents || 0);
+
+        this.db.prepare(`
+          INSERT INTO product_batches (
+            id, product_id, variant_id, batch_number, expiry_date, cost_price_cents,
+            initial_qty, remaining_qty, is_recalled, created_at, updated_at
+          ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, 0, ?, ?)
+        `).run(
+          batchId,
+          id,
+          batchNumber,
+          expiryDate,
+          batchCost,
+          batchQty,
+          batchQty,
+          now,
+          now
+        );
+
+        this.db.prepare(`
+          INSERT INTO sync_outbox (id, entity_type, entity_id, change_type, payload_json, status, attempts, last_error, created_at, updated_at)
+          VALUES (?, 'PRODUCT_BATCH', ?, ?, ?, ?, 0, NULL, ?, ?)
+        `).run(
+          `sync_${crypto.randomUUID().replace(/-/g, '').substring(0, 16)}`,
+          batchId,
+          SyncChangeType.INSERT,
+          JSON.stringify({
+            id: batchId,
+            productId: id,
+            variantId: null,
+            batchNumber,
+            expiryDate,
+            costPriceCents: batchCost,
+            initialQty: batchQty,
+            remainingQty: batchQty,
+            isRecalled: false,
+            createdAt: now,
+            updatedAt: now
+          }),
+          SyncStatus.PENDING,
+          now,
+          now
+        );
+      }
     }
 
     const createdProduct = this.getById(id)!;
@@ -598,6 +682,127 @@ export class ProductRepository {
       this.db.prepare('UPDATE products SET has_variants = ?, updated_at = ? WHERE id = ?').run(nextHasVariants ? 1 : 0, now, id);
       if (nextHasVariants) {
         this.recomputeParentVariantStock(id, existing.store_id, now);
+      }
+    }
+
+    // Sync direct stock quantity update if initialStock / currentStock was explicitly edited on non-variant product
+    const explicitStockEdit = (dto as any).currentStock !== undefined ? Number((dto as any).currentStock) : (dto as any).initialStock !== undefined ? Number((dto as any).initialStock) : undefined;
+    if (explicitStockEdit !== undefined && Number.isFinite(explicitStockEdit) && !existing.has_variants && !(dto.variants && dto.variants.length > 0)) {
+      const clampedStock = Math.max(0, explicitStockEdit);
+      const parentInv = this.db.prepare(
+        'SELECT id FROM inventory_levels WHERE store_id = ? AND product_id = ? AND variant_id IS NULL'
+      ).get(existing.store_id, id) as any;
+      if (parentInv) {
+        this.db.prepare('UPDATE inventory_levels SET current_stock = ?, updated_at = ? WHERE id = ?').run(clampedStock, now, parentInv.id);
+      } else {
+        this.db.prepare(`
+          INSERT INTO inventory_levels (id, store_id, product_id, variant_id, current_stock, reorder_point, reorder_qty, updated_at)
+          VALUES (?, ?, ?, NULL, ?, 10, 20, ?)
+        `).run(`inv_${crypto.randomUUID().replace(/-/g, '').substring(0, 16)}`, existing.store_id, id, clampedStock, now);
+      }
+    }
+
+    // Sync expiry / batch updates when batches or expiryDate are provided on product edit
+    const rawUpdateBatches: any[] | undefined = Array.isArray((dto as any).batches)
+      ? (dto as any).batches
+      : (dto as any).expiryDate !== undefined
+        ? (String((dto as any).expiryDate || '').trim()
+            ? [
+                {
+                  batchNumber: (dto as any).batchNumber || `LOT-${(dto.sku || existing.sku || 'ITEM').trim()}`,
+                  expiryDate: String((dto as any).expiryDate).trim()
+                }
+              ]
+            : [])
+        : undefined;
+
+    if (rawUpdateBatches !== undefined || (dto as any).hasBatches !== undefined) {
+      const validBatches = (rawUpdateBatches || []).filter((b: any) => b && String(b.expiryDate || '').trim());
+      if ((dto as any).hasBatches === false || (rawUpdateBatches !== undefined && validBatches.length === 0)) {
+        this.db.prepare('UPDATE products SET has_batches = 0, updated_at = ? WHERE id = ?').run(now, id);
+        this.db.prepare('UPDATE product_batches SET remaining_qty = 0, updated_at = ? WHERE product_id = ?').run(now, id);
+      } else if (validBatches.length > 0) {
+        this.db.prepare('UPDATE products SET has_batches = 1, updated_at = ? WHERE id = ?').run(now, id);
+        const liveStockRow = this.db.prepare(
+          'SELECT current_stock FROM inventory_levels WHERE store_id = ? AND product_id = ? AND variant_id IS NULL'
+        ).get(existing.store_id, id) as any;
+        const currentLiveStock = Math.max(Number(liveStockRow?.current_stock ?? 1), 1);
+
+        const existingBatches = this.db.prepare(
+          'SELECT * FROM product_batches WHERE product_id = ? ORDER BY remaining_qty DESC, expiry_date ASC'
+        ).all(id) as any[];
+
+        const primaryIncoming = validBatches[0];
+        const cleanExp = String(primaryIncoming.expiryDate).trim();
+        const cleanLot = String(primaryIncoming.batchNumber || existingBatches[0]?.batch_number || `LOT-${(dto.sku || existing.sku || 'ITEM').trim()}`).trim();
+        const batchCost = Number(primaryIncoming.costPriceCents ?? dto.costPriceCents ?? existing.cost_price_cents ?? 0);
+        const batchQty = Math.max(Number(primaryIncoming.quantity ?? primaryIncoming.remainingQty ?? currentLiveStock), 1);
+
+        if (existingBatches.length > 0) {
+          const targetBatch = existingBatches[0];
+          this.db.prepare(`
+            UPDATE product_batches
+            SET batch_number = ?, expiry_date = ?, cost_price_cents = ?, remaining_qty = ?, updated_at = ?
+            WHERE id = ?
+          `).run(cleanLot, cleanExp, batchCost, batchQty, now, targetBatch.id);
+
+          this.db.prepare(`
+            INSERT INTO sync_outbox (id, entity_type, entity_id, change_type, payload_json, status, attempts, last_error, created_at, updated_at)
+            VALUES (?, 'PRODUCT_BATCH', ?, ?, ?, ?, 0, NULL, ?, ?)
+          `).run(
+            `sync_${crypto.randomUUID().replace(/-/g, '').substring(0, 16)}`,
+            targetBatch.id,
+            SyncChangeType.UPDATE,
+            JSON.stringify({
+              id: targetBatch.id,
+              productId: id,
+              variantId: null,
+              batchNumber: cleanLot,
+              expiryDate: cleanExp,
+              costPriceCents: batchCost,
+              initialQty: targetBatch.initial_qty || batchQty,
+              remainingQty: batchQty,
+              isRecalled: Boolean(targetBatch.is_recalled),
+              updatedAt: now
+            }),
+            SyncStatus.PENDING,
+            now,
+            now
+          );
+        } else {
+          const newBatchId = `batch_${crypto.randomUUID().replace(/-/g, '').substring(0, 16)}`;
+          this.db.prepare(`
+            INSERT INTO product_batches (
+              id, product_id, variant_id, batch_number, expiry_date, cost_price_cents,
+              initial_qty, remaining_qty, is_recalled, created_at, updated_at
+            ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, 0, ?, ?)
+          `).run(newBatchId, id, cleanLot, cleanExp, batchCost, batchQty, batchQty, now, now);
+
+          this.db.prepare(`
+            INSERT INTO sync_outbox (id, entity_type, entity_id, change_type, payload_json, status, attempts, last_error, created_at, updated_at)
+            VALUES (?, 'PRODUCT_BATCH', ?, ?, ?, ?, 0, NULL, ?, ?)
+          `).run(
+            `sync_${crypto.randomUUID().replace(/-/g, '').substring(0, 16)}`,
+            newBatchId,
+            SyncChangeType.INSERT,
+            JSON.stringify({
+              id: newBatchId,
+              productId: id,
+              variantId: null,
+              batchNumber: cleanLot,
+              expiryDate: cleanExp,
+              costPriceCents: batchCost,
+              initialQty: batchQty,
+              remainingQty: batchQty,
+              isRecalled: false,
+              createdAt: now,
+              updatedAt: now
+            }),
+            SyncStatus.PENDING,
+            now,
+            now
+          );
+        }
       }
     }
 
@@ -1128,13 +1333,76 @@ export class ProductRepository {
   }
 
   public generateBarcode(prefix: string = '8964'): string {
-    const randomDigits = Math.floor(10000000 + Math.random() * 90000000).toString();
-    return `${prefix}${randomDigits.slice(0, 8)}`;
+    return generateValidEan13Barcode(prefix);
+  }
+
+  /**
+   * Generates a guaranteed-unique, checksum-valid 13-digit EAN-13 barcode
+   * verified against all existing products, SKUs, secondary barcodes, and product variants.
+   */
+  public generateUniqueBarcode(storeId?: string, prefix: string = '8964'): string {
+    const checkProdStmt = this.db.prepare(
+      `SELECT 1 FROM products WHERE barcode = ? OR sku = ? OR (additional_barcodes_json IS NOT NULL AND additional_barcodes_json LIKE ?) LIMIT 1`
+    );
+    const checkVarStmt = this.db.prepare(
+      `SELECT 1 FROM product_variants WHERE barcode = ? OR sku = ? LIMIT 1`
+    );
+
+    for (let attempt = 0; attempt < 60; attempt++) {
+      const candidate = generateValidEan13Barcode(prefix);
+      const prodHit = checkProdStmt.get(candidate, candidate, `%"${candidate}"%`);
+      if (prodHit) continue;
+      const varHit = checkVarStmt.get(candidate, candidate);
+      if (varHit) continue;
+      return candidate;
+    }
+
+    // High-entropy fallback with timestamp suffix + check digit
+    const fallbackSeed = `${Date.now()}${Math.floor(100 + Math.random() * 900)}`.slice(-8);
+    return generateValidEan13Barcode(prefix, fallbackSeed);
+  }
+
+  /**
+   * Generates a unique 13-digit EAN-13 barcode on demand and immediately links & persists it to an existing product.
+   */
+  public assignGeneratedBarcodeToProduct(productId: string, storeId?: string): ProductLookupResult {
+    const existing = this.db.prepare('SELECT * FROM products WHERE id = ?').get(productId) as any;
+    if (!existing) {
+      throw new Error(`Product not found for ID: ${productId}`);
+    }
+    const newBarcode = this.generateUniqueBarcode(storeId || existing.store_id);
+    const now = new Date().toISOString();
+    this.db.prepare('UPDATE products SET barcode = ?, updated_at = ? WHERE id = ?').run(newBarcode, now, productId);
+
+    const enriched = this.getById(productId)!;
+    this.db.prepare(`
+      INSERT INTO sync_outbox (id, entity_type, entity_id, change_type, payload_json, status, attempts, last_error, created_at, updated_at)
+      VALUES (?, 'PRODUCT', ?, ?, ?, ?, 0, NULL, ?, ?)
+    `).run(
+      `sync_${crypto.randomUUID().replace(/-/g, '').substring(0, 16)}`,
+      productId,
+      SyncChangeType.UPDATE,
+      JSON.stringify({
+        ...enriched,
+        id: productId,
+        storeId: existing.store_id,
+        barcode: newBarcode,
+        updatedAt: now
+      }),
+      SyncStatus.PENDING,
+      now,
+      now
+    );
+
+    return enriched;
   }
 
   private enrichProductRow(row: any): ProductLookupResult {
     let batches: any[] | undefined = undefined;
     let variants: any[] | undefined = undefined;
+    let earliestExpiryDate: string | undefined = undefined;
+    let daysUntilExpiry: number | undefined = undefined;
+    let expiryStatus: 'EXPIRED' | 'EXPIRING_CRITICAL' | 'EXPIRING_SOON' | 'HEALTHY' | undefined = undefined;
 
     if (row.has_batches) {
       batches = (this.db.prepare(`
@@ -1144,6 +1412,20 @@ export class ProductRepository {
         WHERE product_id = ? AND remaining_qty > 0
         ORDER BY expiry_date ASC
       `).all(row.id) as any[]);
+
+      if (batches.length > 0 && batches[0].expiryDate) {
+        earliestExpiryDate = batches[0].expiryDate;
+        daysUntilExpiry = computeCalendarDayDiff(batches[0].expiryDate);
+        if (daysUntilExpiry <= 0) {
+          expiryStatus = 'EXPIRED';
+        } else if (daysUntilExpiry <= 7) {
+          expiryStatus = 'EXPIRING_CRITICAL';
+        } else if (daysUntilExpiry <= 30) {
+          expiryStatus = 'EXPIRING_SOON';
+        } else {
+          expiryStatus = 'HEALTHY';
+        }
+      }
     }
 
     if (row.has_variants) {
@@ -1212,6 +1494,10 @@ export class ProductRepository {
       bulkTier,
       nearExpiryDiscountPct: row.near_expiry_discount_pct || 0,
       fabric: row.fabric || undefined,
+      hasBatches: Boolean(row.has_batches),
+      expiryDate: earliestExpiryDate,
+      daysUntilExpiry,
+      expiryStatus,
       batches,
       variants,
       ...(catRow?.name ? { categoryName: catRow.name } : {})

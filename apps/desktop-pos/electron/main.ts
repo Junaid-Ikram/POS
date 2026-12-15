@@ -900,6 +900,7 @@ function initUpdateManager() {
     currentVersion: app.getVersion() || '1.0.0',
     userDataDir: getDataDir(),
     getAuthorityUrl: () => getAuthorityUrl(),
+    resolveAuthorityUrl: () => resolveReachableAuthorityUrl(),
     getTrustedPublicKeys: () => licenseCache.getTrustStore(BOOTSTRAP_PUBLIC_KEYS),
     onTrustSyncedPublicKeys: (keys) => {
       const current = licenseCache.getTrustStore(BOOTSTRAP_PUBLIC_KEYS);
@@ -2859,6 +2860,25 @@ ipcMain.handle('pos:products:getLowStock', async (event: IpcMainInvokeEvent, thr
   return productRepo.getLowStockAlerts(threshold, resolveActiveStoreId(storeId));
 });
 
+ipcMain.handle('pos:products:generateBarcode', async (_event: IpcMainInvokeEvent, storeId?: string) => {
+  try {
+    const barcode = productRepo.generateUniqueBarcode(resolveActiveStoreId(storeId));
+    return { success: true, barcode };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to generate unique barcode.' };
+  }
+});
+
+ipcMain.handle('pos:products:assignGeneratedBarcode', async (_event: IpcMainInvokeEvent, productId: string, storeId?: string) => {
+  try {
+    const updated = productRepo.assignGeneratedBarcodeToProduct(productId, resolveActiveStoreId(storeId));
+    syncWorker?.notifyOutboxAvailable();
+    return { success: true, product: updated, barcode: updated.barcode };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to assign barcode to product.' };
+  }
+});
+
 // -------------------------------------------------------------
 // 3b. IPC Handlers for Inventory & GRN Operations
 // -------------------------------------------------------------
@@ -2898,6 +2918,10 @@ ipcMain.handle('pos:inventory:transferStock', async (_event: IpcMainInvokeEvent,
 
 ipcMain.handle('pos:inventory:getBatches', async (event: IpcMainInvokeEvent, filters?: any) => {
   return invRepo.getBatches({ ...(filters || {}), storeId: resolveActiveStoreId(filters?.storeId) });
+});
+
+ipcMain.handle('pos:inventory:getExpiryAlerts', async (_event: IpcMainInvokeEvent, storeId?: string, warningDays?: number) => {
+  return invRepo.getExpiryNotifications(resolveActiveStoreId(storeId), warningDays ?? 30);
 });
 
 ipcMain.handle('pos:inventory:getMovementLedger', async (event: IpcMainInvokeEvent, productId?: string, limit?: number, storeId?: string) => {
@@ -3269,6 +3293,86 @@ ipcMain.handle('pos:hardware:printReceipt', async (event: IpcMainInvokeEvent, re
     return res;
   } catch (err: any) {
     return { success: false, error: err.message };
+  }
+});
+
+ipcMain.handle(
+  'pos:hardware:printBarcodeStickers',
+  async (
+    _event: IpcMainInvokeEvent,
+    payload: {
+      htmlDocument: string;
+      silent?: boolean;
+      printerName?: string;
+      pageWidthMm?: number;
+      pageHeightMm?: number;
+    }
+  ) => {
+    try {
+      if (!payload?.htmlDocument) {
+        return { success: false, error: 'Missing sticker layout HTML document.' };
+      }
+      const printWin = new BrowserWindow({
+        show: false,
+        width: 720,
+        height: 540,
+        webPreferences: {
+          sandbox: true
+        }
+      });
+
+      const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(payload.htmlDocument)}`;
+      await printWin.loadURL(dataUrl);
+      // Brief layout settle before triggering OS print spooler
+      await new Promise((r) => setTimeout(r, 120));
+
+      const printOptions: Electron.WebContentsPrintOptions = {
+        silent: Boolean(payload.silent && payload.printerName),
+        printBackground: true,
+        margins: { marginType: 'none' }
+      };
+      if (payload.printerName && payload.printerName.trim()) {
+        printOptions.deviceName = payload.printerName.trim();
+      }
+      if (payload.pageWidthMm && payload.pageHeightMm) {
+        printOptions.pageSize = {
+          width: Math.round(payload.pageWidthMm * 1000),
+          height: Math.round(payload.pageHeightMm * 1000)
+        };
+      }
+
+      const printResult = await new Promise<{ success: boolean; error?: string }>((resolve) => {
+        printWin.webContents.print(printOptions, (ok, failureReason) => {
+          if (!ok && failureReason && !/cancel/i.test(failureReason)) {
+            resolve({ success: false, error: failureReason });
+          } else {
+            resolve({ success: ok, ...(failureReason ? { canceled: /cancel/i.test(failureReason) } : {}) } as any);
+          }
+        });
+      });
+
+      setTimeout(() => {
+        try {
+          if (!printWin.isDestroyed()) printWin.close();
+        } catch {
+          /* ignore */
+        }
+      }, 600);
+
+      return printResult;
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Barcode sticker print job failed.' };
+    }
+  }
+);
+
+ipcMain.handle('pos:hardware:listPrinters', async () => {
+  try {
+    if (!mainWindow || mainWindow.isDestroyed()) return [];
+    const printers = await mainWindow.webContents.getPrintersAsync();
+    return Array.isArray(printers) ? printers : [];
+  } catch {
+    return [];
   }
 });
 

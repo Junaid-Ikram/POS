@@ -57,6 +57,7 @@ import { EntitlementService } from '../services/entitlement.ts';
 import { ThemeSwitcher } from './ThemeSwitcher.tsx';
 import { LeaseStatusHeaderBadge } from './LeaseStatusHeaderBadge.tsx';
 import { SupportAndDiagnosticsPanel } from './SupportAndDiagnosticsPanel.tsx';
+import { ExpiryNotificationsBell } from './ExpiryNotificationsBell.tsx';
 
 interface POSMainScreenProps {
   user: any;
@@ -120,6 +121,12 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
   const canAccessFloorTables = isRestaurantLicensed && (EntitlementService.hasPermission(user, 'restaurant:floor_tables') || EntitlementService.hasPermission(user, 'restaurant:take_orders'));
   const canManageShiftDrawer = EntitlementService.hasPermission(user, 'shift:open_close') || EntitlementService.hasPermission(user, 'shift:cash_in_out');
   const [selectedProductForVariants, setSelectedProductForVariants] = useState<any | null>(null);
+  const [weightPickerDialog, setWeightPickerDialog] = useState<{
+    product: any;
+    mode: 'WEIGHT_KG' | 'WEIGHT_G' | 'AMOUNT_PKR';
+    inputValue: string;
+    resolve: (weightKg: number | null) => void;
+  } | null>(null);
   const [completedSale, setCompletedSale] = useState<any | null>(null);
   const [completedChangeDue, setCompletedChangeDue] = useState<number>(0);
   const [isProcessingSale, setIsProcessingSale] = useState(false);
@@ -149,6 +156,17 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
   const requestConfirm = (title: string, message: string): Promise<boolean> => {
     return new Promise((resolve) => {
       setPosDialog({ mode: 'confirm', title, message, value: '', resolve });
+    });
+  };
+
+  const requestCustomWeightForProduct = (product: any): Promise<number | null> => {
+    return new Promise((resolve) => {
+      setWeightPickerDialog({
+        product,
+        mode: 'WEIGHT_KG',
+        inputValue: '1',
+        resolve
+      });
     });
   };
 
@@ -428,15 +446,16 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
       return true;
     }
 
-    // 2. Pharmacy Batch Expiry & Recall Guard + Near-Expiry Discount
+    // 2. Universal Product Expiry & Recall Guard + Near-Expiry Auto-Discount (works for Pharmacy, Grocery, Restaurant & Retail)
     let nearExpiryPct = 0;
-    if (isPharmacyLicensed && Array.isArray(product.batches) && product.batches.length > 0) {
-      const todayIso = new Date().toISOString().slice(0, 10);
+    if ((product.hasBatches || Array.isArray(product.batches)) && Array.isArray(product.batches) && product.batches.length > 0) {
+      const nowLocal = new Date();
+      const todayYmd = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
       const sellableBatches = product.batches.filter(
-        (b: any) => (b.remainingQty ?? b.quantity ?? 0) > 0 && !b.isRecalled && (!b.expiryDate || b.expiryDate.slice(0, 10) >= todayIso)
+        (b: any) => (b.remainingQty ?? b.quantity ?? 0) > 0 && !b.isRecalled && (!b.expiryDate || String(b.expiryDate).slice(0, 10) > todayYmd)
       );
       if (sellableBatches.length === 0) {
-        notifyPos('error', `Blocked: "${product.name}" has only EXPIRED or RECALLED batches in stock and cannot be dispensed.`);
+        notifyPos('error', `Blocked: "${product.name}" is EXPIRED or RECALLED (${product.batches[0]?.expiryDate || 'expired'}) and cannot be sold.`);
         return false;
       }
       const earliest = sellableBatches[0];
@@ -448,17 +467,17 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
       }
     }
 
-    // 3. Grocery Electronic Weighing Scale readout
+    // 3. Grocery Electronic Weighing Scale & Portion Picker (ONLY for Custom Weight / Loose items; fixed 1 kg & 500 g items add 1 pack directly)
     let finalQty = overrideQty;
-    if (finalQty === undefined && (product.isWeighingScale || product.unit === 'KG')) {
+    if (finalQty === undefined && Boolean(product.isWeighingScale)) {
       try {
         const reading = await POSBridge.hardware.getScaleWeight();
         if (reading && reading.weightKg > 0) {
           finalQty = Number(reading.weightKg.toFixed(3));
         } else {
-          const entered = await requestInput('Weighing Scale Item', `Enter weight in KG for "${product.name}":`, '1.000', 'number');
-          if (!entered || isNaN(Number(entered)) || Number(entered) <= 0) return false;
-          finalQty = Number(Number(entered).toFixed(3));
+          const pickedKg = await requestCustomWeightForProduct(product);
+          if (pickedKg === null || !Number.isFinite(pickedKg) || pickedKg <= 0) return false;
+          finalQty = Number(pickedKg.toFixed(3));
         }
       } catch {
         finalQty = 1;
@@ -511,6 +530,8 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
         name: product.name,
         sku: product.sku,
         barcode: product.barcode,
+        unit: product.unit,
+        isWeighingScale: Boolean(product.isWeighingScale),
         quantity: effectiveAddQty,
         unitCostCents: product.costPriceCents,
         retailPriceCents: baseUnitPrice,
@@ -555,7 +576,7 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
         notifyPos('error', `"${found.name}" requires an entitlement not active on this terminal license.`);
         return;
       }
-      let qty = 1;
+      let qty: number | undefined = 1;
       let overrideUnitPriceCents: number | undefined = undefined;
       if (parsed.type === 'SCALE_WEIGHT_EMBEDDED' && parsed.embeddedWeightKg && parsed.embeddedWeightKg > 0) {
         qty = parsed.embeddedWeightKg;
@@ -566,10 +587,13 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
           qty = 1;
           overrideUnitPriceCents = parsed.embeddedPriceCents;
         }
+      } else if (found.isWeighingScale) {
+        // Loose / Custom Weight product scanned with standard EAN-13 label -> read scale or prompt portion picker
+        qty = undefined;
       }
       const added = await handleAddToCart(found, qty, overrideUnitPriceCents);
       if (added && source === 'SCANNER_GUN') {
-        notifyPos('success', `Scanned "${found.name}" (+${qty} ${found.unit || 'PC'})`);
+        notifyPos('success', `Scanned "${found.name}"${qty ? ` (+${qty} ${found.unit || 'PC'})` : ''}`);
       }
       return;
     }
@@ -599,6 +623,7 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
     !showCustomerModal &&
     !showStoreMgmtModal &&
     !selectedProductForVariants &&
+    !weightPickerDialog &&
     !posDialog;
 
   const { isScannerArmed, lastScannedCode, lastScannedAt } = useBarcodeScannerGun({
@@ -1405,6 +1430,18 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
 
             <ThemeSwitcher compact={true} />
 
+            <ExpiryNotificationsBell
+              storeId={shift?.storeId || user?.storeId}
+              onNavigateToInventory={
+                onBackToAdminHub
+                  ? () => onBackToAdminHub()
+                  : () => {
+                      setStoreMgmtInitialTab('PRODUCTS');
+                      setShowStoreMgmtModal(true);
+                    }
+              }
+            />
+
             {canManageShiftDrawer && (
               <button
                 type="button"
@@ -1691,9 +1728,26 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
                             Rx
                           </span>
                         )}
-                        {isGroceryLicensed && (prod.isWeighingScale || prod.unit === 'KG') && (
-                          <span style={{ fontSize: '9px', fontWeight: 700, color: 'var(--accent-emerald)', backgroundColor: 'rgba(16, 185, 129, 0.14)', padding: '2px 5px', borderRadius: '4px', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                            <Scale size={10} /> Scale KG
+                        {(prod.isWeighingScale || prod.unit === 'KG' || prod.unit === '500G') && (
+                          <span style={{ fontSize: '9px', fontWeight: 700, color: 'var(--accent-emerald)', backgroundColor: 'rgba(16, 185, 129, 0.14)', padding: '2px 6px', borderRadius: '4px', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                            <Scale size={10} />
+                            <span>
+                              {prod.isWeighingScale
+                                ? 'Custom Weight (/kg)'
+                                : prod.unit === '500G'
+                                  ? '500 g'
+                                  : '1 kg'}
+                            </span>
+                          </span>
+                        )}
+                        {prod.expiryStatus === 'EXPIRED' && (
+                          <span style={{ fontSize: '9px', fontWeight: 800, color: 'var(--accent-rose)', backgroundColor: 'rgba(239, 68, 68, 0.15)', padding: '2px 5px', borderRadius: '4px' }}>
+                            EXPIRED
+                          </span>
+                        )}
+                        {(prod.expiryStatus === 'EXPIRING_CRITICAL' || prod.expiryStatus === 'EXPIRING_SOON') && (
+                          <span style={{ fontSize: '9px', fontWeight: 700, color: 'var(--accent-amber)', backgroundColor: 'rgba(245, 158, 11, 0.15)', padding: '2px 5px', borderRadius: '4px' }}>
+                            Exp {prod.daysUntilExpiry}d
                           </span>
                         )}
                         {prod.bundlePromo && (
@@ -1982,17 +2036,25 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
                       <div style={{ display: 'inline-flex', alignItems: 'center', backgroundColor: 'var(--bg-surface-elevated)', borderRadius: '6px', padding: '2px' }}>
                         <button
                           type="button"
-                          onClick={() => handleUpdateQty(item.id, -1)}
+                          onClick={() => handleUpdateQty(item.id, item.isWeighingScale ? -0.25 : -1)}
                           style={{ background: 'none', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer', padding: '2px 8px', fontWeight: 700 }}
                         >
                           -
                         </button>
                         <span className="mono" style={{ padding: '0 6px', fontWeight: 700, fontSize: '12px' }}>
-                          {item.quantity}
+                          {item.isWeighingScale
+                            ? item.quantity < 1
+                              ? `${Math.round(item.quantity * 1000)} g`
+                              : `${item.quantity} kg`
+                            : item.unit === 'KG'
+                              ? `${item.quantity} × 1 kg`
+                              : item.unit === '500G'
+                                ? `${item.quantity} × 500 g`
+                                : item.quantity}
                         </span>
                         <button
                           type="button"
-                          onClick={() => handleUpdateQty(item.id, 1)}
+                          onClick={() => handleUpdateQty(item.id, item.isWeighingScale ? 0.25 : 1)}
                           style={{ background: 'none', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer', padding: '2px 8px', fontWeight: 700 }}
                         >
                           +
@@ -2285,6 +2347,207 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
           onClose={() => setSelectedProductForVariants(null)}
           onAddToCart={handleAddVariantToCart}
         />
+      )}
+
+      {weightPickerDialog && (
+        <div className="modal-overlay" style={{ zIndex: 9650 }}>
+          <div className="modal-content" style={{ maxWidth: '460px', width: '92vw' }}>
+            <div className="modal-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Scale size={17} color="var(--accent-emerald)" />
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '14.5px', fontWeight: 800 }}>
+                    Select Weight / Portion — {weightPickerDialog.product.name}
+                  </h3>
+                  <div className="mono" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                    Rate: {Money.formatPKR(weightPickerDialog.product.sellingPriceCents || 0)} per 1 kg • Available: {weightPickerDialog.product.currentStock ?? 0} kg
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const r = weightPickerDialog.resolve;
+                  setWeightPickerDialog(null);
+                  r(null);
+                }}
+                style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer' }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <form
+              className="modal-body"
+              style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}
+              onSubmit={(e) => {
+                e.preventDefault();
+                const rawNum = Number(weightPickerDialog.inputValue);
+                const pricePerKg = Money.toRupees(weightPickerDialog.product.sellingPriceCents || 0);
+                let computedKg = 0;
+                if (weightPickerDialog.mode === 'WEIGHT_KG') {
+                  computedKg = rawNum;
+                } else if (weightPickerDialog.mode === 'WEIGHT_G') {
+                  computedKg = rawNum / 1000;
+                } else if (weightPickerDialog.mode === 'AMOUNT_PKR' && pricePerKg > 0) {
+                  computedKg = rawNum / pricePerKg;
+                }
+                if (!Number.isFinite(computedKg) || computedKg <= 0) return;
+                const r = weightPickerDialog.resolve;
+                setWeightPickerDialog(null);
+                r(Number(computedKg.toFixed(3)));
+              }}
+            >
+              <div>
+                <div style={{ fontSize: '11px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)', marginBottom: '6px' }}>
+                  Quick Weight Presets (1-Click Add)
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '6px' }}>
+                  {[
+                    { label: '250 g', kg: 0.25 },
+                    { label: '500 g', kg: 0.5 },
+                    { label: '1 kg', kg: 1 },
+                    { label: '2 kg', kg: 2 },
+                    { label: '5 kg', kg: 5 }
+                  ].map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      className="btn-secondary"
+                      style={{
+                        padding: '8px 4px',
+                        fontSize: '12px',
+                        fontWeight: 800,
+                        justifyContent: 'center',
+                        borderColor: 'rgba(16, 185, 129, 0.35)',
+                        color: 'var(--accent-emerald)'
+                      }}
+                      onClick={() => {
+                        const r = weightPickerDialog.resolve;
+                        setWeightPickerDialog(null);
+                        r(preset.kg);
+                      }}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' }}>
+                {[
+                  { id: 'WEIGHT_KG', label: 'Custom kg' },
+                  { id: 'WEIGHT_G', label: 'Custom Grams (g)' },
+                  { id: 'AMOUNT_PKR', label: 'By Amount (PKR)' }
+                ].map((m) => {
+                  const active = weightPickerDialog.mode === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() =>
+                        setWeightPickerDialog({
+                          ...weightPickerDialog,
+                          mode: m.id as any,
+                          inputValue: m.id === 'WEIGHT_KG' ? '1' : m.id === 'WEIGHT_G' ? '500' : String(Math.round(Money.toRupees(weightPickerDialog.product.sellingPriceCents || 10000) / 2))
+                        })
+                      }
+                      style={{
+                        padding: '7px 8px',
+                        borderRadius: '7px',
+                        border: active ? '2px solid var(--accent-indigo)' : '1px solid var(--border-subtle)',
+                        backgroundColor: active ? 'var(--accent-soft)' : 'var(--bg-surface-elevated)',
+                        color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                        fontSize: '11.5px',
+                        fontWeight: 700,
+                        cursor: 'pointer'
+                      }}
+                    >
+                      {m.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="form-group" style={{ margin: 0 }}>
+                <label className="form-label">
+                  {weightPickerDialog.mode === 'WEIGHT_KG'
+                    ? 'Enter Weight in Kilograms (kg)'
+                    : weightPickerDialog.mode === 'WEIGHT_G'
+                      ? 'Enter Weight in Grams (g)'
+                      : 'Enter Customer Budget in PKR (Auto-calculates Weight)'}
+                </label>
+                <input
+                  type="number"
+                  min="0.001"
+                  step="any"
+                  className="form-input mono"
+                  style={{ fontSize: '16px', fontWeight: 800 }}
+                  value={weightPickerDialog.inputValue}
+                  onChange={(e) => setWeightPickerDialog({ ...weightPickerDialog, inputValue: e.target.value })}
+                  autoFocus
+                  required
+                />
+              </div>
+
+              {(() => {
+                const rawNum = Number(weightPickerDialog.inputValue);
+                const pricePerKg = Money.toRupees(weightPickerDialog.product.sellingPriceCents || 0);
+                const previewKg =
+                  weightPickerDialog.mode === 'WEIGHT_KG'
+                    ? rawNum
+                    : weightPickerDialog.mode === 'WEIGHT_G'
+                      ? rawNum / 1000
+                      : pricePerKg > 0
+                        ? rawNum / pricePerKg
+                        : 0;
+                const safeKg = Number.isFinite(previewKg) && previewKg > 0 ? Number(previewKg.toFixed(3)) : 0;
+                const lineCents = Math.round(safeKg * (weightPickerDialog.product.sellingPriceCents || 0));
+                return (
+                  <div
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: '8px',
+                      backgroundColor: 'var(--bg-inset)',
+                      border: '1px solid var(--border-subtle)',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      fontSize: '12px'
+                    }}
+                  >
+                    <span>
+                      Calculated Weight:{' '}
+                      <strong className="mono" style={{ color: 'var(--accent-emerald)' }}>
+                        {safeKg < 1 && safeKg > 0 ? `${Math.round(safeKg * 1000)} g (${safeKg} kg)` : `${safeKg} kg`}
+                      </strong>
+                    </span>
+                    <span className="mono" style={{ fontWeight: 800, fontSize: '14px', color: 'var(--price-text)' }}>
+                      {Money.formatPKR(lineCents)}
+                    </span>
+                  </div>
+                );
+              })()}
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '4px' }}>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => {
+                    const r = weightPickerDialog.resolve;
+                    setWeightPickerDialog(null);
+                    r(null);
+                  }}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="btn-primary" style={{ fontWeight: 700 }}>
+                  Add to Bill
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
 
       {showPaymentModal && (

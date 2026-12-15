@@ -61,6 +61,7 @@ export const AboutAndUpdatesModal: React.FC<AboutAndUpdatesPanelProps> = ({
     customUpdateUrl: ''
   });
   const [history, setHistory] = useState<any[]>([]);
+  const [customUrlDraft, setCustomUrlDraft] = useState<string>('');
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [isBusy, setIsBusy] = useState(false);
 
@@ -77,7 +78,10 @@ export const AboutAndUpdatesModal: React.FC<AboutAndUpdatesPanelProps> = ({
         setStatus(st);
         onStatusBroadcast?.(st);
       }
-      if (cfg) setSettings(cfg);
+      if (cfg) {
+        setSettings(cfg);
+        setCustomUrlDraft(cfg.customUpdateUrl || '');
+      }
       if (hist?.history) setHistory(hist.history);
     } catch {
       // Handled gracefully
@@ -167,6 +171,35 @@ export const AboutAndUpdatesModal: React.FC<AboutAndUpdatesPanelProps> = ({
       }
     } catch (err: any) {
       setNotice({ type: 'error', text: err?.message || 'Failed to launch installer.' });
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleDownloadAndInstall = async () => {
+    setIsBusy(true);
+    setNotice(null);
+    try {
+      const dlRes = await (POSBridge as any).updates.downloadUpdate();
+      if (dlRes) {
+        setStatus(dlRes);
+        onStatusBroadcast?.(dlRes);
+        if (dlRes.phase === 'downloaded') {
+          const instRes = await (POSBridge as any).updates.installUpdate(false);
+          if (instRes && instRes.success === false) {
+            setNotice({ type: 'error', text: instRes.error || 'Installation could not be started.' });
+          } else {
+            setNotice({
+              type: 'success',
+              text: 'Update verified, SQLite safety backup completed, and setup wizard launched.'
+            });
+          }
+        } else if (dlRes.phase === 'error') {
+          setNotice({ type: 'error', text: dlRes.errorMessage || 'Update download failed.' });
+        }
+      }
+    } catch (err: any) {
+      setNotice({ type: 'error', text: err?.message || 'Update download & install failed.' });
     } finally {
       setIsBusy(false);
     }
@@ -472,15 +505,26 @@ export const AboutAndUpdatesModal: React.FC<AboutAndUpdatesPanelProps> = ({
                 </button>
 
                 {isUpdateAvailable && phase !== 'downloaded' && (
-                  <button
-                    type="button"
-                    className="btn-primary"
-                    disabled={isBusy || phase === 'downloading'}
-                    onClick={handleDownload}
-                  >
-                    <Download size={14} />
-                    <span>{phase === 'downloading' ? 'Downloading...' : `Download v${latestVersion}`}</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={isBusy || phase === 'downloading'}
+                      onClick={handleDownload}
+                    >
+                      <Download size={14} />
+                      <span>{phase === 'downloading' ? 'Downloading...' : `Download Only`}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      disabled={isBusy || phase === 'downloading'}
+                      onClick={handleDownloadAndInstall}
+                    >
+                      <ArrowUpCircle size={14} />
+                      <span>{phase === 'downloading' ? 'Downloading...' : `Download & Install v${latestVersion}`}</span>
+                    </button>
+                  </>
                 )}
 
                 {phase === 'downloaded' && (
@@ -537,11 +581,17 @@ export const AboutAndUpdatesModal: React.FC<AboutAndUpdatesPanelProps> = ({
               </div>
             )}
 
-            {status?.lastCheckedAt && (
-              <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                Last checked: {new Date(status.lastCheckedAt).toLocaleString()}
-              </div>
-            )}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', fontSize: '11px', color: 'var(--text-muted)' }}>
+              <span>
+                Active Release Feed:{' '}
+                <code className="mono" style={{ color: 'var(--text-secondary)' }}>
+                  {status?.feedEndpointUrl || settings?.customUpdateUrl || appInfo?.authorityUrl || 'http://161.97.163.157:4000'}
+                </code>
+              </span>
+              {status?.lastCheckedAt && (
+                <span>Last checked: {new Date(status.lastCheckedAt).toLocaleString()}</span>
+              )}
+            </div>
           </div>
 
           {latestRelease && renderReleaseNotesCard(latestRelease, isUpdateAvailable ? 'New Release' : 'Installed Release')}
@@ -633,6 +683,61 @@ export const AboutAndUpdatesModal: React.FC<AboutAndUpdatesPanelProps> = ({
                 <option value="stable">Stable Commercial Channel</option>
                 <option value="beta">Beta / Preview Channel</option>
               </select>
+            </div>
+          </div>
+
+          <div
+            style={{
+              padding: '12px 14px',
+              borderRadius: '10px',
+              backgroundColor: 'var(--bg-surface-elevated)',
+              border: '1px solid var(--border-subtle)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '8px'
+            }}
+          >
+            <div>
+              <div style={{ fontSize: '12.5px', fontWeight: 700, color: 'var(--text-primary)' }}>
+                Update Feed Server Override (Optional)
+              </div>
+              <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                Leave blank to automatically follow your bound License Authority server (<code className="mono">{appInfo?.authorityUrl || 'http://161.97.163.157:4000'}</code>) with automatic Cloud VPS failover.
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+              <input
+                type="text"
+                className="form-input mono"
+                style={{ flex: 1, minWidth: '240px', fontSize: '12px' }}
+                value={customUrlDraft}
+                onChange={(e) => setCustomUrlDraft(e.target.value)}
+                placeholder="Automatic (Bound License Authority + Cloud VPS Failover)"
+              />
+              <button
+                type="button"
+                className="btn-primary"
+                style={{ padding: '7px 14px', fontSize: '11.5px' }}
+                onClick={async () => {
+                  const trimmed = customUrlDraft.trim();
+                  await handleUpdateSettingToggle({ customUpdateUrl: trimmed });
+                }}
+              >
+                Save Feed URL
+              </button>
+              {(settings.customUpdateUrl || customUrlDraft) && (
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  style={{ padding: '7px 12px', fontSize: '11.5px' }}
+                  onClick={async () => {
+                    setCustomUrlDraft('');
+                    await handleUpdateSettingToggle({ customUpdateUrl: '' });
+                  }}
+                >
+                  Reset to Bound License Server
+                </button>
+              )}
             </div>
           </div>
 

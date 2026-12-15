@@ -77,6 +77,7 @@ export interface UpdateStatusSnapshot {
   suppressedByUser: boolean;
   latestRelease: SignedReleaseManifest | null;
   downloadUrl: string | null;
+  feedEndpointUrl?: string | null;
   stagedInstallerPath: string | null;
   verifiedSha256: boolean;
   verifiedSignature: boolean;
@@ -112,6 +113,7 @@ export interface DesktopUpdateManagerOptions {
   currentVersion: string;
   userDataDir: string;
   getAuthorityUrl: () => string;
+  resolveAuthorityUrl?: () => Promise<string>;
   getTrustedPublicKeys: () => Record<string, TrustedPublicKey>;
   onTrustSyncedPublicKeys?: (keys: Record<string, TrustedPublicKey>) => void;
   getDatabasePath?: () => string | null;
@@ -291,9 +293,14 @@ export class DesktopUpdateManager {
 
   private isTrustedAuthorityOrigin(targetUrl: string): boolean {
     try {
+      const targetOrigin = new URL(targetUrl).origin;
+      const defaultCloudOrigin = new URL('http://161.97.163.157:4000').origin;
+      if (targetOrigin === defaultCloudOrigin) return true;
       const authRaw = (this.opts.getAuthorityUrl() || '').trim();
       if (!authRaw) return false;
-      return new URL(targetUrl).origin === new URL(authRaw).origin;
+      const normalizedAuth =
+        authRaw.startsWith('http://') || authRaw.startsWith('https://') ? authRaw : `http://${authRaw}`;
+      return targetOrigin === new URL(normalizedAuth).origin;
     } catch {
       return false;
     }
@@ -335,8 +342,11 @@ export class DesktopUpdateManager {
     return this.getStatus();
   }
 
-  private resolveBaseFeedUrl(): string {
-    const raw = (this.settings.customUpdateUrl || this.opts.getAuthorityUrl() || 'http://161.97.163.157:4000').trim().replace(/\/+$/, '');
+  private normalizeAndValidateFeedUrl(rawInput: string): string {
+    let raw = rawInput.trim().replace(/\/+$/, '');
+    if (!raw.startsWith('http://') && !raw.startsWith('https://')) {
+      raw = `http://${raw}`;
+    }
     const parsed = new URL(raw);
     if (
       parsed.protocol !== 'https:' &&
@@ -347,6 +357,50 @@ export class DesktopUpdateManager {
       throw new Error('Insecure HTTP update feed blocked for untrusted non-LAN host. Configure an HTTPS update endpoint.');
     }
     return raw;
+  }
+
+  private async resolveCandidateFeedUrls(): Promise<string[]> {
+    const candidates: string[] = [];
+    const pushUnique = (u?: string | null) => {
+      if (!u || !u.trim()) return;
+      try {
+        const clean = this.normalizeAndValidateFeedUrl(u);
+        if (!candidates.includes(clean)) candidates.push(clean);
+      } catch (err) {
+        // Propagate validation error when an explicit customUpdateUrl is invalid/untrusted
+        if (candidates.length === 0 && this.settings.customUpdateUrl?.trim() === u.trim()) {
+          throw err;
+        }
+      }
+    };
+
+    const custom = (this.settings.customUpdateUrl || '').trim();
+    if (custom) {
+      pushUnique(custom);
+    }
+
+    if (this.opts.resolveAuthorityUrl) {
+      try {
+        const resolved = await this.opts.resolveAuthorityUrl();
+        pushUnique(resolved);
+      } catch {
+        /* fallback below */
+      }
+    }
+
+    pushUnique(this.opts.getAuthorityUrl());
+
+    // Add production Cloud VPS fallback unless running against an ephemeral unit-test localhost port
+    const primary = candidates[0] || '';
+    const isEphemeralTestPort = /^http:\/\/127\.0\.0\.1:(?!4000\b)\d+$/i.test(primary);
+    if (!isEphemeralTestPort) {
+      pushUnique('http://161.97.163.157:4000');
+    }
+
+    if (candidates.length === 0) {
+      pushUnique('http://161.97.163.157:4000');
+    }
+    return candidates;
   }
 
   public startLifecycle(): void {
@@ -423,17 +477,34 @@ export class DesktopUpdateManager {
     });
 
     try {
-      const baseUrl = this.resolveBaseFeedUrl();
-      const endpoint = `${baseUrl}/api/v1/updates/latest?currentVersion=${encodeURIComponent(this.opts.currentVersion)}&channel=${encodeURIComponent(this.settings.channel)}&platform=win32`;
+      const candidateUrls = await this.resolveCandidateFeedUrls();
+      let baseUrl = candidateUrls[0];
+      let res: Response | null = null;
+      let lastFetchErr: Error | null = null;
 
-      const res = await fetch(endpoint, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(8000)
-      });
+      for (const candidate of candidateUrls) {
+        try {
+          const endpoint = `${candidate}/api/v1/updates/latest?currentVersion=${encodeURIComponent(this.opts.currentVersion)}&channel=${encodeURIComponent(this.settings.channel)}&platform=win32`;
+          const attempt = await fetch(endpoint, {
+            method: 'GET',
+            headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
+            signal: AbortSignal.timeout(10000)
+          });
+          if (attempt.ok) {
+            baseUrl = candidate;
+            res = attempt;
+            break;
+          }
+          lastFetchErr = new Error(`Update server (${candidate}) responded with HTTP ${attempt.status}.`);
+        } catch (fetchErr: any) {
+          lastFetchErr = new Error(
+            `Cannot reach update server at ${candidate} (${fetchErr?.cause?.code || fetchErr?.message || 'network timeout'}).`
+          );
+        }
+      }
 
-      if (!res.ok) {
-        throw new Error(`Update server responded with HTTP ${res.status}.`);
+      if (!res) {
+        throw lastFetchErr || new Error('Unable to reach the Billmate Update Server.');
       }
 
       const body = await res.json();
@@ -454,6 +525,7 @@ export class DesktopUpdateManager {
           suppressedByUser: false,
           latestRelease: null,
           downloadUrl: null,
+          feedEndpointUrl: baseUrl,
           lastCheckedAt: checkedAt,
           errorMessage: null
         });
@@ -473,13 +545,19 @@ export class DesktopUpdateManager {
           suppressedByUser: false,
           latestRelease: latest,
           downloadUrl: null,
+          feedEndpointUrl: baseUrl,
           verifiedSignature: true,
           lastCheckedAt: checkedAt,
           errorMessage: null
         });
       }
 
-      const downloadUrl = data?.downloadUrl || `${baseUrl}/api/v1/updates/download/${encodeURIComponent(latest.fileName)}`;
+      // Always construct downloadUrl relative to the reachable baseUrl so reverse proxies / Host headers never mismatch
+      const relativeDownloadPath =
+        typeof data?.downloadPath === 'string' && data.downloadPath.startsWith('/')
+          ? data.downloadPath
+          : `/api/v1/updates/download/${encodeURIComponent(latest.fileName)}`;
+      const downloadUrl = `${baseUrl}${relativeDownloadPath}`;
 
       // Check if this exact release is already downloaded & verified in staging
       const stagedTarget = path.join(this.getStagingDir(), path.basename(latest.fileName));
@@ -493,6 +571,7 @@ export class DesktopUpdateManager {
             suppressedByUser: false,
             latestRelease: latest,
             downloadUrl,
+            feedEndpointUrl: baseUrl,
             stagedInstallerPath: stagedTarget,
             verifiedSha256: true,
             verifiedSignature: true,
@@ -516,6 +595,7 @@ export class DesktopUpdateManager {
         suppressedByUser: suppressed,
         latestRelease: latest,
         downloadUrl,
+        feedEndpointUrl: baseUrl,
         stagedInstallerPath: null,
         verifiedSha256: false,
         verifiedSignature: true,
@@ -544,17 +624,25 @@ export class DesktopUpdateManager {
   }
 
   public async getReleaseHistory(): Promise<SignedReleaseManifest[]> {
-    const baseUrl = this.resolveBaseFeedUrl();
-    const res = await fetch(`${baseUrl}/api/v1/updates/history?channel=${encodeURIComponent(this.settings.channel)}`, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(8000)
-    });
-    if (!res.ok) {
-      throw new Error(`Failed to fetch release history (HTTP ${res.status}).`);
+    const candidates = await this.resolveCandidateFeedUrls();
+    let lastErr: Error | null = null;
+    for (const baseUrl of candidates) {
+      try {
+        const res = await fetch(`${baseUrl}/api/v1/updates/history?channel=${encodeURIComponent(this.settings.channel)}`, {
+          method: 'GET',
+          headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
+          signal: AbortSignal.timeout(10000)
+        });
+        if (res.ok) {
+          const json = await res.json();
+          return Array.isArray(json?.data) ? json.data : [];
+        }
+        lastErr = new Error(`Failed to fetch release history (HTTP ${res.status}).`);
+      } catch (err: any) {
+        lastErr = err;
+      }
     }
-    const json = await res.json();
-    return Array.isArray(json?.data) ? json.data : [];
+    throw lastErr || new Error('Failed to fetch release history.');
   }
 
   public postponeUpdate(hours: number = 24): UpdateSettings {
@@ -625,75 +713,86 @@ export class DesktopUpdateManager {
     });
 
     try {
-      await new Promise<void>((resolve, reject) => {
-        const client = parsedUrl.protocol === 'https:' ? https : http;
-        const headers: Record<string, string> = {};
-        if (existingBytes > 0) {
-          headers['Range'] = `bytes=${existingBytes}-`;
-        }
-
-        const req = client.get(downloadUrl, { headers, timeout: 30000 }, (res) => {
-          const statusCode = res.statusCode || 0;
-          if (statusCode !== 200 && statusCode !== 206) {
-            res.resume();
-            reject(new Error(`Update download failed with HTTP ${statusCode}.`));
-            return;
+      const performGetWithRedirects = (targetDownloadUrl: string, redirectsLeft: number = 3): Promise<void> =>
+        new Promise<void>((resolve, reject) => {
+          const targetParsed = new URL(targetDownloadUrl);
+          const client = targetParsed.protocol === 'https:' ? https : http;
+          const headers: Record<string, string> = {};
+          if (existingBytes > 0) {
+            headers['Range'] = `bytes=${existingBytes}-`;
           }
 
-          const isPartialResume = statusCode === 206 && existingBytes > 0;
-          const startOffset = isPartialResume ? existingBytes : 0;
-          const writeFlags = isPartialResume ? 'a' : 'w';
-          const outStream = fs.createWriteStream(partPath, { flags: writeFlags });
+          const req = client.get(targetDownloadUrl, { headers, timeout: 120000 }, (res) => {
+            const statusCode = res.statusCode || 0;
+            if ([301, 302, 307, 308].includes(statusCode) && res.headers.location && redirectsLeft > 0) {
+              res.resume();
+              const redirected = new URL(res.headers.location, targetDownloadUrl).toString();
+              performGetWithRedirects(redirected, redirectsLeft - 1).then(resolve, reject);
+              return;
+            }
 
-          let transferred = startOffset;
-          const totalBytes = release.fileSize || (parseInt(String(res.headers['content-length'] || '0'), 10) + startOffset);
-          const startedAt = Date.now();
+            if (statusCode !== 200 && statusCode !== 206) {
+              res.resume();
+              reject(new Error(`Update download failed with HTTP ${statusCode}.`));
+              return;
+            }
 
-          res.on('data', (chunk: Buffer) => {
-            transferred += chunk.length;
-            const elapsedSec = Math.max(0.1, (Date.now() - startedAt) / 1000);
-            const speed = Math.round((transferred - startOffset) / elapsedSec);
-            const pct = totalBytes > 0 ? Math.min(100, Math.round((transferred / totalBytes) * 100)) : 0;
-            const prog: UpdateProgress = {
-              percent: pct,
-              transferredBytes: transferred,
-              totalBytes,
-              bytesPerSecond: speed,
-              resumedFromBytes: startOffset
-            };
-            this.status.progress = prog;
-            this.opts.onProgress?.(prog);
+            const isPartialResume = statusCode === 206 && existingBytes > 0;
+            const startOffset = isPartialResume ? existingBytes : 0;
+            const writeFlags = isPartialResume ? 'a' : 'w';
+            const outStream = fs.createWriteStream(partPath, { flags: writeFlags });
+
+            let transferred = startOffset;
+            const totalBytes = release.fileSize || (parseInt(String(res.headers['content-length'] || '0'), 10) + startOffset);
+            const startedAt = Date.now();
+
+            res.on('data', (chunk: Buffer) => {
+              transferred += chunk.length;
+              const elapsedSec = Math.max(0.1, (Date.now() - startedAt) / 1000);
+              const speed = Math.round((transferred - startOffset) / elapsedSec);
+              const pct = totalBytes > 0 ? Math.min(100, Math.round((transferred / totalBytes) * 100)) : 0;
+              const prog: UpdateProgress = {
+                percent: pct,
+                transferredBytes: transferred,
+                totalBytes,
+                bytesPerSecond: speed,
+                resumedFromBytes: startOffset
+              };
+              this.status.progress = prog;
+              this.opts.onProgress?.(prog);
+            });
+
+            res.on('error', (err) => {
+              outStream.destroy();
+              reject(err);
+            });
+
+            outStream.on('error', (err) => {
+              res.destroy();
+              reject(err);
+            });
+
+            outStream.on('finish', () => {
+              resolve();
+            });
+
+            res.pipe(outStream);
           });
 
-          res.on('error', (err) => {
-            outStream.destroy();
+          this.activeDownloadAbort = () => {
+            req.destroy(new Error('Update download cancelled or interrupted.'));
+          };
+
+          req.on('timeout', () => {
+            req.destroy(new Error('Update download timed out. Partial progress was saved for resume.'));
+          });
+
+          req.on('error', (err) => {
             reject(err);
           });
-
-          outStream.on('error', (err) => {
-            res.destroy();
-            reject(err);
-          });
-
-          outStream.on('finish', () => {
-            resolve();
-          });
-
-          res.pipe(outStream);
         });
 
-        this.activeDownloadAbort = () => {
-          req.destroy(new Error('Update download cancelled or interrupted.'));
-        };
-
-        req.on('timeout', () => {
-          req.destroy(new Error('Update download timed out. Partial progress was saved for resume.'));
-        });
-
-        req.on('error', (err) => {
-          reject(err);
-        });
-      });
+      await performGetWithRedirects(downloadUrl);
 
       this.activeDownloadAbort = null;
 

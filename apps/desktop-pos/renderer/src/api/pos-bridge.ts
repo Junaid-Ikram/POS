@@ -2,7 +2,8 @@ import {
   CartEngine,
   Money,
   PaymentEngine,
-  ShiftEngine
+  ShiftEngine,
+  generateValidEan13Barcode
 } from '../../../../../packages/domain/src/index.ts';
 import {
   PaymentMethod,
@@ -1213,6 +1214,36 @@ export const POSBridge = {
       }
       return getStoredProducts().filter((p) => p.currentStock <= (threshold || 20));
     },
+    generateBarcode: async (storeId?: string) => {
+      const win = window as any;
+      if (win.billmateAPI?.products?.generateBarcode) {
+        return win.billmateAPI.products.generateBarcode(storeId);
+      }
+      const prods = getStoredProducts(storeId);
+      const used = new Set<string>(prods.map((p: any) => String(p.barcode || '')));
+      for (let i = 0; i < 40; i++) {
+        const cand = generateValidEan13Barcode('8964');
+        if (!used.has(cand)) return { success: true, barcode: cand };
+      }
+      return { success: true, barcode: generateValidEan13Barcode('8964') };
+    },
+    assignGeneratedBarcode: async (productId: string, storeId?: string) => {
+      const win = window as any;
+      if (win.billmateAPI?.products?.assignGeneratedBarcode) {
+        const res = await win.billmateAPI.products.assignGeneratedBarcode(productId, storeId);
+        if (res?.success && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('billmate:products-updated'));
+        }
+        return res;
+      }
+      const prods = getStoredProducts(storeId);
+      const target = prods.find((p: any) => p.id === productId);
+      if (!target) return { success: false, error: 'Product not found.' };
+      const gen = await POSBridge.products.generateBarcode(storeId);
+      target.barcode = gen.barcode;
+      saveStoredProducts(prods, storeId);
+      return { success: true, product: target, barcode: target.barcode };
+    },
     parseImportFile: async (payload?: { fileName?: string; base64Data?: string; openDialog?: boolean }) => {
       const win = window as any;
       if (win.billmateAPI?.products?.parseImportFile) {
@@ -1657,6 +1688,69 @@ export const POSBridge = {
         }
       }
       return allBatches;
+    },
+    getExpiryAlerts: async (storeId?: string, warningDays: number = 30) => {
+      const win = window as any;
+      if (win.billmateAPI?.inventory?.getExpiryAlerts) {
+        return win.billmateAPI.inventory.getExpiryAlerts(storeId, warningDays);
+      }
+      const prods = getStoredProducts(storeId);
+      const alerts: any[] = [];
+      let expiredCount = 0;
+      let critical7DaysCount = 0;
+      let expiringSoonCount = 0;
+      const now = new Date();
+      const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      for (const p of prods) {
+        const batches = Array.isArray(p.batches) && p.batches.length > 0
+          ? p.batches
+          : p.expiryDate
+            ? [{ id: `batch_${p.id}`, batchNumber: `LOT-${p.sku}`, expiryDate: p.expiryDate, remainingQty: p.currentStock || 1 }]
+            : [];
+        for (const b of batches) {
+          if (!b?.expiryDate) continue;
+          const m = String(b.expiryDate).match(/^(\d{4})-(\d{2})-(\d{2})/);
+          const expLocal = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(b.expiryDate);
+          const diffDays = Math.round((expLocal.getTime() - todayStart.getTime()) / (1000 * 60 * 60 * 24));
+          if (diffDays > warningDays) continue;
+          const status = diffDays <= 0 ? 'EXPIRED' : diffDays <= 7 ? 'EXPIRING_CRITICAL' : 'EXPIRING_SOON';
+          const severity = diffDays <= 0 ? 'CRITICAL' : diffDays <= 7 ? 'HIGH' : 'MEDIUM';
+          if (status === 'EXPIRED') expiredCount++;
+          else if (status === 'EXPIRING_CRITICAL') critical7DaysCount++;
+          else expiringSoonCount++;
+          alerts.push({
+            batchId: b.id || `batch_${p.id}`,
+            productId: p.id,
+            productName: p.name,
+            productSku: p.sku,
+            barcode: p.barcode || p.sku,
+            unit: p.unit || 'PIECE',
+            batchNumber: b.batchNumber || `LOT-${p.sku}`,
+            expiryDate: b.expiryDate,
+            daysUntilExpiry: diffDays,
+            remainingQty: b.remainingQty ?? p.currentStock ?? 0,
+            currentStock: p.currentStock ?? 0,
+            isRecalled: Boolean(b.isRecalled),
+            status,
+            severity,
+            message:
+              diffDays <= 0
+                ? `${p.name} expired (${b.expiryDate}).`
+                : `${p.name} expires in ${diffDays} day(s) (${b.expiryDate}).`
+          });
+        }
+      }
+      return {
+        summary: {
+          totalAlerts: alerts.length,
+          expiredCount,
+          critical7DaysCount,
+          expiringSoonCount,
+          warningWindowDays: warningDays,
+          checkedAt: now.toISOString()
+        },
+        alerts
+      };
     },
     addBatch: async (productId: string, batchDto: any) => {
       const prods = getStoredProducts();
@@ -2417,6 +2511,43 @@ export const POSBridge = {
       }
       console.log('Virtual Receipt Print:', receiptData);
       return { success: true, simulated: true, bytesWritten: 512 };
+    },
+    printBarcodeStickers: async (payload: {
+      htmlDocument: string;
+      silent?: boolean;
+      printerName?: string;
+      pageWidthMm?: number;
+      pageHeightMm?: number;
+    }) => {
+      const win = window as any;
+      if (win.billmateAPI?.hardware?.printBarcodeStickers) {
+        return win.billmateAPI.hardware.printBarcodeStickers(payload);
+      }
+      if (typeof window !== 'undefined' && payload?.htmlDocument) {
+        const w = window.open('', '_blank', 'width=760,height=600');
+        if (w) {
+          w.document.open();
+          w.document.write(payload.htmlDocument);
+          w.document.close();
+          setTimeout(() => {
+            try {
+              w.focus();
+              w.print();
+            } catch {
+              /* ignore */
+            }
+          }, 150);
+          return { success: true };
+        }
+      }
+      return { success: false, error: 'Unable to open print window.' };
+    },
+    listPrinters: async () => {
+      const win = window as any;
+      if (win.billmateAPI?.hardware?.listPrinters) {
+        return win.billmateAPI.hardware.listPrinters();
+      }
+      return [];
     },
     testPrint: async (storeName?: string) => {
       const win = window as any;

@@ -28,6 +28,7 @@ interface SecurityAndDiagnosticsViewProps {
   initialSubTab?: 'violations' | 'conflicts' | 'backups' | 'remote';
   prefillRemoteTarget?: { licenseId: string; deviceId: string; reason: string } | null;
   onClearPrefill?: () => void;
+  onDataChanged?: () => void;
   onNotify: (type: 'success' | 'error', message: string) => void;
 }
 
@@ -39,6 +40,7 @@ export const SecurityAndDiagnosticsView: React.FC<SecurityAndDiagnosticsViewProp
   initialSubTab,
   prefillRemoteTarget,
   onClearPrefill,
+  onDataChanged,
   onNotify
 }) => {
   const [subTab, setSubTab] = useState<'violations' | 'conflicts' | 'backups' | 'remote'>(
@@ -47,6 +49,9 @@ export const SecurityAndDiagnosticsView: React.FC<SecurityAndDiagnosticsViewProp
   const [filterLicenseId, setFilterLicenseId] = useState('');
 
   const [violations, setViolations] = useState<any[]>([]);
+  const [selectedViolationIds, setSelectedViolationIds] = useState<string[]>([]);
+  const [pendingViolationDelete, setPendingViolationDelete] = useState<{ mode: 'SINGLE' | 'BULK'; ids: string[]; label: string } | null>(null);
+  const [deletingViolations, setDeletingViolations] = useState(false);
   const [conflicts, setConflicts] = useState<any[]>([]);
   const [backups, setBackups] = useState<any[]>([]);
   const [grants, setGrants] = useState<any[]>([]);
@@ -123,11 +128,56 @@ export const SecurityAndDiagnosticsView: React.FC<SecurityAndDiagnosticsViewProp
       AuthorityApiClient.listRemoteDiagnosticGrants(lic).catch(() => []),
       AuthorityApiClient.listRemoteDbRepairs(lic).catch(() => [])
     ]);
-    setViolations(v || []);
+    const listViolations = v || [];
+    setViolations(listViolations);
+    setSelectedViolationIds((prev) => {
+      if (prev.length === 0) return prev;
+      const validSet = new Set(listViolations.map((row: any) => String(row.id)));
+      return prev.filter((id) => validSet.has(id));
+    });
     setConflicts(c || []);
     setBackups(b || []);
     setGrants(g || []);
     setRepairs(r || []);
+  };
+
+  const isSuperAdmin = adminRole === 'SUPER_ADMIN';
+
+  const handleToggleViolationSelect = (id: string) => {
+    setSelectedViolationIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const handleToggleAllViolations = () => {
+    if (violations.length === 0) return;
+    if (selectedViolationIds.length === violations.length) {
+      setSelectedViolationIds([]);
+    } else {
+      setSelectedViolationIds(violations.map((v) => String(v.id)));
+    }
+  };
+
+  const handleConfirmDeleteViolations = async () => {
+    if (!pendingViolationDelete || !isSuperAdmin) return;
+    setDeletingViolations(true);
+    try {
+      if (pendingViolationDelete.mode === 'SINGLE' && pendingViolationDelete.ids.length === 1) {
+        await AuthorityApiClient.deleteSecurityViolation(pendingViolationDelete.ids[0]);
+        onNotify('success', `Security violation ${pendingViolationDelete.label} deleted permanently.`);
+      } else {
+        const res = await AuthorityApiClient.bulkDeleteSecurityViolations(pendingViolationDelete.ids);
+        onNotify('success', `Deleted ${res.deletedCount} security violation record(s).`);
+      }
+      setSelectedViolationIds((prev) => prev.filter((id) => !pendingViolationDelete.ids.includes(id)));
+      setPendingViolationDelete(null);
+      await loadAll();
+      onDataChanged?.();
+    } catch (err: any) {
+      onNotify('error', `Failed to delete security violation: ${err.message}`);
+    } finally {
+      setDeletingViolations(false);
+    }
   };
 
   useEffect(() => {
@@ -1257,50 +1307,172 @@ export const SecurityAndDiagnosticsView: React.FC<SecurityAndDiagnosticsViewProp
 
       {subTab === 'violations' && (
         <div className="table-container">
-          <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-subtle)', fontWeight: 700, fontSize: '13px' }}>
-            Database Tampering, Unauthorized Import, Clock Rollback & PIN Security Violations
+          <div
+            style={{
+              padding: '12px 16px',
+              borderBottom: '1px solid var(--border-subtle)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '10px'
+            }}
+          >
+            <div>
+              <div style={{ fontWeight: 700, fontSize: '13px' }}>
+                Database Tampering, Unauthorized Import, Clock Rollback &amp; PIN Security Violations
+              </div>
+              <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '2px' }}>
+                Records persist permanently across views and refreshes until explicitly deleted by a <code className="mono">SUPER_ADMIN</code>.
+              </div>
+            </div>
+
+            {isSuperAdmin && selectedViolationIds.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-danger"
+                style={{ padding: '5px 12px', fontSize: '11.5px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                onClick={() =>
+                  setPendingViolationDelete({
+                    mode: 'BULK',
+                    ids: [...selectedViolationIds],
+                    label: `${selectedViolationIds.length} selected security violations`
+                  })
+                }
+              >
+                <Trash2 size={13} />
+                <span>Delete Selected ({selectedViolationIds.length})</span>
+              </button>
+            )}
           </div>
+
+          {pendingViolationDelete && isSuperAdmin && (
+            <div
+              style={{
+                padding: '12px 16px',
+                backgroundColor: 'rgba(239, 68, 68, 0.12)',
+                borderBottom: '1px solid rgba(239, 68, 68, 0.35)',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '12px'
+              }}
+            >
+              <div style={{ fontSize: '12px', color: '#ef4444', display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 600 }}>
+                <AlertTriangle size={15} />
+                <span>
+                  Confirm permanent deletion of <strong>{pendingViolationDelete.label}</strong>? This action is recorded in the Authority Audit Log.
+                </span>
+              </div>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={deletingViolations}
+                  style={{ padding: '4px 10px', fontSize: '11px' }}
+                  onClick={() => setPendingViolationDelete(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  disabled={deletingViolations}
+                  style={{ padding: '4px 12px', fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                  onClick={handleConfirmDeleteViolations}
+                >
+                  <Trash2 size={12} />
+                  <span>{deletingViolations ? 'Deleting...' : 'Confirm Delete'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           <table>
             <thead>
               <tr>
+                {isSuperAdmin && (
+                  <th style={{ width: '36px' }}>
+                    <input
+                      type="checkbox"
+                      checked={violations.length > 0 && selectedViolationIds.length === violations.length}
+                      onChange={handleToggleAllViolations}
+                      title="Select all security violations"
+                    />
+                  </th>
+                )}
                 <th>Violation Type</th>
                 <th>Severity</th>
                 <th>License / Terminal</th>
                 <th>Diagnostic Summary</th>
                 <th>Client IP</th>
                 <th>Timestamp</th>
+                {isSuperAdmin && <th style={{ textAlign: 'right' }}>Actions</th>}
               </tr>
             </thead>
             <tbody>
               {violations.length === 0 ? (
                 <tr>
-                  <td colSpan={6} style={{ textAlign: 'center', padding: '32px', color: 'var(--text-muted)' }}>
+                  <td colSpan={isSuperAdmin ? 8 : 6} style={{ textAlign: 'center', padding: '32px', color: 'var(--text-muted)' }}>
                     Zero security violations reported across monitored terminals.
                   </td>
                 </tr>
               ) : (
-                violations.map((v) => (
-                  <tr key={v.id}>
-                    <td className="mono" style={{ fontWeight: 700, color: '#ef4444', fontSize: '11px' }}>{v.violationType}</td>
-                    <td>
-                      <span className="badge badge-revoked" style={{ fontSize: '10px' }}>{v.severity}</span>
-                    </td>
-                    <td className="mono" style={{ fontSize: '11px' }}>
-                      <div>{v.licenseId || 'UNBOUND'}</div>
-                      <div style={{ color: 'var(--text-muted)', fontSize: '10px' }}>{v.terminalId} • v{v.appVersion}</div>
-                    </td>
-                    <td style={{ fontSize: '12px' }}>
-                      <div>{v.message}</div>
-                      {v.details && Object.keys(v.details).length > 0 && (
-                        <div className="mono" style={{ fontSize: '10px', color: 'var(--text-muted)', marginTop: '3px' }}>
-                          {JSON.stringify(v.details)}
-                        </div>
+                violations.map((v) => {
+                  const vid = String(v.id);
+                  const isChecked = selectedViolationIds.includes(vid);
+                  return (
+                    <tr key={vid} style={isChecked ? { backgroundColor: 'rgba(239, 68, 68, 0.06)' } : undefined}>
+                      {isSuperAdmin && (
+                        <td>
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => handleToggleViolationSelect(vid)}
+                          />
+                        </td>
                       )}
-                    </td>
-                    <td className="mono" style={{ fontSize: '11px' }}>{v.clientIp || 'N/A'}</td>
-                    <td className="mono" style={{ fontSize: '10px', color: 'var(--text-muted)' }}>{new Date(v.createdAt).toLocaleString()}</td>
-                  </tr>
-                ))
+                      <td className="mono" style={{ fontWeight: 700, color: '#ef4444', fontSize: '11px' }}>{v.violationType}</td>
+                      <td>
+                        <span className="badge badge-revoked" style={{ fontSize: '10px' }}>{v.severity}</span>
+                      </td>
+                      <td className="mono" style={{ fontSize: '11px' }}>
+                        <div>{v.licenseId || 'UNBOUND'}</div>
+                        <div style={{ color: 'var(--text-muted)', fontSize: '10px' }}>{v.terminalId} • v{v.appVersion}</div>
+                      </td>
+                      <td style={{ fontSize: '12px' }}>
+                        <div>{v.message}</div>
+                        {v.details && Object.keys(v.details).length > 0 && (
+                          <div className="mono" style={{ fontSize: '10px', color: 'var(--text-muted)', marginTop: '3px' }}>
+                            {JSON.stringify(v.details)}
+                          </div>
+                        )}
+                      </td>
+                      <td className="mono" style={{ fontSize: '11px' }}>{v.clientIp || 'N/A'}</td>
+                      <td className="mono" style={{ fontSize: '10px', color: 'var(--text-muted)' }}>{new Date(v.createdAt).toLocaleString()}</td>
+                      {isSuperAdmin && (
+                        <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          <button
+                            type="button"
+                            className="btn btn-danger"
+                            style={{ padding: '4px 9px', fontSize: '10.5px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                            onClick={() =>
+                              setPendingViolationDelete({
+                                mode: 'SINGLE',
+                                ids: [vid],
+                                label: `${v.violationType} (${v.terminalId || vid})`
+                              })
+                            }
+                          >
+                            <Trash2 size={11} />
+                            <span>Delete</span>
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>

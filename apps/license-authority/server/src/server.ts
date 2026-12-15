@@ -432,8 +432,14 @@ export class LicenseAuthorityServer {
           return;
         }
 
-        const updateAvailable = compareSemver(latest.version, currentVersion) > 0;
-        const downloadUrl = `${proto}://${hostHeader}/api/v1/updates/download/${encodeURIComponent(latest.fileName)}`;
+        const hasBinary = Boolean(latest.hasInstallerBinary ?? this.updateRegistry.hasBinary(latest.fileName));
+        const updateAvailable = hasBinary && compareSemver(latest.version, currentVersion) > 0;
+        const downloadUrl = hasBinary
+          ? `${proto}://${hostHeader}/api/v1/updates/download/${encodeURIComponent(latest.fileName)}`
+          : null;
+        const downloadPath = hasBinary
+          ? `/api/v1/updates/download/${encodeURIComponent(latest.fileName)}`
+          : null;
 
         res.writeHead(200);
         res.end(
@@ -442,8 +448,9 @@ export class LicenseAuthorityServer {
             data: {
               updateAvailable,
               currentVersion,
-              latest,
+              latest: hasBinary ? latest : null,
               downloadUrl,
+              downloadPath,
               publicKeys: this.service.getTrustedPublicKeyRegistry()
             }
           })
@@ -1299,6 +1306,59 @@ export class LicenseAuthorityServer {
           return;
         }
 
+        if (
+          method === 'POST' &&
+          pathname === '/api/v1/licensing/admin/security-events/bulk-delete'
+        ) {
+          if (!requireSuperAdmin()) return;
+          const body = await this.parseJsonBody<{ ids: string[] }>(req);
+          const ids = Array.isArray(body?.ids) ? body.ids : [];
+          const result = this.diagnosticsRepo.bulkDeleteSecurityViolations(ids, auth.actor);
+          this.service.recordAuditEvent(auth.actor, 'SECURITY_VIOLATIONS_BULK_DELETED', undefined, undefined, {
+            deletedCount: result.deletedCount,
+            deletedIds: result.deletedIds
+          });
+          res.writeHead(200);
+          res.end(JSON.stringify({ success: true, data: result }));
+          return;
+        }
+
+        if (
+          method === 'DELETE' &&
+          pathname.startsWith('/api/v1/licensing/admin/security-events/')
+        ) {
+          if (!requireSuperAdmin()) return;
+          const violationId = decodeURIComponent(
+            pathname.slice('/api/v1/licensing/admin/security-events/'.length)
+          );
+          const result = this.diagnosticsRepo.deleteSecurityViolation(violationId, auth.actor);
+          if (!result.deleted) {
+            res.writeHead(404);
+            res.end(
+              JSON.stringify({
+                success: false,
+                code: 'SECURITY_VIOLATION_NOT_FOUND',
+                error: 'Security violation record not found.'
+              })
+            );
+            return;
+          }
+          this.service.recordAuditEvent(
+            auth.actor,
+            'SECURITY_VIOLATION_DELETED',
+            result.record?.licenseId || undefined,
+            result.record?.terminalId || undefined,
+            {
+              violationId,
+              violationType: result.record?.violationType,
+              severity: result.record?.severity
+            }
+          );
+          res.writeHead(200);
+          res.end(JSON.stringify({ success: true, data: { deleted: true, id: violationId } }));
+          return;
+        }
+
         if (method === 'GET' && pathname === '/api/v1/licensing/admin/conflicts') {
           const licenseId = url.searchParams.get('licenseId') || undefined;
           res.writeHead(200);
@@ -1739,12 +1799,161 @@ export class LicenseAuthorityServer {
           return;
         }
 
+        if (method === 'POST' && pathname === '/api/v1/licensing/admin/updates/upload-binary') {
+          if (!requireSuperAdmin()) return;
+          const version = (url.searchParams.get('version') || '').trim();
+          const channel = (url.searchParams.get('channel') === 'beta' ? 'beta' : 'stable') as 'stable' | 'beta';
+          const mandatory = url.searchParams.get('mandatory') === 'true';
+          const minSupportedVersion = (url.searchParams.get('minSupportedVersion') || '1.0.0').trim();
+          const rawFileName = (url.searchParams.get('fileName') || `Billmate-POS-Setup-${version}.exe`).trim();
+          const summary = (url.searchParams.get('summary') || '').trim();
+          const features = (url.searchParams.get('features') || '')
+            .split('\n')
+            .map((s) => s.trim())
+            .filter(Boolean);
+          const fixes = (url.searchParams.get('fixes') || '')
+            .split('\n')
+            .map((s) => s.trim())
+            .filter(Boolean);
+
+          const stagedTmpPath = await this.streamRequestBodyToTempFile(req, 500 * 1024 * 1024);
+          try {
+            const published = this.updateRegistry.publishRelease(
+              {
+                version,
+                channel,
+                mandatory,
+                minSupportedVersion,
+                fileName: rawFileName,
+                stagedUploadPath: stagedTmpPath,
+                releaseNotes: {
+                  summary: summary || `Billmate POS v${version} commercial release.`,
+                  features,
+                  fixes
+                }
+              },
+              auth.actor
+            );
+            res.writeHead(201);
+            res.end(JSON.stringify({ success: true, data: published }));
+            return;
+          } catch (uploadErr) {
+            try {
+              if (fs.existsSync(stagedTmpPath)) fs.unlinkSync(stagedTmpPath);
+            } catch {
+              /* ignore */
+            }
+            throw uploadErr;
+          }
+        }
+
         if (method === 'POST' && pathname === '/api/v1/licensing/admin/updates/publish') {
           if (!requireSuperAdmin()) return;
-          const body = await this.parseJsonBody<PublishReleaseDTO>(req, 250 * 1024 * 1024);
+          const body = await this.parseJsonBody<PublishReleaseDTO>(req, 350 * 1024 * 1024);
           const published = this.updateRegistry.publishRelease(body, auth.actor);
           res.writeHead(201);
           res.end(JSON.stringify({ success: true, data: published }));
+          return;
+        }
+
+        if (method === 'DELETE' && pathname.startsWith('/api/v1/licensing/admin/updates/')) {
+          if (!requireSuperAdmin()) return;
+          const version = decodeURIComponent(pathname.slice('/api/v1/licensing/admin/updates/'.length));
+          const channelParam = url.searchParams.get('channel');
+          const channel = channelParam === 'beta' || channelParam === 'stable' ? channelParam : undefined;
+          const deleted = this.updateRegistry.deleteRelease(version, channel);
+          if (!deleted) {
+            res.writeHead(404);
+            res.end(JSON.stringify({ success: false, code: 'RELEASE_NOT_FOUND', error: 'Release version not found.' }));
+            return;
+          }
+          this.service.recordAuditEvent(auth.actor, 'SOFTWARE_UPDATE_DELETED', undefined, undefined, {
+            version,
+            channel: channel || 'ALL'
+          });
+          res.writeHead(200);
+          res.end(JSON.stringify({ success: true, data: { deleted: true, version } }));
+          return;
+        }
+
+        // SUPER_ADMIN Protected POS .EXE Installer Info & Authenticated Download
+        if (method === 'GET' && pathname === '/api/v1/licensing/admin/installer/info') {
+          if (!requireSuperAdmin()) return;
+          const best = this.updateRegistry.resolveBestAdminInstaller();
+          const allAvailable = this.updateRegistry
+            .getHistory('beta')
+            .filter((r) => r.hasInstallerBinary);
+          res.writeHead(200);
+          res.end(
+            JSON.stringify({
+              success: true,
+              data: {
+                available: Boolean(best),
+                ...(best
+                  ? {
+                      version: best.version,
+                      channel: best.channel,
+                      fileName: best.fileName,
+                      sizeBytes: best.fileSize,
+                      fileSize: best.fileSize,
+                      sha256: best.sha256,
+                      publishedAt: best.publishedAt
+                    }
+                  : {}),
+                latestInstaller: best
+                  ? {
+                      version: best.version,
+                      channel: best.channel,
+                      fileName: best.fileName,
+                      fileSize: best.fileSize,
+                      sizeBytes: best.fileSize,
+                      sha256: best.sha256,
+                      publishedAt: best.publishedAt
+                    }
+                  : null,
+                releases: allAvailable
+              }
+            })
+          );
+          return;
+        }
+
+        if (method === 'GET' && pathname === '/api/v1/licensing/admin/installer/download') {
+          if (!requireSuperAdmin()) return;
+          const requestedVersion = url.searchParams.get('version') || url.searchParams.get('fileName') || undefined;
+          const resolved = this.updateRegistry.resolveBestAdminInstaller(requestedVersion);
+          if (!resolved) {
+            res.writeHead(404);
+            res.end(
+              JSON.stringify({
+                success: false,
+                code: 'INSTALLER_NOT_UPLOADED',
+                error:
+                  'No Billmate POS .exe installer binary is currently stored on this Authority server. Upload a built .exe in the Software Update Publisher section first.'
+              })
+            );
+            return;
+          }
+
+          this.service.recordAuditEvent(auth.actor, 'ADMIN_INSTALLER_EXE_DOWNLOADED', undefined, undefined, {
+            version: resolved.version,
+            fileName: resolved.fileName,
+            fileSize: resolved.fileSize,
+            sha256: resolved.sha256
+          });
+
+          const cleanDownloadName = resolved.fileName.replace(/"/g, '') || `Billmate-POS-Setup-${resolved.version}.exe`;
+          res.setHeader('Content-Type', 'application/vnd.microsoft.portable-executable');
+          res.setHeader('Content-Disposition', `attachment; filename="${cleanDownloadName}"`);
+          res.setHeader('Content-Length', String(resolved.fileSize));
+          res.setHeader('X-Billmate-Sha256', resolved.sha256);
+          res.setHeader('X-Billmate-Version', resolved.version);
+          res.writeHead(200);
+          if (resolved.buffer) {
+            res.end(resolved.buffer);
+          } else if (resolved.filePath) {
+            fs.createReadStream(resolved.filePath).pipe(res);
+          }
           return;
         }
       }
@@ -1791,6 +2000,54 @@ export class LicenseAuthorityServer {
       );
     }
   };
+
+  private streamRequestBodyToTempFile(req: http.IncomingMessage, maxBytes: number = 500 * 1024 * 1024): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const pkgDir = this.updateRegistry.getPackagesDir();
+      const baseTmpDir = pkgDir || os.tmpdir();
+      const tmpPath = path.join(baseTmpDir, `.upload_${Date.now()}_${crypto.randomBytes(6).toString('hex')}.tmp`);
+      const out = fs.createWriteStream(tmpPath);
+      let totalBytes = 0;
+      let aborted = false;
+
+      const cleanupAndReject = (err: Error) => {
+        if (aborted) return;
+        aborted = true;
+        out.destroy();
+        try {
+          if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+        } catch {
+          /* ignore */
+        }
+        reject(err);
+      };
+
+      req.on('data', (chunk: Buffer | string) => {
+        if (aborted) return;
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        totalBytes += buf.length;
+        if (totalBytes > maxBytes) {
+          req.destroy();
+          cleanupAndReject(new Error('PAYLOAD_TOO_LARGE'));
+          return;
+        }
+        if (!out.write(buf)) {
+          req.pause();
+          out.once('drain', () => req.resume());
+        }
+      });
+
+      req.on('end', () => {
+        if (aborted) return;
+        out.end(() => {
+          resolve(tmpPath);
+        });
+      });
+
+      req.on('error', (err) => cleanupAndReject(err));
+      out.on('error', (err) => cleanupAndReject(err));
+    });
+  }
 
   private parseJsonBody<T>(req: http.IncomingMessage, maxBytes: number = 8 * 1024 * 1024): Promise<T> {
     return new Promise((resolve, reject) => {

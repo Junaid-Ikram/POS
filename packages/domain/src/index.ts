@@ -6,3 +6,4 @@ export * from './payments.ts';
 export * from './inventory.ts';
 export * from './shifts.ts';
 export * from './barcode.ts';
+export * from './barcode-svg.ts';
