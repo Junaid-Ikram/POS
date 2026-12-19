@@ -11,7 +11,8 @@ import {
   Send,
   GitCompare,
   Layers,
-  Download
+  Download,
+  Trash2
 } from 'lucide-react';
 import { AuthorityApiClient } from '../api/authority-api.ts';
 
@@ -20,6 +21,7 @@ interface IssuesManagementViewProps {
   businesses: any[];
   adminRole: 'SUPER_ADMIN' | 'OPERATOR' | 'AUDITOR';
   onJumpToRemoteDb?: (target: { licenseId: string; deviceId: string; reason: string }) => void;
+  onDataChanged?: () => void;
   onNotify: (type: 'success' | 'error', message: string) => void;
 }
 
@@ -51,10 +53,18 @@ export const IssuesManagementView: React.FC<IssuesManagementViewProps> = ({
   businesses,
   adminRole,
   onJumpToRemoteDb,
+  onDataChanged,
   onNotify
 }) => {
   const [issues, setIssues] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
+  const [selectedIssueIds, setSelectedIssueIds] = useState<string[]>([]);
+  const [pendingIssueDelete, setPendingIssueDelete] = useState<{
+    mode: 'SINGLE' | 'BULK';
+    ids: string[];
+    label: string;
+  } | null>(null);
+  const [deletingIssues, setDeletingIssues] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [filterLicenseId, setFilterLicenseId] = useState('ALL');
@@ -85,7 +95,13 @@ export const IssuesManagementView: React.FC<IssuesManagementViewProps> = ({
         status: filterStatus !== 'ALL' ? filterStatus : undefined,
         search: searchQuery.trim() || undefined
       });
-      setIssues(list || []);
+      const safeList = list || [];
+      setIssues(safeList);
+      setSelectedIssueIds((prev) => {
+        if (prev.length === 0) return prev;
+        const valid = new Set(safeList.map((row: any) => String(row.id)));
+        return prev.filter((id) => valid.has(id));
+      });
     } catch (err: any) {
       onNotify('error', `Failed to load issue reports: ${err.message}`);
     } finally {
@@ -159,6 +175,48 @@ export const IssuesManagementView: React.FC<IssuesManagementViewProps> = ({
   };
 
   const isReadOnly = adminRole === 'AUDITOR';
+  const isSuperAdmin = adminRole === 'SUPER_ADMIN';
+
+  const handleToggleSelectIssue = (id: string) => {
+    setSelectedIssueIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const handleToggleAllIssues = () => {
+    if (issues.length === 0) return;
+    if (selectedIssueIds.length === issues.length) {
+      setSelectedIssueIds([]);
+    } else {
+      setSelectedIssueIds(issues.map((iss) => String(iss.id)));
+    }
+  };
+
+  const handleConfirmDeleteIssues = async () => {
+    if (!pendingIssueDelete || !isSuperAdmin) return;
+    setDeletingIssues(true);
+    try {
+      if (pendingIssueDelete.mode === 'SINGLE' && pendingIssueDelete.ids.length === 1) {
+        await AuthorityApiClient.deleteIssue(pendingIssueDelete.ids[0]);
+        onNotify('success', `Customer issue report ${pendingIssueDelete.label} deleted permanently.`);
+      } else {
+        const res = await AuthorityApiClient.bulkDeleteIssues(pendingIssueDelete.ids);
+        onNotify('success', `Deleted ${res.deletedCount} customer issue report(s).`);
+      }
+      if (selectedIssueId && pendingIssueDelete.ids.includes(selectedIssueId)) {
+        setSelectedIssueId(null);
+        setSelectedDetails(null);
+      }
+      setSelectedIssueIds((prev) => prev.filter((id) => !pendingIssueDelete.ids.includes(id)));
+      setPendingIssueDelete(null);
+      await fetchIssues();
+      onDataChanged?.();
+    } catch (err: any) {
+      onNotify('error', `Failed to delete issue report: ${err.message}`);
+    } finally {
+      setDeletingIssues(false);
+    }
+  };
 
   return (
     <div>
@@ -237,13 +295,105 @@ export const IssuesManagementView: React.FC<IssuesManagementViewProps> = ({
       {/* Master-Detail Workspace */}
       <div style={{ display: 'grid', gridTemplateColumns: selectedDetails ? '1.05fr 1.35fr' : '1fr', gap: '16px' }}>
         <div className="table-container">
-          <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-subtle)', fontWeight: 700, fontSize: '13px', display: 'flex', justifyContent: 'space-between' }}>
-            <span>Submitted Customer & Runtime Diagnostic Reports ({issues.length})</span>
-            {loading && <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Refreshing...</span>}
+          <div
+            style={{
+              padding: '12px 16px',
+              borderBottom: '1px solid var(--border-subtle)',
+              fontWeight: 700,
+              fontSize: '13px',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '10px'
+            }}
+          >
+            <div>
+              <div>Submitted Customer &amp; Runtime Diagnostic Reports ({issues.length})</div>
+              {isSuperAdmin && (
+                <div style={{ fontSize: '11px', fontWeight: 400, color: 'var(--text-muted)', marginTop: '2px' }}>
+                  Reports persist until explicitly deleted by a <code className="mono">SUPER_ADMIN</code>.
+                </div>
+              )}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              {loading && <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Refreshing...</span>}
+              {isSuperAdmin && selectedIssueIds.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  style={{ padding: '5px 12px', fontSize: '11.5px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                  onClick={() =>
+                    setPendingIssueDelete({
+                      mode: 'BULK',
+                      ids: [...selectedIssueIds],
+                      label: `${selectedIssueIds.length} selected customer issue report(s)`
+                    })
+                  }
+                >
+                  <Trash2 size={13} />
+                  <span>Delete Selected ({selectedIssueIds.length})</span>
+                </button>
+              )}
+            </div>
           </div>
+
+          {pendingIssueDelete && isSuperAdmin && (
+            <div
+              style={{
+                padding: '12px 16px',
+                backgroundColor: 'rgba(239, 68, 68, 0.12)',
+                borderBottom: '1px solid rgba(239, 68, 68, 0.35)',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '12px'
+              }}
+            >
+              <div style={{ fontSize: '12px', color: '#ef4444', display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 600 }}>
+                <AlertTriangle size={15} />
+                <span>
+                  Confirm permanent deletion of <strong>{pendingIssueDelete.label}</strong>? Recorded in Authority Audit Log.
+                </span>
+              </div>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={deletingIssues}
+                  style={{ padding: '4px 10px', fontSize: '11px' }}
+                  onClick={() => setPendingIssueDelete(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  disabled={deletingIssues}
+                  style={{ padding: '4px 12px', fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                  onClick={handleConfirmDeleteIssues}
+                >
+                  <Trash2 size={12} />
+                  <span>{deletingIssues ? 'Deleting...' : 'Confirm Delete'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           <table>
             <thead>
               <tr>
+                {isSuperAdmin && (
+                  <th style={{ width: '34px' }}>
+                    <input
+                      type="checkbox"
+                      checked={issues.length > 0 && selectedIssueIds.length === issues.length}
+                      onChange={handleToggleAllIssues}
+                      title="Select all issue reports"
+                    />
+                  </th>
+                )}
                 <th>Report</th>
                 <th>Business / Terminal</th>
                 <th>Category</th>
@@ -251,72 +401,110 @@ export const IssuesManagementView: React.FC<IssuesManagementViewProps> = ({
                 <th>Status</th>
                 <th>Payloads</th>
                 <th>Created</th>
+                {isSuperAdmin && <th style={{ textAlign: 'right' }}>Actions</th>}
               </tr>
             </thead>
             <tbody>
               {issues.length === 0 ? (
                 <tr>
-                  <td colSpan={7} style={{ textAlign: 'center', padding: '32px', color: 'var(--text-muted)' }}>
+                  <td colSpan={isSuperAdmin ? 9 : 7} style={{ textAlign: 'center', padding: '32px', color: 'var(--text-muted)' }}>
                     No customer issue reports or runtime diagnostic faults match the active filters.
                   </td>
                 </tr>
               ) : (
-                issues.map((iss) => (
-                  <tr
-                    key={iss.id}
-                    onClick={() => loadIssueDetail(iss.id)}
-                    style={{
-                      cursor: 'pointer',
-                      backgroundColor: selectedIssueId === iss.id ? 'rgba(59, 130, 246, 0.08)' : undefined
-                    }}
-                  >
-                    <td>
-                      <div className="mono" style={{ fontWeight: 700, fontSize: '11px', color: 'var(--accent-primary)' }}>
-                        {iss.reportCode}
-                      </div>
-                      <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-primary)' }}>{iss.title}</div>
-                      {iss.relatedInvoiceId && (
-                        <div className="mono" style={{ fontSize: '10px', color: '#f59e0b' }}>
-                          Bill: {iss.relatedInvoiceId}
+                issues.map((iss) => {
+                  const iid = String(iss.id);
+                  const isChecked = selectedIssueIds.includes(iid);
+                  return (
+                    <tr
+                      key={iid}
+                      onClick={() => loadIssueDetail(iid)}
+                      style={{
+                        cursor: 'pointer',
+                        backgroundColor:
+                          selectedIssueId === iid
+                            ? 'rgba(59, 130, 246, 0.08)'
+                            : isChecked
+                              ? 'rgba(239, 68, 68, 0.05)'
+                              : undefined
+                      }}
+                    >
+                      {isSuperAdmin && (
+                        <td onClick={(e) => e.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => handleToggleSelectIssue(iid)}
+                          />
+                        </td>
+                      )}
+                      <td>
+                        <div className="mono" style={{ fontWeight: 700, fontSize: '11px', color: 'var(--accent-primary)' }}>
+                          {iss.reportCode}
                         </div>
+                        <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-primary)' }}>{iss.title}</div>
+                        {iss.relatedInvoiceId && (
+                          <div className="mono" style={{ fontSize: '10px', color: '#f59e0b' }}>
+                            Bill: {iss.relatedInvoiceId}
+                          </div>
+                        )}
+                        {iss.duplicateOfId && (
+                          <div style={{ fontSize: '10px', color: '#f59e0b' }}>Duplicate candidate</div>
+                        )}
+                      </td>
+                      <td>
+                        <div style={{ fontWeight: 600, fontSize: '12px' }}>{iss.businessName || iss.businessId || 'Unbound POS'}</div>
+                        <div className="mono" style={{ fontSize: '10px', color: 'var(--text-muted)' }}>
+                          {iss.terminalId} • v{iss.appVersion}
+                        </div>
+                      </td>
+                      <td>
+                        <span className="badge badge-plan" style={{ fontSize: '10px' }}>{iss.category}</span>
+                        {iss.source === 'AUTO_RUNTIME' && (
+                          <div style={{ fontSize: '9px', color: '#ef4444', marginTop: '3px', fontWeight: 700 }}>AUTO-CAPTURED</div>
+                        )}
+                      </td>
+                      <td>{renderSeverityBadge(iss.severity)}</td>
+                      <td>
+                        <span
+                          className={`badge ${iss.status === 'RESOLVED' || iss.status === 'CLOSED' ? 'badge-active' : 'badge-suspended'}`}
+                          style={{ fontSize: '10px' }}
+                        >
+                          {iss.status}
+                        </span>
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', gap: '6px', color: 'var(--text-secondary)' }}>
+                          {iss.hasDbSnapshot && <span title="Scoped DB Snapshot Attached"><Database size={13} color="#10b981" /></span>}
+                          {iss.hasLogs && <span title="Diagnostic Logs Attached"><FileText size={13} color="#60a5fa" /></span>}
+                          {iss.hasScreenshot && <span title="Screenshot Attached"><Image size={13} color="#f59e0b" /></span>}
+                        </div>
+                      </td>
+                      <td className="mono" style={{ fontSize: '10px', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
+                        {new Date(iss.createdAt).toLocaleString()}
+                      </td>
+                      {isSuperAdmin && (
+                        <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            className="btn btn-danger"
+                            style={{ padding: '4px 9px', fontSize: '10.5px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                            onClick={() =>
+                              setPendingIssueDelete({
+                                mode: 'SINGLE',
+                                ids: [iid],
+                                label: `${iss.reportCode} (${iss.title.slice(0, 32)})`
+                              })
+                            }
+                          >
+                            <Trash2 size={11} />
+                            <span>Delete</span>
+                          </button>
+                        </td>
                       )}
-                      {iss.duplicateOfId && (
-                        <div style={{ fontSize: '10px', color: '#f59e0b' }}>Duplicate candidate</div>
-                      )}
-                    </td>
-                    <td>
-                      <div style={{ fontWeight: 600, fontSize: '12px' }}>{iss.businessName || iss.businessId || 'Unbound POS'}</div>
-                      <div className="mono" style={{ fontSize: '10px', color: 'var(--text-muted)' }}>
-                        {iss.terminalId} • v{iss.appVersion}
-                      </div>
-                    </td>
-                    <td>
-                      <span className="badge badge-plan" style={{ fontSize: '10px' }}>{iss.category}</span>
-                      {iss.source === 'AUTO_RUNTIME' && (
-                        <div style={{ fontSize: '9px', color: '#ef4444', marginTop: '3px', fontWeight: 700 }}>AUTO-CAPTURED</div>
-                      )}
-                    </td>
-                    <td>{renderSeverityBadge(iss.severity)}</td>
-                    <td>
-                      <span
-                        className={`badge ${iss.status === 'RESOLVED' || iss.status === 'CLOSED' ? 'badge-active' : 'badge-suspended'}`}
-                        style={{ fontSize: '10px' }}
-                      >
-                        {iss.status}
-                      </span>
-                    </td>
-                    <td>
-                      <div style={{ display: 'flex', gap: '6px', color: 'var(--text-secondary)' }}>
-                        {iss.hasDbSnapshot && <span title="Scoped DB Snapshot Attached"><Database size={13} color="#10b981" /></span>}
-                        {iss.hasLogs && <span title="Diagnostic Logs Attached"><FileText size={13} color="#60a5fa" /></span>}
-                        {iss.hasScreenshot && <span title="Screenshot Attached"><Image size={13} color="#f59e0b" /></span>}
-                      </div>
-                    </td>
-                    <td className="mono" style={{ fontSize: '10px', color: 'var(--text-muted)' }}>
-                      {new Date(iss.createdAt).toLocaleString()}
-                    </td>
-                  </tr>
-                ))
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -385,6 +573,22 @@ export const IssuesManagementView: React.FC<IssuesManagementViewProps> = ({
                     }}
                   >
                     <Download size={12} /> Pull Full .sqlite DB
+                  </button>
+                )}
+                {isSuperAdmin && (
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    style={{ padding: '4px 10px', fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                    onClick={() =>
+                      setPendingIssueDelete({
+                        mode: 'SINGLE',
+                        ids: [String(selectedDetails.id)],
+                        label: `${selectedDetails.reportCode} (${selectedDetails.title.slice(0, 32)})`
+                      })
+                    }
+                  >
+                    <Trash2 size={12} /> Delete Report
                   </button>
                 )}
                 <button

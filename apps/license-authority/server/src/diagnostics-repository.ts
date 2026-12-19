@@ -157,6 +157,12 @@ export class AuthorityDiagnosticsRepository {
         deleted_at TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS authority_deleted_support_issues (
+        id TEXT PRIMARY KEY,
+        deleted_by TEXT NOT NULL,
+        deleted_at TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS authority_sync_conflicts (
         id TEXT PRIMARY KEY,
         license_id TEXT NOT NULL DEFAULT '',
@@ -292,6 +298,14 @@ export class AuthorityDiagnosticsRepository {
     const now = new Date().toISOString();
     const id = dto.id || `iss_${crypto.randomBytes(8).toString('hex')}`;
     const reportCode = dto.reportCode || `RPT-${Date.now().toString(36).toUpperCase().slice(-5)}`;
+
+    const tombstoned = this.db
+      .prepare('SELECT 1 FROM authority_deleted_support_issues WHERE id = ? OR id = ? LIMIT 1')
+      .get(id, reportCode);
+    if (tombstoned) {
+      return { id, reportCode, duplicateOfId: null };
+    }
+
     const autoCategory = this.inferAutomaticCategory(dto);
 
     let duplicateOfId: string | null = null;
@@ -636,6 +650,67 @@ export class AuthorityDiagnosticsRepository {
     }
 
     return this.getIssueFullDetails(issueId);
+  }
+
+  public deleteSupportIssue(
+    idOrReportCode: string,
+    deletedBy: string = 'SUPER_ADMIN'
+  ): { deleted: boolean; record: any | null } {
+    const clean = String(idOrReportCode || '').trim();
+    if (!clean) return { deleted: false, record: null };
+
+    const row = this.db
+      .prepare('SELECT id, report_code, license_id, terminal_id, category, severity, title FROM authority_support_issues WHERE id = ? OR report_code = ? LIMIT 1')
+      .get(clean, clean) as any;
+    if (!row) {
+      return { deleted: false, record: null };
+    }
+
+    const now = new Date().toISOString();
+    this.db.prepare('DELETE FROM authority_issue_timeline WHERE issue_id = ?').run(row.id);
+    this.db.prepare('DELETE FROM authority_support_issues WHERE id = ?').run(row.id);
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO authority_deleted_support_issues (id, deleted_by, deleted_at) VALUES (?, ?, ?)`
+      )
+      .run(row.id, deletedBy, now);
+    if (row.report_code && row.report_code !== row.id) {
+      this.db
+        .prepare(
+          `INSERT OR REPLACE INTO authority_deleted_support_issues (id, deleted_by, deleted_at) VALUES (?, ?, ?)`
+        )
+        .run(row.report_code, deletedBy, now);
+    }
+
+    return {
+      deleted: true,
+      record: {
+        id: row.id,
+        reportCode: row.report_code,
+        licenseId: row.license_id,
+        terminalId: row.terminal_id,
+        category: row.category,
+        severity: row.severity,
+        title: row.title
+      }
+    };
+  }
+
+  public bulkDeleteSupportIssues(
+    ids: string[],
+    deletedBy: string = 'SUPER_ADMIN'
+  ): { deletedCount: number; deletedIds: string[] } {
+    const uniqueIds = Array.from(
+      new Set((ids || []).map((id) => String(id || '').trim()).filter(Boolean))
+    );
+    const deletedIds: string[] = [];
+    for (const id of uniqueIds) {
+      const res = this.deleteSupportIssue(id, deletedBy);
+      if (res.deleted && res.record?.id) {
+        deletedIds.push(res.record.id);
+      }
+    }
+    return { deletedCount: deletedIds.length, deletedIds };
   }
 
   public getTerminalPollPayload(licenseId: string, deviceId: string): {

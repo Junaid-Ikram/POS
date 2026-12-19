@@ -53,6 +53,7 @@ import { CustomerModal } from './CustomerModal.tsx';
 import { StoreManagementModal } from './store-management/StoreManagementModal.tsx';
 import { RestaurantFloorView } from './restaurant/RestaurantFloorView.tsx';
 import { BoutiqueVariantModal } from './BoutiqueVariantModal.tsx';
+import { PharmacyVariantModal } from './PharmacyVariantModal.tsx';
 import { EntitlementService } from '../services/entitlement.ts';
 import { ThemeSwitcher } from './ThemeSwitcher.tsx';
 import { LeaseStatusHeaderBadge } from './LeaseStatusHeaderBadge.tsx';
@@ -341,40 +342,88 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
     activeOrderMode
   );
 
-  // Add Variant directly from Matrix Modal or Barcode Scanner
+  // Add Variant directly from Matrix Modal, Pharmacy Variant Modal, or Barcode Scanner
   const handleAddVariantToCart = (product: any, variant: any, quantity: number = 1) => {
+    const nowLocal = new Date();
+    const todayYmd = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
+    const cleanExp = variant?.expiryDate ? String(variant.expiryDate).slice(0, 10) : '';
+    if (variant?.isRecalled || variant?.expiryStatus === 'EXPIRED' || (cleanExp && cleanExp <= todayYmd)) {
+      notifyPos(
+        'error',
+        `Blocked: "${product.name} (${variant.variantName})" is EXPIRED or RECALLED (${cleanExp || 'expired'}) and cannot be dispensed.`
+      );
+      return;
+    }
+
+    let nearExpiryPct = 0;
+    if (cleanExp && Number(product.nearExpiryDiscountPct || 0) > 0) {
+      const daysLeft =
+        typeof variant.daysUntilExpiry === 'number'
+          ? variant.daysUntilExpiry
+          : Math.ceil((new Date(cleanExp).getTime() - Date.now()) / 86400000);
+      if (daysLeft > 0 && daysLeft <= 90) {
+        nearExpiryPct = Number(product.nearExpiryDiscountPct);
+      }
+    }
+
+    const targetProdId = product.id || product.productId;
+    const existingCartLine = cartItems.find(
+      (item) => item.productId === targetProdId && item.variantId === variant.id
+    );
+    const projectedQty = Number(((existingCartLine?.quantity || 0) + quantity).toFixed(3));
+    const availableStock = Number(variant.currentStock ?? 0);
+    if (Boolean(storeSettings?.preventLocalOversell) && projectedQty > availableStock) {
+      notifyPos(
+        'error',
+        `Out of Stock: "${product.name} (${variant.variantName})" has ${availableStock} available (requested ${projectedQty}).`
+      );
+      return;
+    }
+
+    const baseVariantPrice = variant.sellingPriceCents ?? product.sellingPriceCents;
+
     setCartItems((prev) => {
       const existingIdx = prev.findIndex(
-        (item) => item.productId === (product.id || product.productId) && item.variantId === variant.id
+        (item) => item.productId === targetProdId && item.variantId === variant.id
       );
       if (existingIdx >= 0) {
         const updated = [...prev];
-        updated[existingIdx] = {
+        updated[existingIdx] = applyLinePricingRules({
           ...updated[existingIdx],
           quantity: updated[existingIdx].quantity + quantity
-        };
+        });
         return updated;
       }
 
-      const newLine = {
+      const newLine = applyLinePricingRules({
         id: `line_var_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-        productId: product.id || product.productId,
+        productId: targetProdId,
         variantId: variant.id,
+        batchId: variant.batchId,
+        batchNumber: variant.batchNumber,
+        expiryDate: variant.expiryDate,
         variantName: variant.variantName,
         size: variant.size,
         color: variant.color,
+        dosageForm: variant.dosageForm,
+        strength: variant.strength,
         fabric: product.fabric,
-        unit: product.unit || 'PIECE',
+        unit: variant.unit || product.unit || 'PIECE',
         name: `${product.name} (${variant.variantName})`,
         sku: variant.sku || product.sku,
         barcode: variant.barcode || product.barcode,
         quantity,
-        unitCostCents: variant.costPriceCents || product.costPriceCents || 0,
-        unitPriceCents: variant.sellingPriceCents || product.sellingPriceCents,
+        unitCostCents: variant.costPriceCents ?? product.costPriceCents ?? 0,
+        retailPriceCents: baseVariantPrice,
+        wholesalePriceCents: product.wholesalePriceCents || 0,
+        unitPriceCents: baseVariantPrice,
         minPriceCents: product.minPriceCents,
+        nearExpiryDiscountAppliedPct: nearExpiryPct,
+        requiresPrescription: Boolean(product.requiresPrescription),
+        isControlledMedicine: Boolean(product.isControlledMedicine),
         productTaxRateId: product.taxRateId || undefined,
         taxRate: resolveEffectiveLineTaxRate(product, storeSettings)
-      };
+      });
       return [...prev, newLine];
     });
     setSearchQuery('');
@@ -448,6 +497,7 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
 
     // 2. Universal Product Expiry & Recall Guard + Near-Expiry Auto-Discount (works for Pharmacy, Grocery, Restaurant & Retail)
     let nearExpiryPct = 0;
+    let resolvedScannedBatchId: string | undefined = product.batchId;
     if ((product.hasBatches || Array.isArray(product.batches)) && Array.isArray(product.batches) && product.batches.length > 0) {
       const nowLocal = new Date();
       const todayYmd = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
@@ -459,6 +509,9 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
         return false;
       }
       const earliest = sellableBatches[0];
+      if (!resolvedScannedBatchId && earliest?.id) {
+        resolvedScannedBatchId = earliest.id;
+      }
       if (earliest?.expiryDate && product.nearExpiryDiscountPct > 0) {
         const daysLeft = Math.ceil((new Date(earliest.expiryDate).getTime() - Date.now()) / 86400000);
         if (daysLeft > 0 && daysLeft <= 90) {
@@ -524,9 +577,12 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
         id: `line_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
         productId: product.id,
         variantId: product.variantId,
+        batchId: resolvedScannedBatchId,
         variantName: product.variantName,
         size: product.size,
         color: product.color,
+        dosageForm: product.dosageForm,
+        strength: product.strength,
         name: product.name,
         sku: product.sku,
         barcode: product.barcode,
@@ -2342,11 +2398,21 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
       )}
 
       {selectedProductForVariants && (
-        <BoutiqueVariantModal
-          product={selectedProductForVariants}
-          onClose={() => setSelectedProductForVariants(null)}
-          onAddToCart={handleAddVariantToCart}
-        />
+        isPharmacyLicensed ||
+        (Array.isArray(selectedProductForVariants.variants) &&
+          selectedProductForVariants.variants.some((v: any) => v.dosageForm || v.strength || v.expiryDate)) ? (
+          <PharmacyVariantModal
+            product={selectedProductForVariants}
+            onClose={() => setSelectedProductForVariants(null)}
+            onAddToCart={handleAddVariantToCart}
+          />
+        ) : (
+          <BoutiqueVariantModal
+            product={selectedProductForVariants}
+            onClose={() => setSelectedProductForVariants(null)}
+            onAddToCart={handleAddVariantToCart}
+          />
+        )
       )}
 
       {weightPickerDialog && (

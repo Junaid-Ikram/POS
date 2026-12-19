@@ -199,7 +199,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       </div>
 
       {/* Tables Grid */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr', gap: '20px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(460px, 1fr))', gap: '20px', alignItems: 'start' }}>
         {/* Recent Licenses */}
         <div className="table-container">
           <div style={{ padding: '14px 16px', borderBottom: '1px solid var(--border-subtle)', fontWeight: 700, fontSize: '13px' }}>
@@ -251,7 +251,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <td><span className="badge badge-plan">{lic.plan}</span></td>
                     <td><span className={`badge badge-${lic.status.toLowerCase()}`}>{lic.status}</span></td>
                     <td className="mono">{lic.maxDevices} max</td>
-                    <td className="mono">{new Date(lic.expiresAt).toLocaleDateString()}</td>
+                    <td className="mono" style={{ whiteSpace: 'nowrap' }}>{new Date(lic.expiresAt).toLocaleDateString()}</td>
                   </tr>
                 ))
               )}
@@ -269,7 +269,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <tr>
                 <th>Event</th>
                 <th>Actor</th>
-                <th>Time</th>
+                <th style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>Time</th>
               </tr>
             </thead>
             <tbody>
@@ -282,9 +282,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               ) : (
                 auditLogs.slice(0, 5).map((log) => (
                   <tr key={log.id}>
-                    <td style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: '11px' }}>{log.eventType}</td>
-                    <td className="mono" style={{ fontSize: '11px' }}>{log.actor}</td>
-                    <td className="mono" style={{ fontSize: '10px', color: 'var(--text-muted)' }}>
+                    <td style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: '11px', wordBreak: 'break-word' }}>{log.eventType}</td>
+                    <td className="mono" style={{ fontSize: '11px', wordBreak: 'break-all' }}>{log.actor}</td>
+                    <td className="mono" style={{ fontSize: '10.5px', color: 'var(--text-muted)', textAlign: 'right', whiteSpace: 'nowrap' }}>
                       {new Date(log.timestamp).toLocaleTimeString()}
                     </td>
                   </tr>

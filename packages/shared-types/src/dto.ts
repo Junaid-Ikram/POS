@@ -153,6 +153,12 @@ export interface CreateProductVariantDTO {
   size?: string;
   color?: string;
   colorHex?: string;
+  dosageForm?: string;
+  strength?: string;
+  packSize?: string;
+  unit?: UnitOfMeasure | string;
+  batchNumber?: string;
+  expiryDate?: string;
   costPriceCents?: number;
   sellingPriceCents: number;
   initialStock?: number;
@@ -282,10 +288,12 @@ export interface ProductLookupResult {
   lowStockThreshold?: number;
   batches?: {
     id: string;
+    variantId?: string | null;
     batchNumber: string;
     expiryDate: string;
     remainingQty: number;
     costPriceCents: number;
+    isRecalled?: boolean;
   }[];
   variants?: {
     id: string;
@@ -295,6 +303,16 @@ export interface ProductLookupResult {
     size?: string;
     color?: string;
     colorHex?: string;
+    dosageForm?: string;
+    strength?: string;
+    packSize?: string;
+    unit?: string;
+    batchId?: string;
+    batchNumber?: string;
+    expiryDate?: string;
+    daysUntilExpiry?: number;
+    expiryStatus?: 'EXPIRED' | 'EXPIRING_CRITICAL' | 'EXPIRING_SOON' | 'HEALTHY';
+    isRecalled?: boolean;
     costPriceCents?: number;
     sellingPriceCents: number;
     currentStock: number;

@@ -650,6 +650,7 @@ export default function App() {
                 setRemoteDbPrefill(target);
                 setActiveTab('security');
               }}
+              onDataChanged={loadData}
               onNotify={notify}
             />
           )}

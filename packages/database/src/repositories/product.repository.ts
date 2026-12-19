@@ -93,7 +93,7 @@ export class ProductRepository {
     // Direct barcode match on variants
     let varSql = `
       SELECT pv.*, p.store_id, p.name as parent_name, p.unit, p.tax_rate_id, p.is_weighing_scale, p.is_controlled_medicine,
-             p.requires_prescription, p.rack_location, p.fabric,
+             p.requires_prescription, p.rack_location, p.fabric, p.has_batches, p.near_expiry_discount_pct, p.description,
              tr.rate_basis_points as tax_rate_basis_points, tr.tax_type as tax_rate_type, il.current_stock, il.reorder_point
       FROM product_variants pv
       JOIN products p ON pv.product_id = p.id
@@ -112,12 +112,52 @@ export class ProductRepository {
     if (variantRow) {
       let attrs: any = {};
       try { attrs = JSON.parse(variantRow.attributes_json || '{}'); } catch { /* ignore */ }
+
+      const variantSpecificBatches = this.db.prepare(`
+        SELECT id, variant_id as variantId, batch_number as batchNumber, expiry_date as expiryDate,
+               remaining_qty as remainingQty, cost_price_cents as costPriceCents, is_recalled as isRecalled
+        FROM product_batches
+        WHERE product_id = ? AND variant_id = ? AND remaining_qty > 0
+        ORDER BY expiry_date ASC
+      `).all(variantRow.product_id, variantRow.id) as any[];
+
+      const effectiveBatches = variantSpecificBatches.length > 0
+        ? variantSpecificBatches
+        : (variantRow.has_batches
+            ? (this.db.prepare(`
+                SELECT id, variant_id as variantId, batch_number as batchNumber, expiry_date as expiryDate,
+                       remaining_qty as remainingQty, cost_price_cents as costPriceCents, is_recalled as isRecalled
+                FROM product_batches
+                WHERE product_id = ? AND variant_id IS NULL AND remaining_qty > 0
+                ORDER BY expiry_date ASC
+              `).all(variantRow.product_id) as any[])
+            : []);
+
+      let varExpiryDate: string | undefined;
+      let varDaysUntilExpiry: number | undefined;
+      let varExpiryStatus: 'EXPIRED' | 'EXPIRING_CRITICAL' | 'EXPIRING_SOON' | 'HEALTHY' | undefined;
+      const primaryBatch = effectiveBatches[0];
+      if (primaryBatch?.expiryDate) {
+        varExpiryDate = primaryBatch.expiryDate;
+        varDaysUntilExpiry = computeCalendarDayDiff(primaryBatch.expiryDate);
+        if (primaryBatch.isRecalled || varDaysUntilExpiry <= 0) {
+          varExpiryStatus = 'EXPIRED';
+        } else if (varDaysUntilExpiry <= 7) {
+          varExpiryStatus = 'EXPIRING_CRITICAL';
+        } else if (varDaysUntilExpiry <= 30) {
+          varExpiryStatus = 'EXPIRING_SOON';
+        } else {
+          varExpiryStatus = 'HEALTHY';
+        }
+      }
+
       return {
         id: variantRow.product_id,
         sku: variantRow.sku,
         barcode: variantRow.barcode,
         name: `${variantRow.parent_name} (${variantRow.variant_name})`,
-        unit: variantRow.unit,
+        description: variantRow.description || undefined,
+        unit: attrs.unit || variantRow.unit,
         sellingPriceCents: variantRow.selling_price_cents,
         costPriceCents: variantRow.cost_price_cents,
         currentStock: variantRow.current_stock || 0,
@@ -127,10 +167,26 @@ export class ProductRepository {
         isWeighingScale: Boolean(variantRow.is_weighing_scale),
         isControlledMedicine: Boolean(variantRow.is_controlled_medicine),
         requiresPrescription: Boolean(variantRow.requires_prescription),
+        nearExpiryDiscountPct: variantRow.near_expiry_discount_pct || 0,
         rackLocation: variantRow.rack_location || undefined,
         fabric: variantRow.fabric || undefined,
         storeId: variantRow.store_id,
-        ...( { variantId: variantRow.id, variantName: variantRow.variant_name, size: attrs.size, color: attrs.color } as any )
+        batches: effectiveBatches.length > 0 ? effectiveBatches : undefined,
+        ...( {
+          variantId: variantRow.id,
+          variantName: variantRow.variant_name,
+          size: attrs.size,
+          color: attrs.color,
+          dosageForm: attrs.dosageForm,
+          strength: attrs.strength,
+          packSize: attrs.packSize,
+          hasBatches: effectiveBatches.length > 0 || Boolean(variantRow.has_batches),
+          batchId: primaryBatch?.id,
+          batchNumber: primaryBatch?.batchNumber,
+          expiryDate: varExpiryDate,
+          daysUntilExpiry: varDaysUntilExpiry,
+          expiryStatus: varExpiryStatus
+        } as any )
       };
     }
 
@@ -280,7 +336,7 @@ export class ProductRepository {
 
     const bundlePromoJson = dto.bundlePromo ? JSON.stringify(dto.bundlePromo) : null;
     const bulkTierJson = dto.bulkTier ? JSON.stringify(dto.bulkTier) : null;
-    const incomingBatches: Array<{ batchNumber?: string; expiryDate: string; quantity?: number; costPriceCents?: number }> =
+    const incomingBatches: Array<{ batchNumber?: string; expiryDate: string; quantity?: number; costPriceCents?: number; variantId?: string | null }> =
       Array.isArray((dto as any).batches) && (dto as any).batches.length > 0
         ? (dto as any).batches.filter((b: any) => b && String(b.expiryDate || '').trim())
         : (dto as any).expiryDate && String((dto as any).expiryDate).trim()
@@ -293,7 +349,8 @@ export class ProductRepository {
               }
             ]
           : [];
-    const hasBatches = Boolean(dto.hasBatches || incomingBatches.length > 0);
+    const variantsHaveBatches = Array.isArray(dto.variants) && dto.variants.some((v: any) => v && String(v.expiryDate || '').trim());
+    const hasBatches = Boolean(dto.hasBatches || incomingBatches.length > 0 || variantsHaveBatches);
 
     this.db.prepare(`
       INSERT INTO products (
@@ -345,15 +402,24 @@ export class ProductRepository {
         const skuDup = this.db.prepare('SELECT id FROM product_variants WHERE sku = ? AND id != ?').get(vSku, vId);
         if (skuDup) vSku = `${vSku}-${vId.slice(-4)}`;
 
-        let vBarcode = (v.barcode || `${cleanBarcode}${insertedVariants.length + 1}`).trim();
+        let vBarcode = (v.barcode || this.generateUniqueBarcode(effectiveStoreId)).trim();
         const bcDup = this.db.prepare('SELECT id FROM product_variants WHERE barcode = ? AND id != ?').get(vBarcode, vId);
-        if (bcDup) vBarcode = `${vBarcode}-${vId.slice(-4)}`;
+        if (bcDup) vBarcode = this.generateUniqueBarcode(effectiveStoreId);
 
-        const vName = (v.variantName || [v.size, v.color].filter(Boolean).join(' / ') || 'Standard').trim();
+        const vName = (
+          v.variantName ||
+          [v.strength, v.dosageForm, v.packSize].filter(Boolean).join(' ') ||
+          [v.size, v.color].filter(Boolean).join(' / ') ||
+          'Standard'
+        ).trim();
         const attrJson = JSON.stringify({
           size: v.size || undefined,
           color: v.color || undefined,
           colorHex: v.colorHex || undefined,
+          dosageForm: v.dosageForm || undefined,
+          strength: v.strength || undefined,
+          packSize: v.packSize || undefined,
+          unit: v.unit || undefined,
           ...(v.attributes || {})
         });
         const vCost = v.costPriceCents ?? dto.costPriceCents ?? 0;
@@ -379,6 +445,57 @@ export class ProductRepository {
           now
         );
 
+        let variantBatchId: string | undefined;
+        let variantBatchNumber: string | undefined;
+        const cleanVarExpiry = String(v.expiryDate || '').trim();
+        if (cleanVarExpiry) {
+          variantBatchId = `batch_${crypto.randomUUID().replace(/-/g, '').substring(0, 16)}`;
+          variantBatchNumber = String(v.batchNumber || `LOT-${vSku}`).trim();
+          const varBatchQty = Math.max(vStock > 0 ? vStock : 1, 0);
+          this.db.prepare(`
+            INSERT INTO product_batches (
+              id, product_id, variant_id, batch_number, expiry_date, cost_price_cents,
+              initial_qty, remaining_qty, is_recalled, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+          `).run(
+            variantBatchId,
+            id,
+            vId,
+            variantBatchNumber,
+            cleanVarExpiry,
+            vCost,
+            varBatchQty,
+            varBatchQty,
+            now,
+            now
+          );
+
+          this.db.prepare(`
+            INSERT INTO sync_outbox (id, entity_type, entity_id, change_type, payload_json, status, attempts, last_error, created_at, updated_at)
+            VALUES (?, 'PRODUCT_BATCH', ?, ?, ?, ?, 0, NULL, ?, ?)
+          `).run(
+            `sync_${crypto.randomUUID().replace(/-/g, '').substring(0, 16)}`,
+            variantBatchId,
+            SyncChangeType.INSERT,
+            JSON.stringify({
+              id: variantBatchId,
+              productId: id,
+              variantId: vId,
+              batchNumber: variantBatchNumber,
+              expiryDate: cleanVarExpiry,
+              costPriceCents: vCost,
+              initialQty: varBatchQty,
+              remainingQty: varBatchQty,
+              isRecalled: false,
+              createdAt: now,
+              updatedAt: now
+            }),
+            SyncStatus.PENDING,
+            now,
+            now
+          );
+        }
+
         insertedVariants.push({
           id: vId,
           productId: id,
@@ -388,6 +505,13 @@ export class ProductRepository {
           size: v.size,
           color: v.color,
           colorHex: v.colorHex,
+          dosageForm: v.dosageForm,
+          strength: v.strength,
+          packSize: v.packSize,
+          unit: v.unit,
+          batchId: variantBatchId,
+          batchNumber: variantBatchNumber,
+          expiryDate: cleanVarExpiry || undefined,
           attributesJson: attrJson,
           costPriceCents: vCost,
           sellingPriceCents: vSell,
@@ -435,13 +559,14 @@ export class ProductRepository {
       );
     }
 
-    // Persist expiry/batch tracking records into product_batches so expiry alerts & FEFO checkout work immediately
-    if (incomingBatches.length > 0) {
+    // Persist product-level expiry/batch tracking records into product_batches (skipping when variants already defined their own batches unless explicit variantId or non-variant product)
+    if (incomingBatches.length > 0 && (!variantsHaveBatches || incomingBatches.some((b) => b.variantId !== undefined))) {
       for (let bIdx = 0; bIdx < incomingBatches.length; bIdx++) {
         const b = incomingBatches[bIdx];
         const batchId = `batch_${crypto.randomUUID().replace(/-/g, '').substring(0, 16)}`;
         const batchNumber = String(b.batchNumber || `LOT-${finalSku}-${bIdx + 1}`).trim();
         const expiryDate = String(b.expiryDate).trim();
+        const targetVariantId = b.variantId || null;
         const qtyRaw = b.quantity !== undefined ? Number(b.quantity) : initialStock;
         const batchQty = Math.max(qtyRaw > 0 ? qtyRaw : (initialStock > 0 ? initialStock : 1), 0);
         const batchCost = b.costPriceCents !== undefined ? Number(b.costPriceCents) : (dto.costPriceCents || 0);
@@ -450,10 +575,11 @@ export class ProductRepository {
           INSERT INTO product_batches (
             id, product_id, variant_id, batch_number, expiry_date, cost_price_cents,
             initial_qty, remaining_qty, is_recalled, created_at, updated_at
-          ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, 0, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
         `).run(
           batchId,
           id,
+          targetVariantId,
           batchNumber,
           expiryDate,
           batchCost,
@@ -473,7 +599,7 @@ export class ProductRepository {
           JSON.stringify({
             id: batchId,
             productId: id,
-            variantId: null,
+            variantId: targetVariantId,
             batchNumber,
             expiryDate,
             costPriceCents: batchCost,
@@ -610,12 +736,14 @@ export class ProductRepository {
       const baseBarcode = (dto.barcode || existing.barcode || baseSku).trim();
 
       let idx = 1;
+      let anyVariantHasExpiry = false;
       for (const v of incoming as any[]) {
         const matchExisting = existingVars.find((ev) => {
           if (v.id && ev.id === v.id) return true;
           try {
             const attr = JSON.parse(ev.attributes_json || '{}');
             if (v.size && attr.size === v.size && (attr.color || '') === (v.color || '')) return true;
+            if (v.strength && attr.strength === v.strength && (attr.dosageForm || '') === (v.dosageForm || '')) return true;
           } catch { /* ignore */ }
           return false;
         });
@@ -627,15 +755,24 @@ export class ProductRepository {
         const skuDup = this.db.prepare('SELECT id FROM product_variants WHERE sku = ? AND id != ?').get(vSku, vId);
         if (skuDup) vSku = `${vSku}-${vId.slice(-4)}`;
 
-        let vBarcode = (v.barcode || matchExisting?.barcode || `${baseBarcode}${idx}`).trim();
+        let vBarcode = (v.barcode || matchExisting?.barcode || this.generateUniqueBarcode(existing.store_id)).trim();
         const bcDup = this.db.prepare('SELECT id FROM product_variants WHERE barcode = ? AND id != ?').get(vBarcode, vId);
-        if (bcDup) vBarcode = `${vBarcode}-${vId.slice(-4)}`;
+        if (bcDup) vBarcode = this.generateUniqueBarcode(existing.store_id);
 
-        const vName = (v.variantName || [v.size, v.color].filter(Boolean).join(' / ') || 'Standard').trim();
+        const vName = (
+          v.variantName ||
+          [v.strength, v.dosageForm, v.packSize].filter(Boolean).join(' ') ||
+          [v.size, v.color].filter(Boolean).join(' / ') ||
+          'Standard'
+        ).trim();
         const attrJson = JSON.stringify({
           size: v.size || undefined,
           color: v.color || undefined,
           colorHex: v.colorHex || undefined,
+          dosageForm: v.dosageForm || undefined,
+          strength: v.strength || undefined,
+          packSize: v.packSize || undefined,
+          unit: v.unit || undefined,
           ...(v.attributes || {})
         });
         const vCost = v.costPriceCents ?? dto.costPriceCents ?? existing.cost_price_cents ?? 0;
@@ -669,13 +806,93 @@ export class ProductRepository {
             VALUES (?, ?, ?, ?, ?, 5, 10, ?)
           `).run(`inv_${crypto.randomUUID().replace(/-/g, '').substring(0, 16)}`, existing.store_id, id, vId, vStock, now);
         }
+
+        const cleanVarExp = String(v.expiryDate || '').trim();
+        if (cleanVarExp) {
+          anyVariantHasExpiry = true;
+          const existingVarBatch = this.db.prepare(
+            'SELECT * FROM product_batches WHERE product_id = ? AND variant_id = ? ORDER BY remaining_qty DESC, expiry_date ASC LIMIT 1'
+          ).get(id, vId) as any;
+          const cleanVarLot = String(v.batchNumber || existingVarBatch?.batch_number || `LOT-${vSku}`).trim();
+          const varBatchQty = Math.max(vStock > 0 ? vStock : 1, 0);
+
+          if (existingVarBatch) {
+            this.db.prepare(`
+              UPDATE product_batches
+              SET batch_number = ?, expiry_date = ?, cost_price_cents = ?, remaining_qty = ?, updated_at = ?
+              WHERE id = ?
+            `).run(cleanVarLot, cleanVarExp, vCost, varBatchQty, now, existingVarBatch.id);
+
+            this.db.prepare(`
+              INSERT INTO sync_outbox (id, entity_type, entity_id, change_type, payload_json, status, attempts, last_error, created_at, updated_at)
+              VALUES (?, 'PRODUCT_BATCH', ?, ?, ?, ?, 0, NULL, ?, ?)
+            `).run(
+              `sync_${crypto.randomUUID().replace(/-/g, '').substring(0, 16)}`,
+              existingVarBatch.id,
+              SyncChangeType.UPDATE,
+              JSON.stringify({
+                id: existingVarBatch.id,
+                productId: id,
+                variantId: vId,
+                batchNumber: cleanVarLot,
+                expiryDate: cleanVarExp,
+                costPriceCents: vCost,
+                initialQty: existingVarBatch.initial_qty || varBatchQty,
+                remainingQty: varBatchQty,
+                isRecalled: Boolean(existingVarBatch.is_recalled),
+                updatedAt: now
+              }),
+              SyncStatus.PENDING,
+              now,
+              now
+            );
+          } else {
+            const newVarBatchId = `batch_${crypto.randomUUID().replace(/-/g, '').substring(0, 16)}`;
+            this.db.prepare(`
+              INSERT INTO product_batches (
+                id, product_id, variant_id, batch_number, expiry_date, cost_price_cents,
+                initial_qty, remaining_qty, is_recalled, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+            `).run(newVarBatchId, id, vId, cleanVarLot, cleanVarExp, vCost, varBatchQty, varBatchQty, now, now);
+
+            this.db.prepare(`
+              INSERT INTO sync_outbox (id, entity_type, entity_id, change_type, payload_json, status, attempts, last_error, created_at, updated_at)
+              VALUES (?, 'PRODUCT_BATCH', ?, ?, ?, ?, 0, NULL, ?, ?)
+            `).run(
+              `sync_${crypto.randomUUID().replace(/-/g, '').substring(0, 16)}`,
+              newVarBatchId,
+              SyncChangeType.INSERT,
+              JSON.stringify({
+                id: newVarBatchId,
+                productId: id,
+                variantId: vId,
+                batchNumber: cleanVarLot,
+                expiryDate: cleanVarExp,
+                costPriceCents: vCost,
+                initialQty: varBatchQty,
+                remainingQty: varBatchQty,
+                isRecalled: false,
+                createdAt: now,
+                updatedAt: now
+              }),
+              SyncStatus.PENDING,
+              now,
+              now
+            );
+          }
+        }
       }
 
       for (const ev of existingVars) {
         if (!keptVariantIds.has(ev.id) && ev.is_active) {
           this.db.prepare('UPDATE product_variants SET is_active = 0, updated_at = ? WHERE id = ?').run(now, ev.id);
           this.db.prepare('DELETE FROM inventory_levels WHERE product_id = ? AND variant_id = ?').run(id, ev.id);
+          this.db.prepare('UPDATE product_batches SET remaining_qty = 0, updated_at = ? WHERE product_id = ? AND variant_id = ?').run(now, id, ev.id);
         }
+      }
+
+      if (anyVariantHasExpiry) {
+        this.db.prepare('UPDATE products SET has_batches = 1, updated_at = ? WHERE id = ?').run(now, id);
       }
 
       const nextHasVariants = dto.hasVariants !== undefined ? dto.hasVariants : incoming.length > 0;
@@ -716,11 +933,12 @@ export class ProductRepository {
             : [])
         : undefined;
 
-    if (rawUpdateBatches !== undefined || (dto as any).hasBatches !== undefined) {
+    const variantsDefinedWithBatches = Array.isArray(dto.variants) && dto.variants.some((v: any) => v && String(v.expiryDate || '').trim());
+    if ((rawUpdateBatches !== undefined || (dto as any).hasBatches !== undefined) && !variantsDefinedWithBatches) {
       const validBatches = (rawUpdateBatches || []).filter((b: any) => b && String(b.expiryDate || '').trim());
       if ((dto as any).hasBatches === false || (rawUpdateBatches !== undefined && validBatches.length === 0)) {
         this.db.prepare('UPDATE products SET has_batches = 0, updated_at = ? WHERE id = ?').run(now, id);
-        this.db.prepare('UPDATE product_batches SET remaining_qty = 0, updated_at = ? WHERE product_id = ?').run(now, id);
+        this.db.prepare('UPDATE product_batches SET remaining_qty = 0, updated_at = ? WHERE product_id = ? AND variant_id IS NULL').run(now, id);
       } else if (validBatches.length > 0) {
         this.db.prepare('UPDATE products SET has_batches = 1, updated_at = ? WHERE id = ?').run(now, id);
         const liveStockRow = this.db.prepare(
@@ -729,7 +947,7 @@ export class ProductRepository {
         const currentLiveStock = Math.max(Number(liveStockRow?.current_stock ?? 1), 1);
 
         const existingBatches = this.db.prepare(
-          'SELECT * FROM product_batches WHERE product_id = ? ORDER BY remaining_qty DESC, expiry_date ASC'
+          'SELECT * FROM product_batches WHERE product_id = ? AND variant_id IS NULL ORDER BY remaining_qty DESC, expiry_date ASC'
         ).all(id) as any[];
 
         const primaryIncoming = validBatches[0];
@@ -1406,8 +1624,8 @@ export class ProductRepository {
 
     if (row.has_batches) {
       batches = (this.db.prepare(`
-        SELECT id, batch_number as batchNumber, expiry_date as expiryDate, remaining_qty as remainingQty,
-               cost_price_cents as costPriceCents, is_recalled as isRecalled
+        SELECT id, variant_id as variantId, batch_number as batchNumber, expiry_date as expiryDate,
+               remaining_qty as remainingQty, cost_price_cents as costPriceCents, is_recalled as isRecalled
         FROM product_batches
         WHERE product_id = ? AND remaining_qty > 0
         ORDER BY expiry_date ASC
@@ -1416,7 +1634,7 @@ export class ProductRepository {
       if (batches.length > 0 && batches[0].expiryDate) {
         earliestExpiryDate = batches[0].expiryDate;
         daysUntilExpiry = computeCalendarDayDiff(batches[0].expiryDate);
-        if (daysUntilExpiry <= 0) {
+        if (batches[0].isRecalled || daysUntilExpiry <= 0) {
           expiryStatus = 'EXPIRED';
         } else if (daysUntilExpiry <= 7) {
           expiryStatus = 'EXPIRING_CRITICAL';
@@ -1440,6 +1658,22 @@ export class ProductRepository {
       variants = rawVars.map((v) => {
         let attr: any = {};
         try { attr = JSON.parse(v.attributes_json || '{}'); } catch { /* ignore */ }
+        const variantBatches = (batches || []).filter((b: any) => b.variantId === v.id);
+        const primaryVarBatch = variantBatches[0] || (batches || []).find((b: any) => !b.variantId);
+        let vDaysUntilExpiry: number | undefined;
+        let vExpiryStatus: 'EXPIRED' | 'EXPIRING_CRITICAL' | 'EXPIRING_SOON' | 'HEALTHY' | undefined;
+        if (primaryVarBatch?.expiryDate) {
+          vDaysUntilExpiry = computeCalendarDayDiff(primaryVarBatch.expiryDate);
+          if (primaryVarBatch.isRecalled || vDaysUntilExpiry <= 0) {
+            vExpiryStatus = 'EXPIRED';
+          } else if (vDaysUntilExpiry <= 7) {
+            vExpiryStatus = 'EXPIRING_CRITICAL';
+          } else if (vDaysUntilExpiry <= 30) {
+            vExpiryStatus = 'EXPIRING_SOON';
+          } else {
+            vExpiryStatus = 'HEALTHY';
+          }
+        }
         return {
           id: v.id,
           sku: v.sku,
@@ -1448,6 +1682,16 @@ export class ProductRepository {
           size: attr.size,
           color: attr.color,
           colorHex: attr.colorHex,
+          dosageForm: attr.dosageForm,
+          strength: attr.strength,
+          packSize: attr.packSize,
+          unit: attr.unit || row.unit,
+          batchId: primaryVarBatch?.id,
+          batchNumber: primaryVarBatch?.batchNumber,
+          expiryDate: primaryVarBatch?.expiryDate,
+          daysUntilExpiry: vDaysUntilExpiry,
+          expiryStatus: vExpiryStatus,
+          isRecalled: primaryVarBatch ? Boolean(primaryVarBatch.isRecalled) : false,
           costPriceCents: v.costPriceCents,
           sellingPriceCents: v.sellingPriceCents,
           currentStock: v.currentStock

@@ -6,6 +6,8 @@ import { POSBridge } from '../../api/pos-bridge.ts';
 
 export interface StickerProductInput {
   id: string;
+  productId?: string;
+  variantId?: string;
   name: string;
   sku: string;
   barcode: string;
@@ -14,6 +16,8 @@ export interface StickerProductInput {
   isWeighingScale?: boolean;
   currentStock?: number;
   variantName?: string;
+  expiryDate?: string;
+  variants?: any[];
 }
 
 interface BarcodeStickerPrintModalProps {
@@ -146,10 +150,36 @@ export const BarcodeStickerPrintModal: React.FC<BarcodeStickerPrintModalProps> =
 
   useEffect(() => {
     if (!isOpen) return;
-    setLocalProducts(products);
-    const initialCopies: Record<string, number> = {};
+    const expandedQueue: StickerProductInput[] = [];
     for (const p of products) {
-      initialCopies[p.id] = 1;
+      if (Array.isArray(p.variants) && p.variants.length > 0 && !p.variantId) {
+        for (const v of p.variants) {
+          expandedQueue.push({
+            id: `${p.id}::${v.id}`,
+            productId: p.id,
+            variantId: v.id,
+            name: p.name,
+            variantName: v.variantName,
+            sku: v.sku || p.sku,
+            barcode: v.barcode || p.barcode,
+            sellingPriceCents: v.sellingPriceCents ?? p.sellingPriceCents,
+            unit: v.unit || p.unit,
+            isWeighingScale: p.isWeighingScale,
+            currentStock: v.currentStock ?? 0,
+            expiryDate: v.expiryDate || p.expiryDate
+          });
+        }
+      } else {
+        expandedQueue.push({
+          ...p,
+          productId: p.productId || p.id
+        });
+      }
+    }
+    setLocalProducts(expandedQueue);
+    const initialCopies: Record<string, number> = {};
+    for (const item of expandedQueue) {
+      initialCopies[item.id] = 1;
     }
     setCopiesById(initialCopies);
     setNotice(null);
@@ -170,6 +200,24 @@ export const BarcodeStickerPrintModal: React.FC<BarcodeStickerPrintModalProps> =
     () => localProducts.reduce((sum, p) => sum + Math.max(0, Number(copiesById[p.id] ?? 1)), 0),
     [localProducts, copiesById]
   );
+
+  const sampleProduct =
+    localProducts.find((p) => (copiesById[p.id] ?? 0) > 0) || localProducts[0] || null;
+  const sampleSvg = useMemo(() => {
+    if (!sampleProduct) return '';
+    const code = (sampleProduct.barcode || sampleProduct.sku || '8964000000005').trim();
+    try {
+      return renderBarcodeSvgMarkup(code, {
+        height: 44,
+        moduleWidth: 1.7,
+        quietZoneModules: 8,
+        showText: true,
+        fontSize: 11
+      });
+    } catch {
+      return '';
+    }
+  }, [sampleProduct]);
 
   if (!isOpen) return null;
 
@@ -198,7 +246,36 @@ export const BarcodeStickerPrintModal: React.FC<BarcodeStickerPrintModalProps> =
     setGeneratingId(p.id);
     setNotice(null);
     try {
-      const res = await POSBridge.products.assignGeneratedBarcode(p.id, storeId);
+      if (p.variantId && p.productId) {
+        const genRes = await POSBridge.products.generateBarcode(storeId);
+        const newCode = genRes?.barcode;
+        if (!newCode) {
+          setNotice({ type: 'error', text: 'Could not generate unique variant barcode.' });
+          return;
+        }
+        const fullProd = await POSBridge.products.getById(p.productId);
+        if (fullProd && Array.isArray(fullProd.variants)) {
+          const nextVars = fullProd.variants.map((v: any) =>
+            v.id === p.variantId ? { ...v, barcode: newCode } : v
+          );
+          const updated = await POSBridge.products.update(p.productId, {
+            variants: nextVars,
+            hasVariants: true
+          });
+          setLocalProducts((prev) =>
+            prev.map((item) => (item.id === p.id ? { ...item, barcode: newCode } : item))
+          );
+          onProductBarcodeUpdated?.(updated?.data || updated || fullProd);
+          setNotice({
+            type: 'success',
+            text: `Assigned unique EAN-13 barcode ${newCode} to "${p.name} (${p.variantName})".`
+          });
+          return;
+        }
+      }
+
+      const targetProdId = p.productId || p.id;
+      const res = await POSBridge.products.assignGeneratedBarcode(targetProdId, storeId);
       if (res?.success && res.barcode) {
         setLocalProducts((prev) =>
           prev.map((item) => (item.id === p.id ? { ...item, barcode: res.barcode } : item))
@@ -445,24 +522,6 @@ export const BarcodeStickerPrintModal: React.FC<BarcodeStickerPrintModalProps> =
       setIsPrinting(false);
     }
   };
-
-  const sampleProduct =
-    localProducts.find((p) => (copiesById[p.id] ?? 0) > 0) || localProducts[0] || null;
-  const sampleSvg = useMemo(() => {
-    if (!sampleProduct) return '';
-    const code = (sampleProduct.barcode || sampleProduct.sku || '8964000000005').trim();
-    try {
-      return renderBarcodeSvgMarkup(code, {
-        height: 44,
-        moduleWidth: 1.7,
-        quietZoneModules: 8,
-        showText: true,
-        fontSize: 11
-      });
-    } catch {
-      return '';
-    }
-  }, [sampleProduct]);
 
   return (
     <div className="modal-backdrop" style={{ zIndex: 9700 }}>
@@ -757,9 +816,15 @@ export const BarcodeStickerPrintModal: React.FC<BarcodeStickerPrintModalProps> =
                   return (
                     <tr key={p.id}>
                       <td>
-                        <div style={{ fontWeight: 700, fontSize: '12.5px' }}>{p.name}</div>
+                        <div style={{ fontWeight: 700, fontSize: '12.5px' }}>
+                          {p.name}
+                          {p.variantName ? (
+                            <span style={{ color: 'var(--accent-indigo)', fontWeight: 800 }}> ({p.variantName})</span>
+                          ) : null}
+                        </div>
                         <div className="mono" style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>
                           {p.sku} {formatUnitSuffix(p.unit, p.isWeighingScale)}
+                          {p.expiryDate ? ` • Exp: ${String(p.expiryDate).slice(0, 10)}` : ''}
                         </div>
                       </td>
                       <td>

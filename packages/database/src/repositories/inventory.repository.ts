@@ -24,6 +24,8 @@ function computeLocalCalendarDayDiff(expiryDateStr: string, referenceNow: Date =
 export interface ProductExpiryAlertItem {
   batchId: string;
   productId: string;
+  variantId?: string | null;
+  variantName?: string | null;
   productName: string;
   productSku: string;
   barcode: string;
@@ -402,12 +404,14 @@ export class InventoryRepository {
   /**
    * Get Batches with Expiry Risk Analysis (Store-Isolated)
    */
-  public getBatches(filters?: { storeId?: string; expiringWithinDays?: number; recalledOnly?: boolean; productId?: string }): any[] {
+  public getBatches(filters?: { storeId?: string; expiringWithinDays?: number; recalledOnly?: boolean; productId?: string; variantId?: string }): any[] {
     let sql = `
-      SELECT pb.*, p.name as product_name, p.sku as product_sku, p.store_id
+      SELECT pb.*, p.name as product_name, p.sku as product_sku, p.store_id,
+             pv.variant_name as variant_name, pv.sku as variant_sku, pv.barcode as variant_barcode
       FROM product_batches pb
       JOIN products p ON pb.product_id = p.id
-      WHERE pb.remaining_qty > 0
+      LEFT JOIN product_variants pv ON pb.variant_id = pv.id
+      WHERE pb.remaining_qty > 0 AND p.is_active = 1 AND (pb.variant_id IS NULL OR pv.is_active = 1)
     `;
     const params: any[] = [];
 
@@ -419,6 +423,11 @@ export class InventoryRepository {
     if (filters?.productId) {
       sql += ` AND pb.product_id = ?`;
       params.push(filters.productId);
+    }
+
+    if (filters?.variantId) {
+      sql += ` AND pb.variant_id = ?`;
+      params.push(filters.variantId);
     }
 
     if (filters?.recalledOnly) {
@@ -440,11 +449,17 @@ export class InventoryRepository {
         status = 'EXPIRING_SOON';
       }
 
+      const displayProductName = r.variant_name ? `${r.product_name} (${r.variant_name})` : r.product_name;
+
       return {
         id: r.id,
         productId: r.product_id,
-        productName: r.product_name,
-        productSku: r.product_sku,
+        variantId: r.variant_id || null,
+        variantName: r.variant_name || null,
+        productName: displayProductName,
+        baseProductName: r.product_name,
+        productSku: r.variant_sku || r.product_sku,
+        barcode: r.variant_barcode || undefined,
         batchNumber: r.batch_number,
         expiryDate: r.expiry_date,
         costPriceCents: r.cost_price_cents,
@@ -471,13 +486,15 @@ export class InventoryRepository {
   public getExpiryNotifications(storeId?: string, warningDays: number = 30): ProductExpiryNotificationsPayload {
     const safeWindow = Math.max(1, Number(warningDays) || 30);
     let sql = `
-      SELECT pb.id as batch_id, pb.product_id, pb.batch_number, pb.expiry_date, pb.remaining_qty, pb.is_recalled,
+      SELECT pb.id as batch_id, pb.product_id, pb.variant_id, pb.batch_number, pb.expiry_date, pb.remaining_qty, pb.is_recalled,
              p.name as product_name, p.sku as product_sku, p.barcode, p.unit, p.store_id,
+             pv.variant_name as variant_name, pv.sku as variant_sku, pv.barcode as variant_barcode,
              COALESCE(il.current_stock, pb.remaining_qty) as current_stock
       FROM product_batches pb
       JOIN products p ON pb.product_id = p.id
-      LEFT JOIN inventory_levels il ON p.id = il.product_id AND il.variant_id IS NULL AND il.store_id = p.store_id
-      WHERE p.is_active = 1 AND pb.remaining_qty > 0
+      LEFT JOIN product_variants pv ON pb.variant_id = pv.id
+      LEFT JOIN inventory_levels il ON p.id = il.product_id AND (il.variant_id IS pb.variant_id) AND il.store_id = p.store_id
+      WHERE p.is_active = 1 AND pb.remaining_qty > 0 AND (pb.variant_id IS NULL OR pv.is_active = 1)
     `;
     const params: any[] = [];
     if (storeId) {
@@ -502,6 +519,8 @@ export class InventoryRepository {
       const diffDays = computeLocalCalendarDayDiff(r.expiry_date, now);
       if (diffDays > safeWindow && !r.is_recalled) continue;
 
+      const displayProductName = r.variant_name ? `${r.product_name} (${r.variant_name})` : r.product_name;
+
       let status: 'EXPIRED' | 'EXPIRING_CRITICAL' | 'EXPIRING_SOON';
       let severity: 'CRITICAL' | 'HIGH' | 'MEDIUM';
       let message: string;
@@ -510,33 +529,35 @@ export class InventoryRepository {
         status = 'EXPIRED';
         severity = 'CRITICAL';
         expiredCount++;
-        message = `${r.product_name} (Batch ${r.batch_number}) is quarantined / recalled.`;
+        message = `${displayProductName} (Batch ${r.batch_number}) is quarantined / recalled.`;
       } else if (diffDays <= 0) {
         status = 'EXPIRED';
         severity = 'CRITICAL';
         expiredCount++;
         message =
           diffDays === 0
-            ? `${r.product_name} expires TODAY (${r.expiry_date}).`
-            : `${r.product_name} expired ${Math.abs(diffDays)} day(s) ago (${r.expiry_date}).`;
+            ? `${displayProductName} expires TODAY (${r.expiry_date}).`
+            : `${displayProductName} expired ${Math.abs(diffDays)} day(s) ago (${r.expiry_date}).`;
       } else if (diffDays <= 7) {
         status = 'EXPIRING_CRITICAL';
         severity = 'HIGH';
         critical7DaysCount++;
-        message = `${r.product_name} expires in ${diffDays} day(s) (${r.expiry_date}).`;
+        message = `${displayProductName} expires in ${diffDays} day(s) (${r.expiry_date}).`;
       } else {
         status = 'EXPIRING_SOON';
         severity = 'MEDIUM';
         expiringSoonCount++;
-        message = `${r.product_name} expires in ${diffDays} days (${r.expiry_date}).`;
+        message = `${displayProductName} expires in ${diffDays} days (${r.expiry_date}).`;
       }
 
       alerts.push({
         batchId: r.batch_id,
         productId: r.product_id,
-        productName: r.product_name,
-        productSku: r.product_sku,
-        barcode: r.barcode || r.product_sku,
+        variantId: r.variant_id || null,
+        variantName: r.variant_name || null,
+        productName: displayProductName,
+        productSku: r.variant_sku || r.product_sku,
+        barcode: r.variant_barcode || r.barcode || r.product_sku,
         unit: r.unit || 'PIECE',
         batchNumber: r.batch_number,
         expiryDate: r.expiry_date,

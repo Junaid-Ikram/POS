@@ -19,7 +19,8 @@ import {
   Tag,
   FileSpreadsheet,
   Printer,
-  Calendar
+  Calendar,
+  Trash2
 } from 'lucide-react';
 import { POSBridge } from '../../api/pos-bridge.ts';
 import { EntitlementService } from '../../services/entitlement.ts';
@@ -50,6 +51,21 @@ interface ProductManagementTabProps {
 }
 
 type SizeGroupKey = keyof typeof STANDARD_SIZE_GROUPS;
+
+interface MedicineVariantDraft {
+  id?: string;
+  key: string;
+  dosageForm: string;
+  strength: string;
+  packSize: string;
+  batchNumber: string;
+  expiryDate: string;
+  costPriceRupees: number;
+  sellingPriceRupees: number;
+  currentStock: number;
+  sku: string;
+  barcode: string;
+}
 
 function comboKey(size: string, color: string): string {
   return `${size.trim()}|||${color.trim()}`;
@@ -140,6 +156,8 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
   const [rackLocation, setRackLocation] = useState('');
   const [nearExpiryDiscountPct, setNearExpiryDiscountPct] = useState<number>(0);
   const [showMedicineDetails, setShowMedicineDetails] = useState(true);
+  const [useMedicineVariants, setUseMedicineVariants] = useState<boolean>(false);
+  const [medicineVariants, setMedicineVariants] = useState<MedicineVariantDraft[]>([]);
 
   // Grocery & General Retail fields
   const [isWeighingScale, setIsWeighingScale] = useState(false);
@@ -364,6 +382,42 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
     return sum;
   }, [selectedSizes, selectedColors, combinationStockMap]);
 
+  const totalMedicineVariantStock = useMemo(
+    () => medicineVariants.reduce((sum, v) => sum + Math.max(0, Number(v.currentStock || 0)), 0),
+    [medicineVariants]
+  );
+
+  const createMedicineVariantDraft = (preset?: Partial<MedicineVariantDraft>, idxHint: number = medicineVariants.length + 1): MedicineVariantDraft => {
+    const defaultExp = new Date();
+    defaultExp.setMonth(defaultExp.getMonth() + 24);
+    return {
+      id: preset?.id,
+      key: `mvar_${Date.now()}_${Math.random().toString(36).slice(2, 7)}_${idxHint}`,
+      dosageForm: preset?.dosageForm || 'Tablets',
+      strength: preset?.strength || '500mg',
+      packSize: preset?.packSize || '',
+      batchNumber: preset?.batchNumber || `LOT-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`,
+      expiryDate: preset?.expiryDate || expiryDate || defaultExp.toISOString().split('T')[0],
+      costPriceRupees: preset?.costPriceRupees ?? (costPriceRupees || 100),
+      sellingPriceRupees: preset?.sellingPriceRupees ?? (sellingPriceRupees || 150),
+      currentStock: preset?.currentStock ?? 20,
+      sku: preset?.sku || `${sku || 'MED'}-V${idxHint}`,
+      barcode: preset?.barcode || generateRandomBarcode()
+    };
+  };
+
+  const handleAddMedicineVariantRow = (preset?: Partial<MedicineVariantDraft>) => {
+    setMedicineVariants((prev) => [...prev, createMedicineVariantDraft(preset, prev.length + 1)]);
+  };
+
+  const handleUpdateMedicineVariantRow = (key: string, patch: Partial<MedicineVariantDraft>) => {
+    setMedicineVariants((prev) => prev.map((row) => (row.key === key ? { ...row, ...patch } : row)));
+  };
+
+  const handleRemoveMedicineVariantRow = (key: string) => {
+    setMedicineVariants((prev) => prev.filter((row) => row.key !== key));
+  };
+
   const handleAddCustomColor = () => {
     const clean = customColorName.trim();
     if (!clean) return;
@@ -487,6 +541,11 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
     setRackLocation('');
     setNearExpiryDiscountPct(0);
     setShowMedicineDetails(isPharmacyLicensed);
+    setUseMedicineVariants(false);
+    setMedicineVariants([
+      createMedicineVariantDraft({ dosageForm: 'Tablets', strength: '500mg', expiryDate: futureExp.toISOString().split('T')[0] }, 1),
+      createMedicineVariantDraft({ dosageForm: 'Syrup', strength: '120mg/5ml', packSize: '60ml', expiryDate: futureExp.toISOString().split('T')[0] }, 2)
+    ]);
 
     // Grocery & General Retail defaults
     setWholesalePriceRupees(0);
@@ -520,15 +579,46 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
     setLowStockThreshold(p.lowStockThreshold || 10);
     setIsWeighingScale(Boolean(p.isWeighingScale));
 
-    // Hydrate Boutique variants & custom colors
+    // Hydrate Boutique variants OR Pharmacy medicine strength/form variants
     const prodVars: any[] = Array.isArray(p.variants) ? p.variants : [];
     const updatedPalette = getAllPaletteColors(activeStoreId, prodVars);
     setPaletteColors(updatedPalette);
     setFabric(p.fabric || '100% Egyptian Cotton');
     const hasVarItems = prodVars.length > 0;
-    setUseVariantMatrix(hasVarItems);
+    const isPharmacyVarProduct =
+      isPharmacyLicensed &&
+      hasVarItems &&
+      prodVars.some((v) => v.dosageForm || v.strength || v.expiryDate || (!v.size && !v.color));
 
-    if (hasVarItems) {
+    setUseVariantMatrix(isBoutiqueLicensed && hasVarItems);
+    setUseMedicineVariants(isPharmacyVarProduct);
+
+    if (isPharmacyVarProduct) {
+      setMedicineVariants(
+        prodVars.map((v, idx) => ({
+          id: v.id,
+          key: `mvar_existing_${v.id || idx}`,
+          dosageForm: v.dosageForm || 'Tablets',
+          strength: v.strength || v.variantName || '',
+          packSize: v.packSize || '',
+          batchNumber: v.batchNumber || `LOT-${v.sku || p.sku}`,
+          expiryDate: v.expiryDate ? String(v.expiryDate).split('T')[0] : '',
+          costPriceRupees: Money.toRupees(v.costPriceCents ?? p.costPriceCents ?? 0),
+          sellingPriceRupees: Money.toRupees(v.sellingPriceCents ?? p.sellingPriceCents ?? 0),
+          currentStock: Math.max(0, Number(v.currentStock ?? 0)),
+          sku: v.sku || `${p.sku}-V${idx + 1}`,
+          barcode: v.barcode || generateRandomBarcode()
+        }))
+      );
+    } else {
+      const defExp = new Date();
+      defExp.setMonth(defExp.getMonth() + 24);
+      setMedicineVariants([
+        createMedicineVariantDraft({ dosageForm: 'Tablets', strength: '500mg', expiryDate: defExp.toISOString().split('T')[0] }, 1)
+      ]);
+    }
+
+    if (isBoutiqueLicensed && hasVarItems) {
       const sizesSet = new Set<string>();
       const colorsSet = new Set<string>();
       const stockMap: Record<string, number> = {};
@@ -560,8 +650,8 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
     }
 
     // Pharmacy details & universal perishable expiry hydration
-    const hasExistingExpiry = Boolean((p.batches && p.batches.length > 0) || p.expiryDate);
-    const isMed = isPharmacyLicensed && Boolean(p.isControlledMedicine || p.genericFormula || hasExistingExpiry);
+    const hasExistingExpiry = Boolean((p.batches && p.batches.length > 0) || p.expiryDate || isPharmacyVarProduct);
+    const isMed = isPharmacyLicensed && Boolean(p.isControlledMedicine || p.requiresPrescription || p.genericFormula || hasExistingExpiry);
     setIsMedicineProduct(isMed);
     setTrackProductExpiry(isPharmacyLicensed ? isMed : hasExistingExpiry);
     setIsControlledMedicine(Boolean(p.isControlledMedicine));
@@ -640,12 +730,59 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
         return;
       }
       builtVariants = list;
+    } else if (isPharmacyLicensed && isMedicineProduct && useMedicineVariants) {
+      if (medicineVariants.length === 0) {
+        setFormError('Please add at least one medicine strength/form variant (e.g., 500mg Tablets or 120mg/5ml Syrup), or disable Multi-Variant Mode.');
+        return;
+      }
+      const list: any[] = [];
+      for (let i = 0; i < medicineVariants.length; i++) {
+        const mv = medicineVariants[i];
+        const cleanStrength = mv.strength.trim();
+        const cleanForm = mv.dosageForm.trim() || 'Tablets';
+        const cleanExp = mv.expiryDate.trim().slice(0, 10);
+        if (!cleanStrength) {
+          setFormError(`Variant #${i + 1}: Please enter a Strength / Concentration (e.g., 250mg, 500mg, or 120mg/5ml).`);
+          return;
+        }
+        if (!cleanExp) {
+          setFormError(`Variant #${i + 1} (${cleanStrength} ${cleanForm}): Expiry Date is required for every medicine variant.`);
+          return;
+        }
+        const cleanPack = mv.packSize.trim();
+        const vLabel = [cleanStrength, cleanForm, cleanPack ? `(${cleanPack})` : ''].filter(Boolean).join(' ');
+        const varUnit =
+          cleanForm.toLowerCase().includes('syrup') ||
+          cleanForm.toLowerCase().includes('suspension') ||
+          cleanForm.toLowerCase().includes('drop')
+            ? 'BOTTLE'
+            : 'BOX';
+        list.push({
+          id: mv.id,
+          sku: (mv.sku || `${cleanBaseSku}-${cleanStrength.replace(/[^A-Za-z0-9]/g, '').toUpperCase()}-${i + 1}`).trim(),
+          barcode: (mv.barcode || generateRandomBarcode()).trim(),
+          variantName: vLabel,
+          dosageForm: cleanForm,
+          strength: cleanStrength,
+          packSize: cleanPack || undefined,
+          unit: varUnit,
+          batchNumber: mv.batchNumber.trim() || `LOT-${cleanBaseSku}-${i + 1}`,
+          expiryDate: cleanExp,
+          costPriceCents: Money.toCents(Number(mv.costPriceRupees) || 0),
+          sellingPriceCents: Money.toCents(Number(mv.sellingPriceRupees) || 0),
+          initialStock: Math.max(0, Number(mv.currentStock) || 0),
+          currentStock: Math.max(0, Number(mv.currentStock) || 0)
+        });
+      }
+      builtVariants = list;
     }
 
     try {
       const effectiveMed = isPharmacyLicensed && isMedicineProduct;
+      const hasPharmacyMultiVariants = Boolean(effectiveMed && useMedicineVariants && builtVariants && builtVariants.length > 0);
       const shouldSaveExpiryBatch = Boolean(
-        (effectiveMed || (!isPharmacyLicensed && !isBoutiqueLicensed && trackProductExpiry)) &&
+        !hasPharmacyMultiVariants &&
+          (effectiveMed || (!isPharmacyLicensed && !isBoutiqueLicensed && trackProductExpiry)) &&
           expiryDate &&
           expiryDate.trim()
       );
@@ -677,14 +814,14 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
         brandId: brandId || undefined,
         taxRateId: taxRateId || undefined,
         unit: resolvedUnit as any,
-        costPriceCents: costCents,
-        sellingPriceCents: sellCents,
+        costPriceCents: hasPharmacyMultiVariants ? builtVariants![0].costPriceCents : costCents,
+        sellingPriceCents: hasPharmacyMultiVariants ? builtVariants![0].sellingPriceCents : sellCents,
         wholesalePriceCents: isGeneralRetail && wholesalePriceRupees > 0 ? Money.toCents(wholesalePriceRupees) : 0,
         lowStockThreshold,
         currentStock: effectiveInitialStock,
         fabric: isBoutiqueLicensed ? (fabric.trim() || undefined) : undefined,
         hasVariants: Boolean(builtVariants && builtVariants.length > 0),
-        variants: isBoutiqueLicensed ? (builtVariants || []) : undefined,
+        variants: isBoutiqueLicensed || isPharmacyLicensed ? (builtVariants || []) : undefined,
         isWeighingScale: !isBoutiqueLicensed ? Boolean(isWeighingScale) : false,
         serialTrackingEnabled: isGeneralRetail ? serialTrackingEnabled : false,
         warrantyDays: isGeneralRetail && warrantyDays > 0 ? warrantyDays : 0,
@@ -693,14 +830,25 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
         rackLocation: isPharmacyLicensed ? (rackLocation.trim() || undefined) : undefined,
         nearExpiryDiscountPct: effectiveMed && nearExpiryDiscountPct > 0 ? nearExpiryDiscountPct : 0,
         isControlledMedicine: effectiveMed ? isControlledMedicine : false,
-        description: effectiveMed && genericFormula ? `Generic: ${genericFormula.trim()} | Strength: ${strength.trim()} | Form: ${dosageForm}` : undefined,
+        description: effectiveMed
+          ? hasPharmacyMultiVariants
+            ? [
+                genericFormula.trim() ? `Generic: ${genericFormula.trim()}` : '',
+                `Variants: ${builtVariants!.map((v) => v.variantName).join(', ')}`
+              ]
+                .filter(Boolean)
+                .join(' | ')
+            : genericFormula
+              ? `Generic: ${genericFormula.trim()} | Strength: ${strength.trim()} | Form: ${dosageForm}`
+              : undefined
+          : undefined,
         genericFormula: effectiveMed ? genericFormula.trim() || undefined : undefined,
-        strength: effectiveMed ? strength.trim() || undefined : undefined,
-        dosageForm: effectiveMed ? dosageForm : undefined,
+        strength: effectiveMed && !hasPharmacyMultiVariants ? strength.trim() || undefined : undefined,
+        dosageForm: effectiveMed && !hasPharmacyMultiVariants ? dosageForm : undefined,
         requiresPrescription: effectiveMed ? requiresPrescription : false,
-        hasBatches: shouldSaveExpiryBatch,
-        batches: expiryBatches,
-        expiryDate: shouldSaveExpiryBatch ? cleanExpiryYmd : ''
+        hasBatches: shouldSaveExpiryBatch || hasPharmacyMultiVariants,
+        batches: hasPharmacyMultiVariants ? undefined : expiryBatches,
+        expiryDate: hasPharmacyMultiVariants ? undefined : shouldSaveExpiryBatch ? cleanExpiryYmd : ''
       };
 
       if (editingProduct) {
@@ -1094,27 +1242,41 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
                             fontWeight: 600,
                             display: 'inline-flex',
                             alignItems: 'center',
-                            gap: '5px'
+                            gap: '5px',
+                            flexWrap: 'wrap'
                           }}>
                             <Layers size={11} color="var(--accent-indigo)" />
-                            <span>{varList.length} Combinations</span>
-                            {uniqueColors.slice(0, 5).map((col) => {
-                              const sample = varList.find((v) => (v.color || v.variantName?.split('/')[1]?.trim()) === col);
-                              const hex = resolveColorHex(col, sample?.colorHex, paletteColors);
-                              return (
-                                <span
-                                  key={col}
-                                  title={col}
-                                  style={{
-                                    width: '9px',
-                                    height: '9px',
-                                    borderRadius: '50%',
-                                    backgroundColor: hex,
-                                    border: '1px solid var(--border-strong)'
-                                  }}
-                                />
-                              );
-                            })}
+                            {isPharmacyLicensed ? (
+                              <span>
+                                {varList.length} Variants:{' '}
+                                {varList
+                                  .slice(0, 3)
+                                  .map((v: any) => v.variantName)
+                                  .join(', ')}
+                                {varList.length > 3 ? ` +${varList.length - 3}` : ''}
+                              </span>
+                            ) : (
+                              <>
+                                <span>{varList.length} Combinations</span>
+                                {uniqueColors.slice(0, 5).map((col) => {
+                                  const sample = varList.find((v) => (v.color || v.variantName?.split('/')[1]?.trim()) === col);
+                                  const hex = resolveColorHex(col, sample?.colorHex, paletteColors);
+                                  return (
+                                    <span
+                                      key={col}
+                                      title={col}
+                                      style={{
+                                        width: '9px',
+                                        height: '9px',
+                                        borderRadius: '50%',
+                                        backgroundColor: hex,
+                                        border: '1px solid var(--border-strong)'
+                                      }}
+                                    />
+                                  );
+                                })}
+                              </>
+                            )}
                           </span>
                         )}
                       </div>
@@ -1216,7 +1378,7 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
       {/* Add / Edit Product Modal */}
       {isModalOpen && (
         <div className="modal-backdrop">
-          <div className="modal-container" style={{ maxWidth: isBoutiqueLicensed ? '780px' : '660px', width: '100%', maxHeight: '90vh', display: 'flex', flexDirection: 'column' }}>
+          <div className="modal-container" style={{ maxWidth: isBoutiqueLicensed || (isPharmacyLicensed && useMedicineVariants) ? '860px' : '660px', width: '100%', maxHeight: '90vh', display: 'flex', flexDirection: 'column' }}>
             <div className="modal-header">
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                 <div style={{
@@ -1565,13 +1727,15 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
                   <label className="form-label">
                     {isBoutiqueLicensed && useVariantMatrix
                       ? 'Matrix Stock'
-                      : currentWeightMode === 'CUSTOM_WEIGHT'
-                        ? 'Total Loose Stock (kg) *'
-                        : currentWeightMode === '1KG'
-                          ? 'Stock (1 kg packs) *'
-                          : currentWeightMode === '500G'
-                            ? 'Stock (500 g packs) *'
-                            : 'Stock Quantity *'}
+                      : isPharmacyLicensed && isMedicineProduct && useMedicineVariants
+                        ? 'Variant Stock'
+                        : currentWeightMode === 'CUSTOM_WEIGHT'
+                          ? 'Total Loose Stock (kg) *'
+                          : currentWeightMode === '1KG'
+                            ? 'Stock (1 kg packs) *'
+                            : currentWeightMode === '500G'
+                              ? 'Stock (500 g packs) *'
+                              : 'Stock Quantity *'}
                   </label>
                   {isBoutiqueLicensed && useVariantMatrix ? (
                     <div
@@ -1588,6 +1752,23 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
                       <span>{totalVariantStock} Units</span>
                       <span style={{ fontSize: '10px', fontFamily: 'var(--font-sans)', color: 'var(--text-muted)', fontWeight: 600 }}>
                         {stockedCombinations.filter((c) => c.qty > 0).length} combos
+                      </span>
+                    </div>
+                  ) : isPharmacyLicensed && isMedicineProduct && useMedicineVariants ? (
+                    <div
+                      className="form-input mono"
+                      style={{
+                        backgroundColor: 'var(--bg-surface-elevated)',
+                        color: totalMedicineVariantStock > 0 ? 'var(--accent-emerald)' : 'var(--accent-rose)',
+                        fontWeight: 800,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between'
+                      }}
+                    >
+                      <span>{totalMedicineVariantStock} Units</span>
+                      <span style={{ fontSize: '10px', fontFamily: 'var(--font-sans)', color: 'var(--text-muted)', fontWeight: 600 }}>
+                        {medicineVariants.length} variants
                       </span>
                     </div>
                   ) : (
@@ -2091,13 +2272,37 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
                   </div>
 
                   {isMedicineProduct && showMedicineDetails && (
-                    <div style={{ marginTop: '12px', display: 'flex', flexDirection: 'column', gap: '10px', paddingTop: '12px', borderTop: '1px solid var(--border-subtle)' }}>
-                      <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr', gap: '10px' }}>
+                    <div style={{ marginTop: '12px', display: 'flex', flexDirection: 'column', gap: '12px', paddingTop: '12px', borderTop: '1px solid var(--border-subtle)' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', padding: '8px 12px', borderRadius: '8px', backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-subtle)' }}>
+                        <div>
+                          <div style={{ fontSize: '12px', fontWeight: 800, color: 'var(--text-primary)' }}>
+                            Multiple Strengths / Dosage Forms (mg, ml, Tablets, Syrups, Injections)
+                          </div>
+                          <div style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>
+                            Enable when one medicine brand is sold in multiple mg strengths or forms (e.g., 250mg Syrup + 500mg Tablets), each with its own batch, expiry date, price &amp; stock.
+                          </div>
+                        </div>
+                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '7px', fontSize: '12px', fontWeight: 700, color: 'var(--accent-indigo)', cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                          <input
+                            type="checkbox"
+                            checked={useMedicineVariants}
+                            onChange={(e) => {
+                              setUseMedicineVariants(e.target.checked);
+                              if (e.target.checked && medicineVariants.length === 0) {
+                                handleAddMedicineVariantRow({ dosageForm: 'Tablets', strength: '500mg' });
+                              }
+                            }}
+                          />
+                          <span>Manage Medicine Variants</span>
+                        </label>
+                      </div>
+
+                      <div style={{ display: 'grid', gridTemplateColumns: useMedicineVariants ? '1fr' : '1.4fr 1fr', gap: '10px' }}>
                         <div className="form-group" style={{ margin: 0 }}>
                           <label className="form-label" style={{ fontSize: '11px' }}>Generic Formula (Active Substance)</label>
                           <input
                             type="text"
-                            placeholder="e.g. Paracetamol + Caffeine"
+                            placeholder="e.g. Amoxicillin / Paracetamol"
                             className="form-input"
                             style={{ fontSize: '12px' }}
                             value={genericFormula}
@@ -2105,64 +2310,253 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
                           />
                         </div>
 
-                        <div className="form-group" style={{ margin: 0 }}>
-                          <label className="form-label" style={{ fontSize: '11px' }}>Strength / Dosage</label>
-                          <input
-                            type="text"
-                            placeholder="e.g. 500mg or 10mg/5ml"
-                            className="form-input"
-                            style={{ fontSize: '12px' }}
-                            value={strength}
-                            onChange={(e) => setStrength(e.target.value)}
-                          />
-                        </div>
+                        {!useMedicineVariants && (
+                          <div className="form-group" style={{ margin: 0 }}>
+                            <label className="form-label" style={{ fontSize: '11px' }}>Strength / Dosage</label>
+                            <input
+                              type="text"
+                              placeholder="e.g. 500mg or 120mg/5ml"
+                              className="form-input"
+                              style={{ fontSize: '12px' }}
+                              value={strength}
+                              onChange={(e) => setStrength(e.target.value)}
+                            />
+                          </div>
+                        )}
                       </div>
 
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
-                        <div className="form-group" style={{ margin: 0 }}>
-                          <label className="form-label" style={{ fontSize: '11px' }}>Dosage Form</label>
-                          <select
-                            className="form-select"
-                            style={{ fontSize: '12px' }}
-                            value={dosageForm}
-                            onChange={(e) => setDosageForm(e.target.value)}
-                          >
-                            <option value="Tablets">Tablets</option>
-                            <option value="Capsules">Capsules</option>
-                            <option value="Syrup">Syrup / Suspension</option>
-                            <option value="Injection">Injection</option>
-                            <option value="Ointment">Cream / Ointment</option>
-                            <option value="Drops">Eye / Ear Drops</option>
-                            <option value="Inhaler">Inhaler</option>
-                            <option value="Sachet">Sachet / Powder</option>
-                          </select>
-                        </div>
+                      {!useMedicineVariants ? (
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
+                          <div className="form-group" style={{ margin: 0 }}>
+                            <label className="form-label" style={{ fontSize: '11px' }}>Dosage Form</label>
+                            <select
+                              className="form-select"
+                              style={{ fontSize: '12px' }}
+                              value={dosageForm}
+                              onChange={(e) => setDosageForm(e.target.value)}
+                            >
+                              <option value="Tablets">Tablets</option>
+                              <option value="Capsules">Capsules</option>
+                              <option value="Syrup">Syrup</option>
+                              <option value="Suspension">Suspension</option>
+                              <option value="Injection">Injection</option>
+                              <option value="Ointment">Cream / Ointment</option>
+                              <option value="Drops">Eye / Ear Drops</option>
+                              <option value="Inhaler">Inhaler</option>
+                              <option value="Sachet">Sachet / Powder</option>
+                            </select>
+                          </div>
 
-                        <div className="form-group" style={{ margin: 0 }}>
-                          <label className="form-label" style={{ fontSize: '11px' }}>Batch Number *</label>
-                          <input
-                            type="text"
-                            required={isMedicineProduct}
-                            placeholder="e.g. B-2026-99"
-                            className="form-input mono"
-                            style={{ fontSize: '12px' }}
-                            value={batchNumber}
-                            onChange={(e) => setBatchNumber(e.target.value)}
-                          />
-                        </div>
+                          <div className="form-group" style={{ margin: 0 }}>
+                            <label className="form-label" style={{ fontSize: '11px' }}>Batch Number *</label>
+                            <input
+                              type="text"
+                              required={isMedicineProduct && !useMedicineVariants}
+                              placeholder="e.g. B-2026-99"
+                              className="form-input mono"
+                              style={{ fontSize: '12px' }}
+                              value={batchNumber}
+                              onChange={(e) => setBatchNumber(e.target.value)}
+                            />
+                          </div>
 
-                        <div className="form-group" style={{ margin: 0 }}>
-                          <label className="form-label" style={{ fontSize: '11px' }}>Expiry Date *</label>
-                          <input
-                            type="date"
-                            required={isMedicineProduct}
-                            className="form-input mono"
-                            style={{ fontSize: '12px' }}
-                            value={expiryDate}
-                            onChange={(e) => setExpiryDate(e.target.value)}
-                          />
+                          <div className="form-group" style={{ margin: 0 }}>
+                            <label className="form-label" style={{ fontSize: '11px' }}>Expiry Date *</label>
+                            <input
+                              type="date"
+                              required={isMedicineProduct && !useMedicineVariants}
+                              className="form-input mono"
+                              style={{ fontSize: '12px' }}
+                              value={expiryDate}
+                              onChange={(e) => setExpiryDate(e.target.value)}
+                            />
+                          </div>
                         </div>
-                      </div>
+                      ) : (
+                        <div style={{ padding: '12px', borderRadius: '10px', backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
+                            <span style={{ fontSize: '11.5px', fontWeight: 800, color: 'var(--text-primary)' }}>
+                              Strengths, Forms &amp; Per-Variant Batch Expiry ({medicineVariants.length})
+                            </span>
+                            <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
+                              {[
+                                { label: '+ 250mg Tab', dosageForm: 'Tablets', strength: '250mg' },
+                                { label: '+ 500mg Tab', dosageForm: 'Tablets', strength: '500mg' },
+                                { label: '+ 120mg/5ml Syrup', dosageForm: 'Syrup', strength: '120mg/5ml', packSize: '60ml' },
+                                { label: '+ 250mg/5ml Susp', dosageForm: 'Suspension', strength: '250mg/5ml', packSize: '90ml' },
+                                { label: '+ 500mg Inj', dosageForm: 'Injection', strength: '500mg', packSize: '1 Vial' }
+                              ].map((preset) => (
+                                <button
+                                  key={preset.label}
+                                  type="button"
+                                  className="btn-secondary"
+                                  style={{ padding: '3px 8px', fontSize: '10.5px', fontWeight: 700 }}
+                                  onClick={() => handleAddMedicineVariantRow(preset)}
+                                >
+                                  {preset.label}
+                                </button>
+                              ))}
+                              <button
+                                type="button"
+                                className="btn-primary"
+                                style={{ padding: '3px 9px', fontSize: '10.5px', fontWeight: 700 }}
+                                onClick={() => handleAddMedicineVariantRow({ dosageForm: 'Tablets', strength: '' })}
+                              >
+                                <Plus size={11} /> Custom Variant
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="table-container" style={{ overflowX: 'auto' }}>
+                            <table className="data-table" style={{ fontSize: '11.5px' }}>
+                              <thead>
+                                <tr>
+                                  <th>Form</th>
+                                  <th>Strength (mg / ml) *</th>
+                                  <th>Pack</th>
+                                  <th>Batch #</th>
+                                  <th>Expiry Date *</th>
+                                  <th>Cost</th>
+                                  <th>Price *</th>
+                                  <th>Stock</th>
+                                  <th>Barcode</th>
+                                  <th></th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {medicineVariants.map((mv) => (
+                                  <tr key={mv.key}>
+                                    <td>
+                                      <select
+                                        className="form-select"
+                                        style={{ minWidth: '105px', height: '30px', fontSize: '11px', padding: '2px 6px' }}
+                                        value={mv.dosageForm}
+                                        onChange={(e) => handleUpdateMedicineVariantRow(mv.key, { dosageForm: e.target.value })}
+                                      >
+                                        <option value="Tablets">Tablets</option>
+                                        <option value="Capsules">Capsules</option>
+                                        <option value="Syrup">Syrup</option>
+                                        <option value="Suspension">Suspension</option>
+                                        <option value="Injection">Injection</option>
+                                        <option value="Drops">Drops</option>
+                                        <option value="Ointment">Ointment</option>
+                                        <option value="Sachet">Sachet</option>
+                                        <option value="Inhaler">Inhaler</option>
+                                      </select>
+                                    </td>
+                                    <td>
+                                      <input
+                                        type="text"
+                                        required
+                                        placeholder="e.g. 500mg"
+                                        className="form-input"
+                                        style={{ minWidth: '96px', height: '30px', fontSize: '11.5px', padding: '2px 7px' }}
+                                        value={mv.strength}
+                                        onChange={(e) => handleUpdateMedicineVariantRow(mv.key, { strength: e.target.value })}
+                                      />
+                                    </td>
+                                    <td>
+                                      <input
+                                        type="text"
+                                        placeholder="e.g. 60ml"
+                                        className="form-input"
+                                        style={{ width: '74px', height: '30px', fontSize: '11px', padding: '2px 6px' }}
+                                        value={mv.packSize}
+                                        onChange={(e) => handleUpdateMedicineVariantRow(mv.key, { packSize: e.target.value })}
+                                      />
+                                    </td>
+                                    <td>
+                                      <input
+                                        type="text"
+                                        placeholder="LOT-01"
+                                        className="form-input mono"
+                                        style={{ width: '92px', height: '30px', fontSize: '11px', padding: '2px 6px' }}
+                                        value={mv.batchNumber}
+                                        onChange={(e) => handleUpdateMedicineVariantRow(mv.key, { batchNumber: e.target.value })}
+                                      />
+                                    </td>
+                                    <td>
+                                      <input
+                                        type="date"
+                                        required
+                                        className="form-input mono"
+                                        style={{ minWidth: '124px', height: '30px', fontSize: '11px', padding: '2px 6px' }}
+                                        value={mv.expiryDate}
+                                        onChange={(e) => handleUpdateMedicineVariantRow(mv.key, { expiryDate: e.target.value })}
+                                      />
+                                    </td>
+                                    <td>
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        step="any"
+                                        className="form-input mono"
+                                        style={{ width: '72px', height: '30px', fontSize: '11px', padding: '2px 6px' }}
+                                        value={mv.costPriceRupees}
+                                        onChange={(e) => handleUpdateMedicineVariantRow(mv.key, { costPriceRupees: Number(e.target.value) })}
+                                      />
+                                    </td>
+                                    <td>
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        step="any"
+                                        required
+                                        className="form-input mono"
+                                        style={{ width: '76px', height: '30px', fontSize: '11px', fontWeight: 700, padding: '2px 6px' }}
+                                        value={mv.sellingPriceRupees}
+                                        onChange={(e) => handleUpdateMedicineVariantRow(mv.key, { sellingPriceRupees: Number(e.target.value) })}
+                                      />
+                                    </td>
+                                    <td>
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        className="form-input mono"
+                                        style={{ width: '64px', height: '30px', fontSize: '11px', fontWeight: 700, padding: '2px 6px' }}
+                                        value={mv.currentStock}
+                                        onChange={(e) => handleUpdateMedicineVariantRow(mv.key, { currentStock: Number(e.target.value) })}
+                                      />
+                                    </td>
+                                    <td>
+                                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                        <input
+                                          type="text"
+                                          className="form-input mono"
+                                          style={{ width: '116px', height: '30px', fontSize: '10.5px', padding: '2px 6px' }}
+                                          value={mv.barcode}
+                                          onChange={(e) => handleUpdateMedicineVariantRow(mv.key, { barcode: e.target.value })}
+                                        />
+                                        <button
+                                          type="button"
+                                          className="btn-secondary"
+                                          style={{ height: '30px', padding: '0 6px' }}
+                                          title="Generate unique EAN-13 barcode for this variant"
+                                          onClick={() => handleUpdateMedicineVariantRow(mv.key, { barcode: generateRandomBarcode() })}
+                                        >
+                                          <Zap size={11} />
+                                        </button>
+                                      </div>
+                                    </td>
+                                    <td>
+                                      {medicineVariants.length > 1 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleRemoveMedicineVariantRow(mv.key)}
+                                          style={{ background: 'none', border: 'none', color: 'var(--accent-rose)', cursor: 'pointer', padding: '4px' }}
+                                          title="Remove variant"
+                                        >
+                                          <Trash2 size={13} />
+                                        </button>
+                                      )}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      )}
 
                       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px', alignItems: 'end' }}>
                         <div className="form-group" style={{ margin: 0 }}>

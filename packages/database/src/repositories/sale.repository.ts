@@ -17,6 +17,20 @@ import {
 } from '../../../shared-types/src/index.ts';
 import type { DatabaseManager } from '../connection.ts';
 
+function computeLocalCalendarDayDiff(expiryDateStr: string, referenceNow: Date = new Date()): number {
+  const trimmed = String(expiryDateStr || '').trim();
+  const ymdMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  const todayStart = new Date(referenceNow.getFullYear(), referenceNow.getMonth(), referenceNow.getDate());
+  if (ymdMatch) {
+    const expLocal = new Date(Number(ymdMatch[1]), Number(ymdMatch[2]) - 1, Number(ymdMatch[3]));
+    return Math.round((expLocal.getTime() - todayStart.getTime()) / (1000 * 60 * 60 * 24));
+  }
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return 9999;
+  const expDay = new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate());
+  return Math.round((expDay.getTime() - todayStart.getTime()) / (1000 * 60 * 60 * 24));
+}
+
 export interface CreateSaleResult {
   sale: Sale;
   changeDueCents: number;
@@ -222,50 +236,6 @@ export class SaleRepository {
           throw new Error(`Product not found for ID: ${item.productId}`);
         }
 
-        let resolvedBatchId = item.batchId;
-        if (prod.has_batches) {
-          const allBatches = db.prepare(`
-            SELECT id, batch_number as batchNumber, expiry_date as expiryDate, remaining_qty as remainingQty,
-                   cost_price_cents as costPriceCents, is_recalled as isRecalled
-            FROM product_batches
-            WHERE product_id = ? AND remaining_qty > 0
-            ORDER BY expiry_date ASC
-          `).all(item.productId) as any[];
-
-          if (item.batchId) {
-            const chosen = allBatches.find((b) => b.id === item.batchId);
-            if (chosen) {
-              if (chosen.isRecalled) {
-                throw new Error(`Cannot sell recalled batch "${chosen.batchNumber}" for ${prod.name}.`);
-              }
-              if (new Date(chosen.expiryDate).getTime() <= Date.now()) {
-                throw new Error(`Cannot sell expired batch "${chosen.batchNumber}" (Expired ${chosen.expiryDate}) for ${prod.name}.`);
-              }
-              batchAllocationsByLine.set(lineKey, [{ batchId: chosen.id, allocatedQty: item.quantity }]);
-            }
-          } else if (allBatches.length > 0) {
-            const nonExpiredBatches = allBatches
-              .filter((b) => !b.expiryDate || new Date(b.expiryDate).getTime() > Date.now())
-              .map((b) => ({
-                ...b,
-                productId: item.productId,
-                initialQty: b.remainingQty,
-                isRecalled: Boolean(b.isRecalled),
-                createdAt: now,
-                updatedAt: now
-              }));
-            const fifo = InventoryEngine.allocateFIFOBatches(nonExpiredBatches, item.quantity);
-            if (!fifo.isFullyFulfilled) {
-              throw new Error(`Insufficient non-expired batch stock for "${prod.name}" (requested ${item.quantity}, available healthy ${fifo.fulfilledQuantity}).`);
-            }
-            batchAllocationsByLine.set(
-              lineKey,
-              fifo.allocations.map((a) => ({ batchId: a.batchId, allocatedQty: a.depletedQuantity }))
-            );
-            resolvedBatchId = fifo.allocations[0]?.batchId;
-          }
-        }
-
         let displayName = prod.name;
         let unitCost = prod.cost_price_cents;
         let resolvedSku = prod.sku;
@@ -273,12 +243,17 @@ export class SaleRepository {
         let variantSize: string | undefined = undefined;
         let variantColor: string | undefined = undefined;
         let variantName: string | undefined = undefined;
+        let variantStrength: string | undefined = undefined;
+        let variantDosageForm: string | undefined = undefined;
+        let variantUnit: string | undefined = undefined;
+        let variantSellingPriceCents: number | undefined = undefined;
 
         if (item.variantId) {
-          const varRow = db.prepare('SELECT variant_name, sku, barcode, attributes_json, cost_price_cents FROM product_variants WHERE id = ?').get(item.variantId) as any;
+          const varRow = db.prepare('SELECT variant_name, sku, barcode, attributes_json, cost_price_cents, selling_price_cents FROM product_variants WHERE id = ?').get(item.variantId) as any;
           if (varRow) {
             displayName = `${prod.name} (${varRow.variant_name})`;
-            unitCost = varRow.cost_price_cents || unitCost;
+            unitCost = varRow.cost_price_cents ?? unitCost;
+            variantSellingPriceCents = varRow.selling_price_cents ?? undefined;
             resolvedSku = varRow.sku || resolvedSku;
             resolvedBarcode = varRow.barcode || resolvedBarcode;
             variantName = varRow.variant_name || undefined;
@@ -287,6 +262,9 @@ export class SaleRepository {
                 const attrs = JSON.parse(varRow.attributes_json);
                 variantSize = attrs?.size || undefined;
                 variantColor = attrs?.color || undefined;
+                variantStrength = attrs?.strength || undefined;
+                variantDosageForm = attrs?.dosageForm || undefined;
+                variantUnit = attrs?.unit || undefined;
               }
             } catch { /* ignore */ }
             if (!variantSize && !variantColor && typeof varRow.variant_name === 'string' && varRow.variant_name.includes('/')) {
@@ -294,6 +272,110 @@ export class SaleRepository {
               variantSize = parts[0] || undefined;
               variantColor = parts[1] || undefined;
             }
+          }
+        }
+
+        let resolvedBatchId = item.batchId;
+        if (prod.has_batches) {
+          let allBatches: any[] = [];
+          if (item.variantId) {
+            const variantBatches = db.prepare(`
+              SELECT id, variant_id as variantId, batch_number as batchNumber, expiry_date as expiryDate,
+                     remaining_qty as remainingQty, cost_price_cents as costPriceCents, is_recalled as isRecalled
+              FROM product_batches
+              WHERE product_id = ? AND variant_id = ? AND remaining_qty > 0
+              ORDER BY expiry_date ASC
+            `).all(item.productId, item.variantId) as any[];
+
+            const totalVariantBatchRecords = (db.prepare(
+              'SELECT COUNT(*) as cnt FROM product_batches WHERE product_id = ? AND variant_id = ?'
+            ).get(item.productId, item.variantId) as any)?.cnt || 0;
+
+            if (variantBatches.length > 0 || totalVariantBatchRecords > 0) {
+              allBatches = variantBatches;
+            } else {
+              // Fallback to product-level shared batches only if this variant has no variant-specific batches configured
+              allBatches = db.prepare(`
+                SELECT id, variant_id as variantId, batch_number as batchNumber, expiry_date as expiryDate,
+                       remaining_qty as remainingQty, cost_price_cents as costPriceCents, is_recalled as isRecalled
+                FROM product_batches
+                WHERE product_id = ? AND variant_id IS NULL AND remaining_qty > 0
+                ORDER BY expiry_date ASC
+              `).all(item.productId) as any[];
+            }
+          } else {
+            allBatches = db.prepare(`
+              SELECT id, variant_id as variantId, batch_number as batchNumber, expiry_date as expiryDate,
+                     remaining_qty as remainingQty, cost_price_cents as costPriceCents, is_recalled as isRecalled
+              FROM product_batches
+              WHERE product_id = ? AND (variant_id IS NULL) AND remaining_qty > 0
+              ORDER BY expiry_date ASC
+            `).all(item.productId) as any[];
+            if (allBatches.length === 0) {
+              allBatches = db.prepare(`
+                SELECT id, variant_id as variantId, batch_number as batchNumber, expiry_date as expiryDate,
+                       remaining_qty as remainingQty, cost_price_cents as costPriceCents, is_recalled as isRecalled
+                FROM product_batches
+                WHERE product_id = ? AND remaining_qty > 0
+                ORDER BY expiry_date ASC
+              `).all(item.productId) as any[];
+            }
+          }
+
+          if (item.batchId) {
+            const chosen =
+              allBatches.find((b) => b.id === item.batchId) ||
+              (db.prepare(`
+                SELECT id, variant_id as variantId, batch_number as batchNumber, expiry_date as expiryDate,
+                       remaining_qty as remainingQty, cost_price_cents as costPriceCents, is_recalled as isRecalled
+                FROM product_batches
+                WHERE id = ? AND product_id = ?
+              `).get(item.batchId, item.productId) as any);
+            if (!chosen) {
+              throw new Error(`Selected batch "${item.batchId}" not found for "${displayName}".`);
+            }
+            if (item.variantId && chosen.variantId && chosen.variantId !== item.variantId) {
+              throw new Error(`Batch "${chosen.batchNumber}" belongs to another medicine variant and cannot be dispensed for "${displayName}".`);
+            }
+            if (chosen.isRecalled) {
+              throw new Error(`Cannot sell recalled batch "${chosen.batchNumber}" for ${displayName}.`);
+            }
+            if (chosen.expiryDate && computeLocalCalendarDayDiff(chosen.expiryDate) <= 0) {
+              throw new Error(`Cannot sell expired batch "${chosen.batchNumber}" (Expired ${chosen.expiryDate}) for ${displayName}.`);
+            }
+            if (Number(chosen.remainingQty || 0) < item.quantity) {
+              throw new Error(`Insufficient batch stock in "${chosen.batchNumber}" for "${displayName}" (requested ${item.quantity}, available ${chosen.remainingQty}).`);
+            }
+            batchAllocationsByLine.set(lineKey, [{ batchId: chosen.id, allocatedQty: item.quantity }]);
+          } else if (allBatches.length > 0) {
+            const nonExpiredBatches = allBatches
+              .filter((b) => !b.isRecalled && (!b.expiryDate || computeLocalCalendarDayDiff(b.expiryDate) > 0))
+              .map((b) => ({
+                ...b,
+                productId: item.productId,
+                initialQty: b.remainingQty,
+                isRecalled: Boolean(b.isRecalled),
+                createdAt: now,
+                updatedAt: now
+              }));
+            if (nonExpiredBatches.length === 0) {
+              const firstExpired = allBatches[0];
+              if (firstExpired?.isRecalled) {
+                throw new Error(`Cannot sell recalled batch "${firstExpired.batchNumber}" for "${displayName}".`);
+              }
+              throw new Error(
+                `Insufficient non-expired batch stock for "${displayName}" — batch "${firstExpired?.batchNumber || 'N/A'}" expired (${firstExpired?.expiryDate || ''}).`
+              );
+            }
+            const fifo = InventoryEngine.allocateFIFOBatches(nonExpiredBatches, item.quantity);
+            if (!fifo.isFullyFulfilled) {
+              throw new Error(`Insufficient non-expired batch stock for "${displayName}" (requested ${item.quantity}, available healthy ${fifo.fulfilledQuantity}).`);
+            }
+            batchAllocationsByLine.set(
+              lineKey,
+              fifo.allocations.map((a) => ({ batchId: a.batchId, allocatedQty: a.depletedQuantity }))
+            );
+            resolvedBatchId = fifo.allocations[0]?.batchId;
           }
         }
 
@@ -311,12 +393,14 @@ export class SaleRepository {
           notes: item.notes,
           serialNumber: item.serialNumber,
           warrantyDays: item.warrantyDays ?? prod.warranty_days ?? 0,
-          unit: prod.unit || 'PIECE',
+          unit: variantUnit || prod.unit || 'PIECE',
           size: variantSize,
           color: variantColor,
           variantName,
           fabric: prod.fabric || undefined,
           genericFormula: prod.description || undefined,
+          strength: variantStrength,
+          dosageForm: variantDosageForm,
           batchNumber,
           expiryDate
         });
@@ -349,7 +433,7 @@ export class SaleRepository {
           barcode: resolvedBarcode,
           quantity: item.quantity,
           unitCostCents: unitCost,
-          unitPriceCents: item.unitPriceCents ?? prod.selling_price_cents,
+          unitPriceCents: item.unitPriceCents ?? variantSellingPriceCents ?? prod.selling_price_cents,
           minPriceCents: prod.min_price_cents,
           discountType: item.discountType,
           discountValue: item.discountValue,

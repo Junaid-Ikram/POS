@@ -1265,6 +1265,45 @@ export class LicenseAuthorityServer {
           return;
         }
 
+        if (method === 'POST' && pathname === '/api/v1/licensing/admin/issues/bulk-delete') {
+          if (!requireSuperAdmin()) return;
+          const body = await this.parseJsonBody<{ ids: string[] }>(req);
+          const ids = Array.isArray(body?.ids) ? body.ids : [];
+          const result = this.diagnosticsRepo.bulkDeleteSupportIssues(ids, auth.actor);
+          this.service.recordAuditEvent(auth.actor, 'CUSTOMER_ISSUES_BULK_DELETED', undefined, undefined, {
+            deletedCount: result.deletedCount,
+            deletedIds: result.deletedIds
+          });
+          res.writeHead(200);
+          res.end(JSON.stringify({ success: true, data: result }));
+          return;
+        }
+
+        if (method === 'DELETE' && pathname.startsWith('/api/v1/licensing/admin/issues/')) {
+          if (!requireSuperAdmin()) return;
+          const issueId = decodeURIComponent(pathname.slice('/api/v1/licensing/admin/issues/'.length));
+          const result = this.diagnosticsRepo.deleteSupportIssue(issueId, auth.actor);
+          if (!result.deleted) {
+            res.writeHead(404);
+            res.end(JSON.stringify({ success: false, code: 'ISSUE_NOT_FOUND', error: 'Issue report not found.' }));
+            return;
+          }
+          this.service.recordAuditEvent(
+            auth.actor,
+            'CUSTOMER_ISSUE_DELETED',
+            result.record?.licenseId || undefined,
+            result.record?.terminalId || undefined,
+            {
+              issueId: result.record?.id || issueId,
+              reportCode: result.record?.reportCode,
+              category: result.record?.category
+            }
+          );
+          res.writeHead(200);
+          res.end(JSON.stringify({ success: true, data: { deleted: true, id: issueId } }));
+          return;
+        }
+
         if (method === 'GET' && pathname.startsWith('/api/v1/licensing/admin/issues/')) {
           const issueId = decodeURIComponent(pathname.slice('/api/v1/licensing/admin/issues/'.length));
           const details = this.diagnosticsRepo.getIssueFullDetails(issueId);

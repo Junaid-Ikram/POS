@@ -215,6 +215,10 @@ export const AuthorityApiClient = {
       requestExtraDiagnostics?: boolean;
     }
   ) => fetchAdmin<any>(`/admin/issues/${encodeURIComponent(issueId)}`, 'PATCH', dto),
+  deleteIssue: (issueId: string) =>
+    fetchAdmin<{ deleted: boolean; id: string }>(`/admin/issues/${encodeURIComponent(issueId)}`, 'DELETE'),
+  bulkDeleteIssues: (ids: string[]) =>
+    fetchAdmin<{ deletedCount: number; deletedIds: string[] }>('/admin/issues/bulk-delete', 'POST', { ids }),
   getSecurityEvents: (licenseId?: string) =>
     fetchAdmin<any[]>(`/admin/security-events${licenseId ? `?licenseId=${encodeURIComponent(licenseId)}` : ''}`),
   deleteSecurityViolation: (violationId: string) =>

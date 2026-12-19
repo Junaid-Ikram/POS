@@ -564,4 +564,321 @@ describe('7-Part Required Updates: Updater, Violations Delete, Weight Scale, Exp
       dbMgr.close();
     }
   });
+
+  it('8. Customer Issue Reports NEVER auto-delete on read, reject OPERATOR deletes, and support SUPER_ADMIN single & bulk deletion with tombstone protection', async () => {
+    const repo = new InMemoryAuthorityRepository();
+    const service = new LicenseAuthorityService('bmt_key_2026_01', repo);
+    const server = new LicenseAuthorityServer(
+      service,
+      0,
+      'bmt_admin_secret_token_2026',
+      ':memory:',
+      null,
+      ':memory:',
+      ':memory:'
+    );
+    const port = await server.listen('127.0.0.1');
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      const superToken = (
+        await (
+          await fetch(`${baseUrl}/api/v1/licensing/admin/auth/setup`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              username: 'super_issues',
+              fullName: 'Root Issues Admin',
+              password: 'RootIssuesPass!2026'
+            })
+          })
+        ).json()
+      ).data.token as string;
+
+      await fetch(`${baseUrl}/api/v1/licensing/admin/auth/users`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${superToken}` },
+        body: JSON.stringify({
+          username: 'operator_issues',
+          fullName: 'Support Operator',
+          password: 'OperatorIssuesPass!2026',
+          role: 'OPERATOR'
+        })
+      });
+      const operatorToken = (
+        await (
+          await fetch(`${baseUrl}/api/v1/licensing/admin/auth/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: 'operator_issues', password: 'OperatorIssuesPass!2026' })
+          })
+        ).json()
+      ).data.token as string;
+
+      // Submit 3 customer / runtime diagnostic issue reports
+      const codes = ['RPT-ISSUE-01', 'RPT-ISSUE-02', 'RPT-ISSUE-03'];
+      for (let i = 0; i < codes.length; i++) {
+        const res = await fetch(`${baseUrl}/api/v1/diagnostics/issues`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: `iss_test_${i + 1}`,
+            reportCode: codes[i],
+            terminalId: 'dev_terminal_01',
+            businessName: 'Talha Store',
+            appVersion: '1.0.0',
+            category: i === 0 ? 'RUNTIME_ERROR' : 'MISSING_BILL',
+            severity: 'HIGH',
+            title: `Test Issue ${codes[i]}`,
+            description: `Description for ${codes[i]}`
+          })
+        });
+        assert.ok(res.status === 200 || res.status === 201);
+      }
+
+      // Reading/viewing customer issues must NEVER auto-delete
+      for (let pass = 0; pass < 2; pass++) {
+        const listRes = await fetch(`${baseUrl}/api/v1/licensing/admin/issues`, {
+          headers: { Authorization: `Bearer ${superToken}` }
+        });
+        assert.equal(listRes.status, 200);
+        const rows = (await listRes.json()).data as any[];
+        assert.equal(rows.length, 3);
+      }
+
+      // OPERATOR cannot delete customer issues (403)
+      const opDel = await fetch(`${baseUrl}/api/v1/licensing/admin/issues/iss_test_1`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${operatorToken}` }
+      });
+      assert.equal(opDel.status, 403);
+
+      // SUPER_ADMIN deletes single issue iss_test_1
+      const singleDel = await fetch(`${baseUrl}/api/v1/licensing/admin/issues/iss_test_1`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${superToken}` }
+      });
+      assert.equal(singleDel.status, 200);
+
+      // Delayed offline telemetry retry of deleted iss_test_1 / RPT-ISSUE-01 MUST be blocked by tombstone
+      await fetch(`${baseUrl}/api/v1/diagnostics/issues`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'iss_test_1',
+          reportCode: 'RPT-ISSUE-01',
+          terminalId: 'dev_terminal_01',
+          appVersion: '1.0.0',
+          category: 'RUNTIME_ERROR',
+          severity: 'HIGH',
+          title: 'Zombie Retry',
+          description: 'Should stay tombstoned'
+        })
+      });
+
+      const afterSingle = (
+        await (
+          await fetch(`${baseUrl}/api/v1/licensing/admin/issues`, {
+            headers: { Authorization: `Bearer ${superToken}` }
+          })
+        ).json()
+      ).data as any[];
+      assert.equal(afterSingle.length, 2, 'Deleted customer issue must stay tombstoned against telemetry retries');
+      assert.equal(afterSingle.some((r) => r.id === 'iss_test_1' || r.reportCode === 'RPT-ISSUE-01'), false);
+
+      // SUPER_ADMIN bulk-deletes remaining 2 issues
+      const bulkDel = await fetch(`${baseUrl}/api/v1/licensing/admin/issues/bulk-delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${superToken}` },
+        body: JSON.stringify({ ids: ['iss_test_2', 'iss_test_3'] })
+      });
+      assert.equal(bulkDel.status, 200);
+      assert.equal((await bulkDel.json()).data.deletedCount, 2);
+
+      const finalIssues = (
+        await (
+          await fetch(`${baseUrl}/api/v1/licensing/admin/issues`, {
+            headers: { Authorization: `Bearer ${superToken}` }
+          })
+        ).json()
+      ).data as any[];
+      assert.equal(finalIssues.length, 0);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('9. Pharmacy multi-variant medicines (mg strengths, Tablets/Syrups/Injections, per-variant batch & expiry dates, barcode lookup, expiry alerts, and variant-scoped POS dispensing)', () => {
+    const dbMgr = new DatabaseManager(':memory:');
+    dbMgr.seedDemoData();
+    const rawDb = dbMgr.getRawDb();
+    rawDb.prepare('UPDATE store_settings SET default_tax_rate_id = NULL').run();
+    const prodRepo = new ProductRepository(rawDb);
+    const invRepo = new InventoryRepository(rawDb);
+    const saleRepo = new SaleRepository(dbMgr);
+    const shiftRepo = new ShiftRepository(rawDb);
+
+    try {
+      const storeRow = rawDb.prepare('SELECT id FROM stores LIMIT 1').get() as any;
+      const userRow = rawDb.prepare('SELECT id FROM users LIMIT 1').get() as any;
+      const storeId = storeRow.id;
+      const userId = userRow.id;
+      const shift = shiftRepo.openShift({
+        storeId,
+        registerId: 'REG-PHARM-01',
+        userId,
+        openingFloatCents: 100000
+      });
+
+      const fmtLocalYmd = (offsetDays: number) => {
+        const d = new Date();
+        d.setDate(d.getDate() + offsetDays);
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      };
+
+      const bcCaps = prodRepo.generateUniqueBarcode(storeId);
+      const bcSyrup = prodRepo.generateUniqueBarcode(storeId);
+      const bcInj = prodRepo.generateUniqueBarcode(storeId);
+
+      // Register Amoxil with 3 distinct medicine variants:
+      // 1) 250mg Capsules (Healthy +180d, stock 20, Rs. 320)
+      // 2) 125mg/5ml Syrup (90ml) (Expiring Critical +5d, stock 15, Rs. 260)
+      // 3) 500mg Injection (EXPIRED -3d, stock 10, Rs. 450)
+      const amoxil = prodRepo.createProduct({
+        storeId,
+        sku: 'MED-AMOXIL-MULTI',
+        barcode: prodRepo.generateUniqueBarcode(storeId),
+        name: 'Amoxil (Amoxicillin)',
+        unit: 'BOX' as any,
+        costPriceCents: 22000,
+        sellingPriceCents: 32000,
+        isControlledMedicine: false,
+        requiresPrescription: true,
+        hasVariants: true,
+        hasBatches: true,
+        variants: [
+          {
+            sku: 'MED-AMOXIL-250CAP',
+            barcode: bcCaps,
+            variantName: '250mg Capsules (20 Caps)',
+            dosageForm: 'Capsules',
+            strength: '250mg',
+            packSize: '20 Caps',
+            unit: 'BOX',
+            batchNumber: 'LOT-AMX-CAP-01',
+            expiryDate: fmtLocalYmd(180),
+            costPriceCents: 22000,
+            sellingPriceCents: 32000,
+            initialStock: 20
+          },
+          {
+            sku: 'MED-AMOXIL-125SYR',
+            barcode: bcSyrup,
+            variantName: '125mg/5ml Syrup (90ml)',
+            dosageForm: 'Syrup',
+            strength: '125mg/5ml',
+            packSize: '90ml',
+            unit: 'BOTTLE',
+            batchNumber: 'LOT-AMX-SYR-02',
+            expiryDate: fmtLocalYmd(5),
+            costPriceCents: 18000,
+            sellingPriceCents: 26000,
+            initialStock: 15
+          },
+          {
+            sku: 'MED-AMOXIL-500INJ',
+            barcode: bcInj,
+            variantName: '500mg Injection (1 Vial)',
+            dosageForm: 'Injection',
+            strength: '500mg',
+            packSize: '1 Vial',
+            unit: 'BOX',
+            batchNumber: 'LOT-AMX-INJ-EXP',
+            expiryDate: fmtLocalYmd(-3),
+            costPriceCents: 32000,
+            sellingPriceCents: 45000,
+            initialStock: 10
+          }
+        ]
+      } as any);
+
+      assert.equal(amoxil.currentStock, 45, 'Parent medicine aggregate stock must equal 20 + 15 + 10 = 45');
+      assert.equal(amoxil.variants?.length, 3);
+      const vCaps = amoxil.variants!.find((v) => v.sku === 'MED-AMOXIL-250CAP')!;
+      const vSyrup = amoxil.variants!.find((v) => v.sku === 'MED-AMOXIL-125SYR')!;
+      const vInj = amoxil.variants!.find((v) => v.sku === 'MED-AMOXIL-500INJ')!;
+
+      assert.equal(vCaps.expiryStatus, 'HEALTHY');
+      assert.equal(vCaps.strength, '250mg');
+      assert.equal(vCaps.dosageForm, 'Capsules');
+      assert.equal(vSyrup.expiryStatus, 'EXPIRING_CRITICAL');
+      assert.equal(vSyrup.dosageForm, 'Syrup');
+      assert.equal(vInj.expiryStatus, 'EXPIRED');
+
+      // Direct barcode scan on each variant returns variant-scoped batch & expiry status
+      const scannedSyrup = prodRepo.findByBarcode(bcSyrup, storeId)!;
+      assert.equal((scannedSyrup as any).variantId, vSyrup.id);
+      assert.equal((scannedSyrup as any).expiryStatus, 'EXPIRING_CRITICAL');
+      assert.equal(scannedSyrup.sellingPriceCents, 26000);
+
+      const scannedInj = prodRepo.findByBarcode(bcInj, storeId)!;
+      assert.equal((scannedInj as any).variantId, vInj.id);
+      assert.equal((scannedInj as any).expiryStatus, 'EXPIRED');
+
+      // Expiry notifications include variant name & SKU
+      const notif = invRepo.getExpiryNotifications(storeId, 30);
+      const syrupAlert = notif.alerts.find((a) => a.productSku === 'MED-AMOXIL-125SYR');
+      const injAlert = notif.alerts.find((a) => a.productSku === 'MED-AMOXIL-500INJ');
+      const capsAlert = notif.alerts.find((a) => a.productSku === 'MED-AMOXIL-250CAP');
+      assert.ok(syrupAlert && syrupAlert.status === 'EXPIRING_CRITICAL');
+      assert.ok(syrupAlert!.productName.includes('125mg/5ml Syrup'));
+      assert.ok(injAlert && injAlert.status === 'EXPIRED');
+      assert.equal(capsAlert, undefined, 'Healthy +180d variant must not trigger an expiry warning');
+
+      // Attempting to sell the EXPIRED 500mg Injection variant MUST be strictly blocked!
+      assert.throws(
+        () =>
+          saleRepo.createSale({
+            storeId,
+            registerId: 'REG-PHARM-01',
+            sessionId: shift.id,
+            userId,
+            items: [{ productId: amoxil.id, variantId: vInj.id, quantity: 1, unitPriceCents: 45000 }],
+            payments: [{ method: PaymentMethod.CASH, amountCents: 45000 }]
+          } as any),
+        /expired/i,
+        'POS must block selling an expired medicine variant'
+      );
+
+      // Selling healthy 250mg Capsules (2 boxes @ Rs. 320) + near-expiry 125mg/5ml Syrup (1 bottle @ Rs. 260) MUST succeed even though sibling 500mg Injection is expired!
+      const totalCents = 2 * 32000 + 1 * 26000; // Rs. 900.00
+      const pharmSale = saleRepo.createSale({
+        storeId,
+        registerId: 'REG-PHARM-01',
+        sessionId: shift.id,
+        userId,
+        notes: 'Rx/Doctor Ref: Dr. Ahmed #RX-901',
+        items: [
+          { productId: amoxil.id, variantId: vCaps.id, batchId: vCaps.batchId, quantity: 2, unitPriceCents: 32000 },
+          { productId: amoxil.id, variantId: vSyrup.id, batchId: vSyrup.batchId, quantity: 1, unitPriceCents: 26000 }
+        ],
+        payments: [{ method: PaymentMethod.CASH, amountCents: totalCents }]
+      } as any);
+      assert.equal(pharmSale.sale.totalCents, 90000);
+
+      // Verify per-variant stock, per-variant batch remainingQty, and parent aggregate stock (45 - 3 = 42)
+      const refreshed = prodRepo.getById(amoxil.id)!;
+      assert.equal(refreshed.currentStock, 42);
+      assert.equal(refreshed.variants!.find((v) => v.id === vCaps.id)!.currentStock, 18);
+      assert.equal(refreshed.variants!.find((v) => v.id === vSyrup.id)!.currentStock, 14);
+      assert.equal(refreshed.variants!.find((v) => v.id === vInj.id)!.currentStock, 10);
+
+      const batchesAfter = invRepo.getBatches({ storeId, productId: amoxil.id });
+      assert.equal(batchesAfter.find((b) => b.variantId === vCaps.id)!.remainingQty, 18);
+      assert.equal(batchesAfter.find((b) => b.variantId === vSyrup.id)!.remainingQty, 14);
+      assert.equal(batchesAfter.find((b) => b.variantId === vInj.id)!.remainingQty, 10);
+    } finally {
+      dbMgr.close();
+    }
+  });
 });
