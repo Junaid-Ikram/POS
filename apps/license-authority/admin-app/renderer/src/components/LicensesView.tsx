@@ -270,7 +270,7 @@ export const LicensesView: React.FC<LicensesViewProps> = ({
                           </span>
                           <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Seats</span>
                         </div>
-                        <div style={{ width: '80px', height: '4px', backgroundColor: 'rgba(255,255,255,0.1)', borderRadius: '2px', marginTop: '4px', overflow: 'hidden' }}>
+                        <div style={{ width: '80px', height: '4px', backgroundColor: 'var(--border-subtle)', borderRadius: '2px', marginTop: '4px', overflow: 'hidden' }}>
                           <div
                             style={{
                               width: `${Math.min(100, (activeDevs / lic.maxDevices) * 100)}%`,

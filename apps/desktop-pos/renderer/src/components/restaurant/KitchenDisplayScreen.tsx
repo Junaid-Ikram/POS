@@ -16,6 +16,7 @@ import {
   Printer
 } from 'lucide-react';
 import { POSBridge } from '../../api/pos-bridge.ts';
+import { ThemeSwitcher } from '../ThemeSwitcher.tsx';
 
 interface KitchenDisplayScreenProps {
   currentUser: any;
@@ -109,7 +110,7 @@ export const KitchenDisplayScreen: React.FC<KitchenDisplayScreenProps> = ({
       {/* 1. Header Bar */}
       <header style={{
         height: '64px',
-        backgroundColor: '#0c121e',
+        backgroundColor: 'var(--bg-surface)',
         borderBottom: '1px solid var(--border-subtle)',
         display: 'flex',
         alignItems: 'center',
@@ -122,12 +123,12 @@ export const KitchenDisplayScreen: React.FC<KitchenDisplayScreenProps> = ({
             width: '38px',
             height: '38px',
             borderRadius: '8px',
-            backgroundColor: 'rgba(245, 158, 11, 0.15)',
-            border: '1px solid rgba(245, 158, 11, 0.3)',
+            backgroundColor: 'rgba(245, 158, 11, 0.14)',
+            border: '1px solid rgba(245, 158, 11, 0.32)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            color: '#f59e0b'
+            color: 'var(--accent-amber)'
           }}>
             <ChefHat size={22} />
           </div>
@@ -150,11 +151,11 @@ export const KitchenDisplayScreen: React.FC<KitchenDisplayScreenProps> = ({
             gap: '8px',
             padding: '6px 14px',
             borderRadius: '8px',
-            backgroundColor: countPending > 0 ? 'rgba(239, 68, 68, 0.15)' : 'var(--bg-surface-elevated)',
-            border: `1px solid ${countPending > 0 ? 'rgba(239, 68, 68, 0.35)' : 'var(--border-subtle)'}`
+            backgroundColor: countPending > 0 ? 'rgba(239, 68, 68, 0.12)' : 'var(--bg-surface-elevated)',
+            border: `1px solid ${countPending > 0 ? 'rgba(239, 68, 68, 0.32)' : 'var(--border-subtle)'}`
           }}>
-            <span style={{ fontSize: '11px', fontWeight: 600, color: countPending > 0 ? '#ef4444' : 'var(--text-muted)' }}>NEW / RECEIVED</span>
-            <span className="mono" style={{ fontSize: '15px', fontWeight: 800, color: countPending > 0 ? '#ef4444' : 'var(--text-primary)' }}>{countPending}</span>
+            <span style={{ fontSize: '11px', fontWeight: 700, color: countPending > 0 ? 'var(--accent-rose)' : 'var(--text-muted)' }}>NEW / RECEIVED</span>
+            <span className="mono" style={{ fontSize: '15px', fontWeight: 800, color: countPending > 0 ? 'var(--accent-rose)' : 'var(--text-primary)' }}>{countPending}</span>
           </div>
 
           <div style={{
@@ -164,10 +165,10 @@ export const KitchenDisplayScreen: React.FC<KitchenDisplayScreenProps> = ({
             padding: '6px 14px',
             borderRadius: '8px',
             backgroundColor: 'rgba(245, 158, 11, 0.12)',
-            border: '1px solid rgba(245, 158, 11, 0.25)'
+            border: '1px solid rgba(245, 158, 11, 0.28)'
           }}>
-            <span style={{ fontSize: '11px', fontWeight: 600, color: '#f59e0b' }}>IN PREPARATION</span>
-            <span className="mono" style={{ fontSize: '15px', fontWeight: 800, color: '#f59e0b' }}>{countPrep}</span>
+            <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--accent-amber)' }}>IN PREPARATION</span>
+            <span className="mono" style={{ fontSize: '15px', fontWeight: 800, color: 'var(--accent-amber)' }}>{countPrep}</span>
           </div>
 
           <div style={{
@@ -177,15 +178,17 @@ export const KitchenDisplayScreen: React.FC<KitchenDisplayScreenProps> = ({
             padding: '6px 14px',
             borderRadius: '8px',
             backgroundColor: 'rgba(16, 185, 129, 0.12)',
-            border: '1px solid rgba(16, 185, 129, 0.25)'
+            border: '1px solid rgba(16, 185, 129, 0.28)'
           }}>
-            <span style={{ fontSize: '11px', fontWeight: 600, color: '#10b981' }}>READY TO SERVE</span>
-            <span className="mono" style={{ fontSize: '15px', fontWeight: 800, color: '#10b981' }}>{countReady}</span>
+            <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--accent-emerald)' }}>READY TO SERVE</span>
+            <span className="mono" style={{ fontSize: '15px', fontWeight: 800, color: 'var(--accent-emerald)' }}>{countReady}</span>
           </div>
         </div>
 
-        {/* Right: Clock & Actions */}
+        {/* Right: Theme Switcher, Clock & Actions */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <ThemeSwitcher compact={true} />
+
           <button
             type="button"
             className="btn-secondary"
@@ -193,10 +196,10 @@ export const KitchenDisplayScreen: React.FC<KitchenDisplayScreenProps> = ({
             onClick={() => setSoundEnabled(!soundEnabled)}
             title={soundEnabled ? 'Mute Kitchen Chime' : 'Unmute Kitchen Chime'}
           >
-            {soundEnabled ? <Volume2 size={15} color="#10b981" /> : <VolumeX size={15} color="var(--text-muted)" />}
+            {soundEnabled ? <Volume2 size={15} color="var(--accent-emerald)" /> : <VolumeX size={15} color="var(--text-muted)" />}
           </button>
 
-          <div className="mono" style={{ padding: '6px 12px', backgroundColor: 'var(--bg-surface-elevated)', borderRadius: '6px', fontSize: '13px', fontWeight: 700, color: 'var(--accent-cyan)' }}>
+          <div className="mono" style={{ padding: '6px 12px', backgroundColor: 'var(--bg-surface-elevated)', border: '1px solid var(--border-subtle)', borderRadius: '6px', fontSize: '13px', fontWeight: 700, color: 'var(--accent-cyan)' }}>
             {currentTime}
           </div>
 
@@ -204,7 +207,7 @@ export const KitchenDisplayScreen: React.FC<KitchenDisplayScreenProps> = ({
             type="button"
             className="btn-secondary"
             onClick={onLogout}
-            style={{ padding: '7px 12px', fontSize: '11px', display: 'flex', alignItems: 'center', gap: '6px', color: '#ef4444' }}
+            style={{ padding: '7px 12px', fontSize: '11px', display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--accent-rose)' }}
           >
             <LogOut size={14} />
             <span>Lock / Exit [F12]</span>
@@ -215,7 +218,7 @@ export const KitchenDisplayScreen: React.FC<KitchenDisplayScreenProps> = ({
       {/* 2. Filter & Search Controls */}
       <div style={{
         padding: '12px 20px',
-        backgroundColor: '#0a0e17',
+        backgroundColor: 'var(--bg-surface-elevated)',
         borderBottom: '1px solid var(--border-subtle)',
         display: 'flex',
         justifyContent: 'space-between',
@@ -311,32 +314,32 @@ export const KitchenDisplayScreen: React.FC<KitchenDisplayScreenProps> = ({
             const isCritical = elapsed >= 20;
             const isWarning = elapsed >= 10 && elapsed < 20;
 
-            const timerBg = isCritical ? 'rgba(239, 68, 68, 0.2)' : isWarning ? 'rgba(245, 158, 11, 0.2)' : 'rgba(16, 185, 129, 0.2)';
-            const timerColor = isCritical ? '#ef4444' : isWarning ? '#f59e0b' : '#10b981';
+            const timerBg = isCritical ? 'rgba(239, 68, 68, 0.14)' : isWarning ? 'rgba(245, 158, 11, 0.14)' : 'rgba(16, 185, 129, 0.14)';
+            const timerColor = isCritical ? 'var(--accent-rose)' : isWarning ? 'var(--accent-amber)' : 'var(--accent-emerald)';
 
             const isPending = order.status === 'SENT_TO_KITCHEN';
             const isCooking = order.status === 'PREPARING';
             const isReady = order.status === 'READY_FOR_PICKUP';
 
-            const cardBorder = isPending ? '#ef4444' : isCooking ? '#f59e0b' : '#10b981';
+            const cardBorder = isPending ? 'var(--accent-rose)' : isCooking ? 'var(--accent-amber)' : 'var(--accent-emerald)';
 
             return (
               <div
                 key={order.id}
                 style={{
-                  backgroundColor: '#0f1624',
-                  borderRadius: '10px',
+                  backgroundColor: 'var(--bg-card)',
+                  borderRadius: '12px',
                   border: `2px solid ${cardBorder}`,
                   display: 'flex',
                   flexDirection: 'column',
-                  boxShadow: '0 4px 20px rgba(0,0,0,0.4)',
+                  boxShadow: 'var(--shadow-card)',
                   overflow: 'hidden'
                 }}
               >
                 {/* Ticket Header */}
                 <div style={{
                   padding: '12px 14px',
-                  backgroundColor: '#161f33',
+                  backgroundColor: 'var(--bg-surface-elevated)',
                   borderBottom: '1px solid var(--border-subtle)',
                   display: 'flex',
                   justifyContent: 'space-between',
@@ -362,6 +365,7 @@ export const KitchenDisplayScreen: React.FC<KitchenDisplayScreenProps> = ({
                     borderRadius: '6px',
                     backgroundColor: timerBg,
                     color: timerColor,
+                    border: '1px solid currentColor',
                     display: 'flex',
                     alignItems: 'center',
                     gap: '5px',
@@ -384,16 +388,18 @@ export const KitchenDisplayScreen: React.FC<KitchenDisplayScreenProps> = ({
                           justifyContent: 'space-between',
                           alignItems: 'flex-start',
                           paddingBottom: '8px',
-                          borderBottom: idx === order.items.length - 1 ? 'none' : '1px dashed rgba(255,255,255,0.08)'
+                          borderBottom: idx === order.items.length - 1 ? 'none' : '1px dashed var(--border-subtle)'
                         }}
                       >
-                        <div style={{ display: 'flex', gap: '10px' }}>
+                        <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
                           <div style={{
-                            width: '26px',
+                            minWidth: '28px',
                             height: '26px',
-                            borderRadius: '4px',
-                            backgroundColor: 'rgba(0, 240, 255, 0.15)',
-                            color: 'var(--accent-cyan)',
+                            padding: '0 6px',
+                            borderRadius: '6px',
+                            backgroundColor: 'var(--accent-soft)',
+                            border: '1px solid var(--border-accent)',
+                            color: 'var(--accent-indigo)',
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'center',
@@ -404,16 +410,17 @@ export const KitchenDisplayScreen: React.FC<KitchenDisplayScreenProps> = ({
                             {item.quantity}x
                           </div>
                           <div>
-                            <div style={{ fontSize: '14px', fontWeight: 800, color: 'var(--text-primary)', lineHeight: '1.2' }}>
+                            <div style={{ fontSize: '14px', fontWeight: 800, color: 'var(--text-primary)', lineHeight: '1.25' }}>
                               {item.name}
                             </div>
                             {item.notes && (
                               <div style={{
                                 fontSize: '11px',
-                                color: '#f59e0b',
-                                fontWeight: 600,
+                                color: 'var(--accent-amber)',
+                                fontWeight: 700,
                                 marginTop: '4px',
                                 backgroundColor: 'rgba(245, 158, 11, 0.12)',
+                                border: '1px solid rgba(245, 158, 11, 0.25)',
                                 padding: '2px 6px',
                                 borderRadius: '4px',
                                 display: 'inline-flex',
@@ -435,11 +442,11 @@ export const KitchenDisplayScreen: React.FC<KitchenDisplayScreenProps> = ({
                     <div style={{
                       marginTop: '12px',
                       padding: '8px 10px',
-                      backgroundColor: 'rgba(239, 68, 68, 0.12)',
-                      border: '1px solid rgba(239, 68, 68, 0.25)',
+                      backgroundColor: 'rgba(239, 68, 68, 0.1)',
+                      border: '1px solid rgba(239, 68, 68, 0.28)',
                       borderRadius: '6px',
                       fontSize: '11px',
-                      color: '#f87171'
+                      color: 'var(--accent-rose)'
                     }}>
                       <strong>Special Instructions:</strong> {order.notes}
                     </div>
@@ -449,7 +456,7 @@ export const KitchenDisplayScreen: React.FC<KitchenDisplayScreenProps> = ({
                 {/* Action Button Footer */}
                 <div style={{
                   padding: '10px 14px',
-                  backgroundColor: '#131b2c',
+                  backgroundColor: 'var(--bg-surface-elevated)',
                   borderTop: '1px solid var(--border-subtle)',
                   display: 'flex',
                   gap: '8px'
@@ -457,15 +464,22 @@ export const KitchenDisplayScreen: React.FC<KitchenDisplayScreenProps> = ({
                   {isPending && (
                     <button
                       type="button"
-                      className="btn-primary"
                       style={{
                         flex: 1,
-                        padding: '10px',
-                        backgroundColor: '#f59e0b',
-                        borderColor: '#d97706',
-                        color: '#000',
+                        padding: '10px 14px',
+                        borderRadius: '8px',
+                        background: 'linear-gradient(135deg, #f59e0b, #d97706)',
+                        border: '1px solid #d97706',
+                        color: '#ffffff',
+                        fontFamily: 'var(--font-sans)',
                         fontWeight: 800,
-                        fontSize: '13px'
+                        fontSize: '13px',
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: '7px',
+                        boxShadow: '0 4px 12px -2px rgba(245, 158, 11, 0.35)'
                       }}
                       onClick={() => handleUpdateStatus(order.id, 'PREPARING')}
                     >
@@ -476,15 +490,22 @@ export const KitchenDisplayScreen: React.FC<KitchenDisplayScreenProps> = ({
                   {isCooking && (
                     <button
                       type="button"
-                      className="btn-primary"
                       style={{
                         flex: 1,
-                        padding: '10px',
-                        backgroundColor: '#10b981',
-                        borderColor: '#059669',
-                        color: '#fff',
+                        padding: '10px 14px',
+                        borderRadius: '8px',
+                        background: 'linear-gradient(135deg, #10b981, #059669)',
+                        border: '1px solid #059669',
+                        color: '#ffffff',
+                        fontFamily: 'var(--font-sans)',
                         fontWeight: 800,
-                        fontSize: '13px'
+                        fontSize: '13px',
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: '7px',
+                        boxShadow: 'var(--shadow-glow-emerald)'
                       }}
                       onClick={() => handleUpdateStatus(order.id, 'READY_FOR_PICKUP')}
                     >
@@ -499,7 +520,8 @@ export const KitchenDisplayScreen: React.FC<KitchenDisplayScreenProps> = ({
                       style={{
                         flex: 1,
                         padding: '10px',
-                        color: '#10b981',
+                        color: 'var(--accent-emerald)',
+                        borderColor: 'rgba(16, 185, 129, 0.35)',
                         fontWeight: 800,
                         fontSize: '13px'
                       }}

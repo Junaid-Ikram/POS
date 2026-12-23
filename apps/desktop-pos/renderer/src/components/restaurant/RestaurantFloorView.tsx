@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { POSBridge } from '../../api/pos-bridge.ts';
 import { Money } from '../../../../../../packages/domain/src/money.ts';
+import { ThemeSwitcher } from '../ThemeSwitcher.tsx';
 
 interface RestaurantFloorViewProps {
   currentUser: any;
@@ -45,7 +46,7 @@ export const RestaurantFloorView: React.FC<RestaurantFloorViewProps> = ({
   const [isTakingOrder, setIsTakingOrder] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [mergeTargetId, setMergeTargetId] = useState<string>('');
-  const [floorNotice, setFloorNotice] = useState<string | null>(null);
+  const [floorNotice, setFloorNotice] = useState<{ type: 'info' | 'error'; text: string } | null>(null);
   const isStandaloneWaiterStation = !onSelectTableForBilling;
 
   const loadFloorData = async () => {
@@ -171,7 +172,8 @@ export const RestaurantFloorView: React.FC<RestaurantFloorViewProps> = ({
         setIsTakingOrder(false);
       }
     } catch (err: any) {
-      alert(`Error sending KOT: ${err.message}`);
+      setFloorNotice({ type: 'error', text: `Error sending KOT: ${err.message}` });
+      setTimeout(() => setFloorNotice(null), 4500);
     }
   };
 
@@ -183,7 +185,7 @@ export const RestaurantFloorView: React.FC<RestaurantFloorViewProps> = ({
       // Waiter Mode: persist BILLING status in SQLite & broadcast over Sync Relay to Cashier Station!
       await POSBridge.restaurant.updateTableStatus(selectedTable.id, 'BILLING');
       setSelectedTable((prev: any) => (prev ? { ...prev, status: 'BILLING' } : null));
-      setFloorNotice(`Table ${selectedTable.tableNumber} marked as BILLING — notified Cashier Station.`);
+      setFloorNotice({ type: 'info', text: `Table ${selectedTable.tableNumber} marked as BILLING — notified Cashier Station.` });
       setTimeout(() => setFloorNotice(null), 4000);
       await loadFloorData();
     }
@@ -202,7 +204,8 @@ export const RestaurantFloorView: React.FC<RestaurantFloorViewProps> = ({
     if (!selectedTable || !mergeTargetId) return;
     const res = await POSBridge.restaurant.mergeTables(selectedTable.id, mergeTargetId);
     if (res?.success === false) {
-      alert(res.error || 'Could not merge tables.');
+      setFloorNotice({ type: 'error', text: res.error || 'Could not merge tables.' });
+      setTimeout(() => setFloorNotice(null), 4500);
       return;
     }
     setMergeTargetId('');
@@ -272,11 +275,12 @@ export const RestaurantFloorView: React.FC<RestaurantFloorViewProps> = ({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            {isStandaloneWaiterStation && <ThemeSwitcher compact={true} />}
             {onBackToRegister && (
               <button
                 type="button"
                 className="btn-secondary"
-                style={isStandaloneWaiterStation ? { color: '#ef4444', borderColor: 'rgba(239, 68, 68, 0.35)' } : undefined}
+                style={isStandaloneWaiterStation ? { color: 'var(--accent-rose)', borderColor: 'rgba(239, 68, 68, 0.35)' } : undefined}
                 onClick={onBackToRegister}
               >
                 {isStandaloneWaiterStation ? 'Lock / Sign Out' : 'Back to POS Register'}
@@ -297,17 +301,17 @@ export const RestaurantFloorView: React.FC<RestaurantFloorViewProps> = ({
           <div style={{
             padding: '10px 14px',
             borderRadius: '8px',
-            backgroundColor: 'rgba(6, 182, 212, 0.14)',
-            border: '1px solid rgba(6, 182, 212, 0.35)',
-            color: '#22d3ee',
+            backgroundColor: floorNotice.type === 'error' ? 'rgba(239, 68, 68, 0.12)' : 'rgba(6, 182, 212, 0.12)',
+            border: `1px solid ${floorNotice.type === 'error' ? 'rgba(239, 68, 68, 0.35)' : 'rgba(6, 182, 212, 0.35)'}`,
+            color: floorNotice.type === 'error' ? 'var(--accent-rose)' : 'var(--accent-cyan)',
             fontSize: '12px',
             fontWeight: 700,
             display: 'flex',
             alignItems: 'center',
             gap: '7px'
           }}>
-            <CheckCircle size={14} />
-            <span>{floorNotice}</span>
+            {floorNotice.type === 'error' ? <AlertCircle size={14} /> : <CheckCircle size={14} />}
+            <span>{floorNotice.text}</span>
           </div>
         )}
 
