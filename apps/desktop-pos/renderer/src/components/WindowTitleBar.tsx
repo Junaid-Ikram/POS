@@ -11,7 +11,7 @@ interface WindowTitleBarProps {
 
 export const WindowTitleBar: React.FC<WindowTitleBarProps> = ({
   storeName,
-  appVersion = '1.0.0',
+  appVersion = '1.0.2',
   updateAvailableVersion,
   onOpenAboutAndUpdates
 }) => {

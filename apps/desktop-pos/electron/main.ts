@@ -1669,7 +1669,7 @@ ipcMain.handle('pos:activateLicense', async (event: IpcMainInvokeEvent, activati
         deviceId: localDevice.deviceId,
         deviceName: deviceName || localDevice.hostname,
         platform: localDevice.platform,
-        appVersion: '1.0.0'
+        appVersion: app.getVersion() || '1.0.2'
       }),
       signal: AbortSignal.timeout(7000)
     });
