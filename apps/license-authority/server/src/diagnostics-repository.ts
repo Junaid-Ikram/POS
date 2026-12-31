@@ -266,6 +266,36 @@ export class AuthorityDiagnosticsRepository {
         UNIQUE(repair_id, device_id)
       );
       CREATE INDEX IF NOT EXISTS idx_auth_repair_deliv ON authority_remote_db_repair_deliveries(license_id, device_id, status);
+
+      CREATE TABLE IF NOT EXISTS authority_store_invoice_keys (
+        key_id TEXT PRIMARY KEY,
+        license_id TEXT NOT NULL,
+        business_id TEXT NOT NULL,
+        public_key_raw_b64url TEXT NOT NULL,
+        authority_cert_b64url TEXT,
+        registered_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_auth_store_inv_keys ON authority_store_invoice_keys(business_id, license_id);
+
+      CREATE TABLE IF NOT EXISTS authority_signed_invoices (
+        id TEXT PRIMARY KEY,
+        license_id TEXT NOT NULL DEFAULT '',
+        business_id TEXT NOT NULL DEFAULT '',
+        invoice_number TEXT NOT NULL,
+        doc_kind TEXT NOT NULL DEFAULT 'SALE',
+        key_id TEXT NOT NULL,
+        public_key_raw_b64url TEXT NOT NULL,
+        prev_chain_hash TEXT NOT NULL,
+        chain_hash TEXT NOT NULL,
+        payload_sha256 TEXT NOT NULL,
+        seal_code TEXT NOT NULL,
+        compact_token TEXT NOT NULL,
+        is_revoked INTEGER NOT NULL DEFAULT 0,
+        signed_at TEXT NOT NULL,
+        received_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_auth_signed_inv_num ON authority_signed_invoices(invoice_number, business_id);
+      CREATE INDEX IF NOT EXISTS idx_auth_signed_inv_seal ON authority_signed_invoices(seal_code);
     `);
 
     // Seamless online migration for pre-existing VPS databases
@@ -1815,6 +1845,109 @@ export class AuthorityDiagnosticsRepository {
       openSyncConflictsCount: openConflicts,
       backupEventsCount: backups
     };
+  }
+
+  public registerStoreInvoiceKey(params: {
+    keyId: string;
+    licenseId: string;
+    businessId: string;
+    publicKeyRawBase64Url: string;
+    authorityCertBase64Url?: string;
+  }): void {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(`
+        INSERT INTO authority_store_invoice_keys (
+          key_id, license_id, business_id, public_key_raw_b64url, authority_cert_b64url, registered_at
+        ) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(key_id) DO UPDATE SET
+          public_key_raw_b64url = excluded.public_key_raw_b64url,
+          authority_cert_b64url = COALESCE(excluded.authority_cert_b64url, authority_store_invoice_keys.authority_cert_b64url)
+      `)
+      .run(
+        params.keyId,
+        params.licenseId,
+        params.businessId,
+        params.publicKeyRawBase64Url,
+        params.authorityCertBase64Url || null,
+        now
+      );
+  }
+
+  public getRegisteredStoreInvoiceKey(keyId?: string, businessId?: string): any | null {
+    if (keyId) {
+      const hit = this.db.prepare('SELECT * FROM authority_store_invoice_keys WHERE key_id = ?').get(keyId) as any;
+      if (hit) return hit;
+    }
+    if (businessId) {
+      return (
+        (this.db
+          .prepare('SELECT * FROM authority_store_invoice_keys WHERE business_id = ? ORDER BY registered_at DESC LIMIT 1')
+          .get(businessId) as any) || null
+      );
+    }
+    return null;
+  }
+
+  public ingestSignedInvoiceSeal(payload: any, fallbackCtx?: { licenseId?: string; businessId?: string }): void {
+    if (!payload?.invoiceNumber || !payload?.compactToken || !payload?.sealCode) return;
+    const now = new Date().toISOString();
+    const id = payload.id || `ainv_${crypto.randomBytes(8).toString('hex')}`;
+    this.db
+      .prepare(`
+        INSERT INTO authority_signed_invoices (
+          id, license_id, business_id, invoice_number, doc_kind, key_id, public_key_raw_b64url,
+          prev_chain_hash, chain_hash, payload_sha256, seal_code, compact_token, is_revoked, signed_at, received_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          compact_token = excluded.compact_token,
+          seal_code = excluded.seal_code,
+          payload_sha256 = excluded.payload_sha256,
+          is_revoked = excluded.is_revoked,
+          received_at = excluded.received_at
+      `)
+      .run(
+        id,
+        payload.licenseId || fallbackCtx?.licenseId || '',
+        payload.businessId || fallbackCtx?.businessId || '',
+        String(payload.invoiceNumber),
+        String(payload.docKind || 'SALE'),
+        String(payload.keyId || ''),
+        String(payload.publicKeyRawBase64Url || ''),
+        String(payload.prevChainHash || 'GENESIS'),
+        String(payload.chainHash || ''),
+        String(payload.payloadSha256 || ''),
+        String(payload.sealCode),
+        String(payload.compactToken),
+        payload.isRevoked ? 1 : 0,
+        String(payload.signedAt || now),
+        now
+      );
+  }
+
+  public findSignedInvoiceByQuery(queryOrSealOrInv: string, businessId?: string): any | null {
+    const clean = String(queryOrSealOrInv || '').trim();
+    if (!clean) return null;
+    if (businessId) {
+      return (
+        (this.db
+          .prepare(
+            `SELECT * FROM authority_signed_invoices
+             WHERE business_id = ? AND (UPPER(seal_code) = UPPER(?) OR UPPER(invoice_number) = UPPER(?))
+             ORDER BY signed_at DESC LIMIT 1`
+          )
+          .get(businessId, clean, clean) as any) || null
+      );
+    }
+    return (
+      (this.db
+        .prepare(
+          `SELECT * FROM authority_signed_invoices
+           WHERE UPPER(seal_code) = UPPER(?) OR UPPER(invoice_number) = UPPER(?)
+           ORDER BY signed_at DESC LIMIT 1`
+        )
+        .get(clean, clean) as any) || null
+    );
   }
 
   public close(): void {

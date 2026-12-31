@@ -85,6 +85,9 @@ export function enqueueLocalStateBackfill(
           posChargesJson: st.pos_charges_json || '[]',
           receiptConfig,
           receiptConfigJson: st.receipt_config_json || '{}',
+          tradeSubvertical: st.trade_subvertical || null,
+          paperInvoiceConfigJson: st.paper_invoice_config_json || null,
+          defaulterSettingsJson: st.defaulter_settings_json || null,
           createdAt: st.created_at,
           updatedAt: st.updated_at
         }, st.created_at);
@@ -238,6 +241,69 @@ export function enqueueLocalStateBackfill(
           const charts = db.prepare('SELECT * FROM sizing_charts WHERE store_id = ?').all(sid) as any[];
           for (const sc of charts) {
             queueOnce(`seed_${licenseId}_szc_${sc.id}`, 'SIZING_CHART', sc.id, sc, sc.created_at);
+          }
+
+          // 12. Trade / Electronics / Solar / Computer / Sanitary Entities & Public Invoice Seals (NEVER private keys!)
+          const pubKeys = db
+            .prepare('SELECT key_id, store_id, license_id, business_id, public_key_raw_b64url, authority_cert_b64url, created_at FROM store_invoice_signing_keys WHERE store_id = ?')
+            .all(sid) as any[];
+          for (const pk of pubKeys) {
+            queueOnce(`seed_${licenseId}_invpk_${pk.key_id}`, 'INVOICE_SIGNING_PUBKEY', pk.key_id, {
+              keyId: pk.key_id,
+              storeId: pk.store_id,
+              licenseId: pk.license_id || licenseId,
+              businessId: pk.business_id || sid,
+              publicKeyRawBase64Url: pk.public_key_raw_b64url,
+              authorityCertBase64Url: pk.authority_cert_b64url || null,
+              createdAt: pk.created_at
+            }, pk.created_at);
+          }
+
+          const serials = db.prepare('SELECT * FROM product_serials WHERE store_id = ?').all(sid) as any[];
+          for (const sr of serials) {
+            queueOnce(`seed_${licenseId}_pser_${sr.id}`, 'PRODUCT_SERIAL', sr.id, sr, sr.created_at);
+          }
+
+          const docs = db.prepare('SELECT * FROM commercial_documents WHERE store_id = ?').all(sid) as any[];
+          for (const cd of docs) {
+            queueOnce(`seed_${licenseId}_cdoc_${cd.id}`, 'COMMERCIAL_DOCUMENT', cd.id, cd, cd.created_at);
+          }
+
+          const contracts = db.prepare('SELECT * FROM installment_contracts WHERE store_id = ?').all(sid) as any[];
+          for (const ic of contracts) {
+            const schedules = db
+              .prepare('SELECT * FROM installment_schedules WHERE contract_id = ? ORDER BY sequence_no ASC')
+              .all(ic.id) as any[];
+            queueOnce(`seed_${licenseId}_emic_${ic.id}`, 'INSTALLMENT_CONTRACT', ic.id, { ...ic, schedules }, ic.created_at);
+          }
+
+          const emiPayments = db.prepare('SELECT * FROM installment_payments WHERE store_id = ?').all(sid) as any[];
+          for (const ep of emiPayments) {
+            queueOnce(`seed_${licenseId}_emip_${ep.id}`, 'INSTALLMENT_PAYMENT', ep.id, ep, ep.created_at);
+          }
+
+          const invSigs = db.prepare('SELECT * FROM invoice_signatures WHERE store_id = ?').all(sid) as any[];
+          for (const isg of invSigs) {
+            queueOnce(`seed_${licenseId}_isig_${isg.id}`, 'INVOICE_SIGNATURE', isg.id, {
+              id: isg.id,
+              storeId: isg.store_id,
+              docKind: isg.doc_kind,
+              refId: isg.ref_id,
+              invoiceNumber: isg.invoice_number,
+              keyId: isg.key_id,
+              publicKeyRawBase64Url: isg.public_key_raw_b64url,
+              prevChainHash: isg.prev_chain_hash,
+              chainHash: isg.chain_hash,
+              payloadSha256: isg.payload_sha256,
+              signatureBase64Url: isg.signature_b64url,
+              sealCode: isg.seal_code,
+              compactToken: isg.compact_token,
+              verificationUrl: isg.verification_url,
+              qrSvg: isg.qr_svg,
+              canonicalPayloadJson: isg.canonical_payload_json,
+              isRevoked: Boolean(isg.is_revoked),
+              signedAt: isg.signed_at
+            }, isg.signed_at);
           }
         } catch {
           // Optional operational tables if running against minimal test schema

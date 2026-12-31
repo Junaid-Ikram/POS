@@ -188,6 +188,26 @@ contextBridge.exposeInMainWorld('billmateAPI', {
     flushNow: () => ipcRenderer.invoke('pos:diagnostics:flushNow'),
     captureRuntimeError: (payload: any) => ipcRenderer.invoke('pos:diagnostics:captureRuntimeError', payload)
   },
+  trade: {
+    getConfig: (storeId?: string) => ipcRenderer.invoke('pos:trade:getConfig', storeId),
+    saveConfig: (storeId: string | undefined, patch: any) => ipcRenderer.invoke('pos:trade:saveConfig', storeId, patch),
+    stockIn: (dto: any) => ipcRenderer.invoke('pos:trade:stockIn', dto),
+    stockOut: (dto: any) => ipcRenderer.invoke('pos:trade:stockOut', dto),
+    listSerials: (filters?: any) => ipcRenderer.invoke('pos:trade:listSerials', filters),
+    createDocument: (dto: any) => ipcRenderer.invoke('pos:trade:createDocument', dto),
+    listDocuments: (filters?: any) => ipcRenderer.invoke('pos:trade:listDocuments', filters),
+    createInvoice: (dto: any) => ipcRenderer.invoke('pos:trade:createInvoice', dto),
+    convertQuotation: (quotationId: string, opts: any) => ipcRenderer.invoke('pos:trade:convertQuotation', quotationId, opts),
+    listContracts: (filters?: any) => ipcRenderer.invoke('pos:trade:listContracts', filters),
+    getContract: (idOrInv: string) => ipcRenderer.invoke('pos:trade:getContract', idOrInv),
+    collectInstallment: (dto: any) => ipcRenderer.invoke('pos:trade:collectInstallment', dto),
+    updateDefaulterMeta: (dto: any) => ipcRenderer.invoke('pos:trade:updateDefaulterMeta', dto),
+    getDefaultersQueue: (storeId?: string) => ipcRenderer.invoke('pos:trade:getDefaultersQueue', storeId),
+    openWhatsAppReminder: (payload: any) => ipcRenderer.invoke('pos:trade:openWhatsAppReminder', payload),
+    getDocumentSignature: (docKind: string, refIdOrInv: string) => ipcRenderer.invoke('pos:trade:getDocumentSignature', docKind, refIdOrInv),
+    verifyInvoice: (query: string, storeId?: string) => ipcRenderer.invoke('pos:trade:verifyInvoice', query, storeId),
+    printA4Html: (payload: any) => ipcRenderer.invoke('pos:trade:printA4Html', payload)
+  },
   sync: {
     getStatus: () => ipcRenderer.invoke('pos:sync:getStatus'),
     getPeers: () => ipcRenderer.invoke('pos:sync:getPeers'),

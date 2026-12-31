@@ -40,10 +40,15 @@ export const StoreOnboardingWizard: React.FC<StoreOnboardingWizardProps> = ({
   const [adminPin, setAdminPin] = useState('');
   const [adminPinConfirm, setAdminPinConfirm] = useState('');
 
-  // Cashier Account (Optional)
+  // Cashier / Sales Exec Account (Optional)
+  const bTypeInitial = resolveBusinessTypeFromFeatures(features);
+  const isTradeVertical = bTypeInitial === 'trade_electronics';
+  const [tradeSubvertical, setTradeSubvertical] = useState<
+    'SOLAR_SOLUTIONS' | 'ELECTRICAL_SANITARY' | 'ELECTRONICS_APPLIANCES' | 'COMPUTER_LAPTOP'
+  >('SOLAR_SOLUTIONS');
   const [includeCashier, setIncludeCashier] = useState(false);
   const [cashierFullName, setCashierFullName] = useState('');
-  const [cashierUsername, setCashierUsername] = useState('cashier1');
+  const [cashierUsername, setCashierUsername] = useState(isTradeVertical ? 'sales1' : 'cashier1');
   const [cashierPin, setCashierPin] = useState('');
 
   const [isLoading, setIsLoading] = useState(false);
@@ -99,6 +104,7 @@ export const StoreOnboardingWizard: React.FC<StoreOnboardingWizardProps> = ({
         bType === 'grocery' ? 'GROCERY' :
         bType === 'boutique' ? 'BOUTIQUE' :
         bType === 'restaurant' ? 'RESTAURANT' :
+        bType === 'trade_electronics' ? 'TRADE_ELECTRONICS' :
         'GENERAL_RETAIL';
 
       const res = await POSBridge.onboarding.complete({
@@ -116,6 +122,13 @@ export const StoreOnboardingWizard: React.FC<StoreOnboardingWizardProps> = ({
       });
 
       if (res.success && res.adminUser) {
+        if (bType === 'trade_electronics') {
+          try {
+            await POSBridge.trade.saveConfig(res.storeId || licensePayload?.business_id, {
+              tradeSubvertical
+            });
+          } catch { /* ignore non-fatal subvertical preset error */ }
+        }
         onCompleted(res.adminUser);
       } else {
         setErrorMessage(res.error || 'Failed to initialize store profile.');
@@ -398,18 +411,38 @@ export const StoreOnboardingWizard: React.FC<StoreOnboardingWizardProps> = ({
           </form>
         )}
 
-        {/* STEP 3: Shift Protocol & Optional Cashier */}
+        {/* STEP 3: Shift Protocol & Optional Cashier / Sales Executive */}
         {step === 3 && (
           <div>
+            {isTradeVertical && (
+              <div className="form-group" style={{ marginBottom: '14px' }}>
+                <label className="form-label">Primary Shop / Dealership Specialization</label>
+                <select
+                  className="form-select"
+                  value={tradeSubvertical}
+                  onChange={(e) => setTradeSubvertical(e.target.value as any)}
+                >
+                  <option value="SOLAR_SOLUTIONS">Solar Solutions, Hybrid Inverters &amp; Batteries</option>
+                  <option value="ELECTRICAL_SANITARY">Electrical Supplies, Cables &amp; Sanitary Fittings</option>
+                  <option value="ELECTRONICS_APPLIANCES">Electronics &amp; Home Appliances (Installment / Cash)</option>
+                  <option value="COMPUTER_LAPTOP">Computer, Laptop &amp; IT Hardware Shop</option>
+                </select>
+              </div>
+            )}
+
             <div className="form-group">
-              <label className="form-label">Cash Drawer Shift Protocol</label>
+              <label className="form-label">{isTradeVertical ? 'Operations & Shift Protocol' : 'Cash Drawer Shift Protocol'}</label>
               <select
                 className="form-select"
                 value={shiftMode}
                 onChange={(e) => setShiftMode(e.target.value as any)}
               >
-                <option value="DISABLED">Single-User / Direct POS Access (No Mandatory Float Count)</option>
-                <option value="MULTIPLE_CASHIERS">Strict Per-Shift Cashier Floating & Reconciliation</option>
+                <option value="DISABLED">
+                  {isTradeVertical
+                    ? 'Inventory-First & A4 Commercial Invoicing (No Mandatory Drawer Float)'
+                    : 'Single-User / Direct POS Access (No Mandatory Float Count)'}
+                </option>
+                <option value="MULTIPLE_CASHIERS">Strict Per-Shift Operator Floating &amp; Reconciliation</option>
                 <option value="SINGLE_DAILY">Daily Store Shift Protocol</option>
               </select>
             </div>
@@ -427,7 +460,11 @@ export const StoreOnboardingWizard: React.FC<StoreOnboardingWizardProps> = ({
                   checked={includeCashier}
                   onChange={(e) => setIncludeCashier(e.target.checked)}
                 />
-                <span>Also create first Counter Cashier account now (optional)</span>
+                <span>
+                  {isTradeVertical
+                    ? 'Also create first Sales & Invoicing Executive (SALES_EXEC) account now (optional)'
+                    : 'Also create first Counter Cashier account now (optional)'}
+                </span>
               </label>
 
               {includeCashier && (

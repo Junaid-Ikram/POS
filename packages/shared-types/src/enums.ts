@@ -69,6 +69,7 @@ export const BusinessVertical = {
   PHARMACY: 'PHARMACY',
   BOUTIQUE: 'BOUTIQUE',
   RESTAURANT: 'RESTAURANT',
+  TRADE_ELECTRONICS: 'TRADE_ELECTRONICS',
   GENERAL_RETAIL: 'GENERAL_RETAIL'
 } as const;
 export type BusinessVertical = (typeof BusinessVertical)[keyof typeof BusinessVertical];
@@ -79,6 +80,10 @@ export const UnitOfMeasure = {
   GRAM: 'GRAM',
   LITRE: 'LITRE',
   METRE: 'METRE',
+  FOOT: 'FOOT',
+  COIL: 'COIL',
+  SET: 'SET',
+  KW: 'KW',
   BOX: 'BOX',
   STRIP: 'STRIP',
   CARTON: 'CARTON'

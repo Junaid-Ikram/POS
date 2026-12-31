@@ -140,6 +140,27 @@ export class InboundReplayer {
         case 'INVENTORY_CONFLICT_RESOLUTION':
           this.replayInventoryConflictResolution(envelope);
           break;
+        case 'PRODUCT_SERIAL':
+          this.replayProductSerial(envelope);
+          break;
+        case 'COMMERCIAL_DOCUMENT':
+          this.replayCommercialDocument(envelope);
+          break;
+        case 'INSTALLMENT_CONTRACT':
+          this.replayInstallmentContract(envelope);
+          break;
+        case 'INSTALLMENT_SCHEDULE':
+          this.replayInstallmentSchedule(envelope);
+          break;
+        case 'INSTALLMENT_PAYMENT':
+          this.replayInstallmentPayment(envelope);
+          break;
+        case 'INVOICE_SIGNATURE':
+          this.replayInvoiceSignature(envelope);
+          break;
+        case 'INVOICE_SIGNING_PUBKEY':
+          this.replayInvoiceSigningPubkey(envelope);
+          break;
         default:
           break;
       }
@@ -338,24 +359,47 @@ export class InboundReplayer {
       ? Number(s.terminalSafetyBufferQty || 0)
       : (s.terminal_safety_buffer_qty !== undefined ? Number(s.terminal_safety_buffer_qty || 0) : 0);
 
+    const tradeSubvertical = s.tradeSubvertical ?? s.trade_subvertical ?? 'SOLAR_ELECTRONICS';
+    const paperInvoiceConfigJson =
+      s.paperInvoiceConfig && typeof s.paperInvoiceConfig === 'object'
+        ? JSON.stringify(s.paperInvoiceConfig)
+        : typeof s.paperInvoiceConfigJson === 'string'
+          ? s.paperInvoiceConfigJson
+          : typeof s.paper_invoice_config_json === 'string'
+            ? s.paper_invoice_config_json
+            : null;
+    const defaulterSettingsJson =
+      s.defaulterSettings && typeof s.defaulterSettings === 'object'
+        ? JSON.stringify(s.defaulterSettings)
+        : typeof s.defaulterSettingsJson === 'string'
+          ? s.defaulterSettingsJson
+          : typeof s.defaulter_settings_json === 'string'
+            ? s.defaulter_settings_json
+            : null;
+
     this.db.prepare(`
       INSERT INTO store_settings (
         store_id, shift_mode, receipt_header, receipt_footer, enable_barcode_printing, default_tax_rate_id,
         pos_charges_json, receipt_config_json, round_to_nearest_rupee, allow_cashier_toggle_charges,
-        prevent_local_oversell, terminal_safety_buffer_qty, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, COALESCE(?, '[]'), COALESCE(?, '{}'), ?, ?, ?, ?, ?, ?)
+        prevent_local_oversell, terminal_safety_buffer_qty,
+        trade_subvertical, paper_invoice_config_json, defaulter_settings_json,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, COALESCE(?, '[]'), COALESCE(?, '{}'), ?, ?, ?, ?, ?, COALESCE(?, '{}'), COALESCE(?, '{}'), ?, ?)
       ON CONFLICT(store_id) DO UPDATE SET
         shift_mode = COALESCE(excluded.shift_mode, store_settings.shift_mode),
         receipt_header = COALESCE(excluded.receipt_header, store_settings.receipt_header),
         receipt_footer = COALESCE(excluded.receipt_footer, store_settings.receipt_footer),
         enable_barcode_printing = COALESCE(excluded.enable_barcode_printing, store_settings.enable_barcode_printing),
         default_tax_rate_id = CASE WHEN ? = 1 THEN excluded.default_tax_rate_id ELSE store_settings.default_tax_rate_id END,
-        pos_charges_json = COALESCE(?, store_settings.pos_charges_json),
-        receipt_config_json = COALESCE(?, store_settings.receipt_config_json),
+        pos_charges_json = CASE WHEN ? IS NOT NULL THEN excluded.pos_charges_json ELSE store_settings.pos_charges_json END,
+        receipt_config_json = CASE WHEN ? IS NOT NULL THEN excluded.receipt_config_json ELSE store_settings.receipt_config_json END,
         round_to_nearest_rupee = COALESCE(excluded.round_to_nearest_rupee, store_settings.round_to_nearest_rupee),
         allow_cashier_toggle_charges = COALESCE(excluded.allow_cashier_toggle_charges, store_settings.allow_cashier_toggle_charges),
         prevent_local_oversell = COALESCE(excluded.prevent_local_oversell, store_settings.prevent_local_oversell),
         terminal_safety_buffer_qty = COALESCE(excluded.terminal_safety_buffer_qty, store_settings.terminal_safety_buffer_qty),
+        trade_subvertical = CASE WHEN ? IS NOT NULL THEN excluded.trade_subvertical ELSE store_settings.trade_subvertical END,
+        paper_invoice_config_json = CASE WHEN ? IS NOT NULL THEN excluded.paper_invoice_config_json ELSE store_settings.paper_invoice_config_json END,
+        defaulter_settings_json = CASE WHEN ? IS NOT NULL THEN excluded.defaulter_settings_json ELSE store_settings.defaulter_settings_json END,
         updated_at = excluded.updated_at
     `).run(
       storeId,
@@ -372,11 +416,17 @@ export class InboundReplayer {
       s.allowCashierToggleCharges !== undefined ? (s.allowCashierToggleCharges ? 1 : 0) : (s.allow_cashier_toggle_charges !== undefined ? Number(s.allow_cashier_toggle_charges) : 1),
       preventLocalOversell,
       terminalSafetyBufferQty,
+      tradeSubvertical,
+      paperInvoiceConfigJson,
+      defaulterSettingsJson,
       s.createdAt || s.created_at || envelope.createdAt || now,
       s.updatedAt || s.updated_at || now,
       hasTaxField ? 1 : 0,
       posChargesJson,
-      receiptConfigJson
+      receiptConfigJson,
+      s.tradeSubvertical ?? s.trade_subvertical ?? null,
+      paperInvoiceConfigJson,
+      defaulterSettingsJson
     );
   }
 
@@ -724,8 +774,8 @@ export class InboundReplayer {
         additional_barcodes_json, unit, cost_price_cents, selling_price_cents, wholesale_price_cents, min_price_cents,
         has_variants, has_batches, is_controlled_medicine, requires_prescription, is_weighing_scale,
         rack_location, serial_tracking_enabled, warranty_days, bundle_promo_json, bulk_tier_json,
-        near_expiry_discount_pct, fabric, is_active, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        near_expiry_discount_pct, fabric, model_number, technical_specs, is_active, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         category_id = COALESCE(excluded.category_id, products.category_id),
         brand_id = COALESCE(excluded.brand_id, products.brand_id),
@@ -752,6 +802,8 @@ export class InboundReplayer {
         bulk_tier_json = COALESCE(excluded.bulk_tier_json, products.bulk_tier_json),
         near_expiry_discount_pct = excluded.near_expiry_discount_pct,
         fabric = COALESCE(excluded.fabric, products.fabric),
+        model_number = COALESCE(excluded.model_number, products.model_number),
+        technical_specs = COALESCE(excluded.technical_specs, products.technical_specs),
         is_active = excluded.is_active,
         updated_at = excluded.updated_at
     `).run(
@@ -783,6 +835,8 @@ export class InboundReplayer {
       bulkTierStr,
       prod.nearExpiryDiscountPct ?? prod.near_expiry_discount_pct ?? existingProd?.near_expiry_discount_pct ?? 0,
       prod.fabric ?? existingProd?.fabric ?? null,
+      prod.modelNumber ?? prod.model_number ?? existingProd?.model_number ?? null,
+      prod.technicalSpecs ?? prod.technical_specs ?? existingProd?.technical_specs ?? null,
       prod.isActive !== undefined ? (prod.isActive ? 1 : 0) : (prod.is_active !== undefined ? Number(prod.is_active) : 1),
       prod.createdAt || prod.created_at || envelope.createdAt || now,
       prod.updatedAt || prod.updated_at || now
@@ -2129,6 +2183,362 @@ export class InboundReplayer {
       rowsJson,
       sc.createdAt || sc.created_at || now,
       sc.updatedAt || sc.updated_at || now
+    );
+  }
+
+  private replayProductSerial(envelope: SyncEnvelope): void {
+    const sr = this.parsePayload(envelope);
+    const id = sr?.id || envelope.entityId;
+    if (!sr || !id) return;
+    const now = new Date().toISOString();
+    const storeId = sr.storeId || sr.store_id || envelope.originStoreId || 'store_default';
+    const serialNumber = String(sr.serialNumber || sr.serial_number || '').trim();
+    const productId = sr.productId || sr.product_id;
+    if (!serialNumber || !productId) return;
+
+    this.db.prepare(`
+      INSERT INTO product_serials (
+        id, store_id, product_id, variant_id, serial_number, status, purchase_ref, supplier_name,
+        unit_cost_cents, sale_id, challan_id, customer_id, customer_name, warranty_days,
+        warranty_expires_at, notes, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(store_id, serial_number) DO UPDATE SET
+        status = excluded.status,
+        sale_id = COALESCE(excluded.sale_id, product_serials.sale_id),
+        challan_id = COALESCE(excluded.challan_id, product_serials.challan_id),
+        customer_id = COALESCE(excluded.customer_id, product_serials.customer_id),
+        customer_name = COALESCE(excluded.customer_name, product_serials.customer_name),
+        warranty_days = excluded.warranty_days,
+        warranty_expires_at = COALESCE(excluded.warranty_expires_at, product_serials.warranty_expires_at),
+        notes = COALESCE(excluded.notes, product_serials.notes),
+        updated_at = excluded.updated_at
+    `).run(
+      id,
+      storeId,
+      productId,
+      sr.variantId ?? sr.variant_id ?? null,
+      serialNumber,
+      sr.status || 'IN_STOCK',
+      sr.purchaseRef ?? sr.purchase_ref ?? null,
+      sr.supplierName ?? sr.supplier_name ?? null,
+      sr.unitCostCents ?? sr.unit_cost_cents ?? 0,
+      sr.saleId ?? sr.sale_id ?? null,
+      sr.challanId ?? sr.challan_id ?? null,
+      sr.customerId ?? sr.customer_id ?? null,
+      sr.customerName ?? sr.customer_name ?? null,
+      sr.warrantyDays ?? sr.warranty_days ?? 0,
+      sr.warrantyExpiresAt ?? sr.warranty_expires_at ?? null,
+      sr.notes ?? null,
+      sr.createdAt || sr.created_at || now,
+      sr.updatedAt || sr.updated_at || now
+    );
+  }
+
+  private replayCommercialDocument(envelope: SyncEnvelope): void {
+    const cd = this.parsePayload(envelope);
+    const id = cd?.id || envelope.entityId;
+    if (!cd || !id) return;
+    const now = new Date().toISOString();
+    const storeId = cd.storeId || cd.store_id || envelope.originStoreId || 'store_default';
+    const itemsJson = typeof cd.items_json === 'string' ? cd.items_json : JSON.stringify(cd.items || []);
+
+    this.db.prepare(`
+      INSERT INTO commercial_documents (
+        id, doc_number, doc_type, store_id, customer_id, customer_name, customer_phone,
+        customer_cnic, customer_address, project_title, status, valid_until, items_json,
+        subtotal_cents, discount_cents, tax_cents, total_cents, converted_sale_id,
+        notes, terms_text, created_by_user_id, created_by_name, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        status = excluded.status,
+        items_json = excluded.items_json,
+        total_cents = excluded.total_cents,
+        converted_sale_id = COALESCE(excluded.converted_sale_id, commercial_documents.converted_sale_id),
+        notes = COALESCE(excluded.notes, commercial_documents.notes),
+        updated_at = excluded.updated_at
+    `).run(
+      id,
+      cd.docNumber || cd.doc_number || `DOC-${id.slice(-6)}`,
+      cd.docType || cd.doc_type || 'QUOTATION',
+      storeId,
+      cd.customerId ?? cd.customer_id ?? null,
+      cd.customerName || cd.customer_name || 'Valued Client',
+      cd.customerPhone ?? cd.customer_phone ?? null,
+      cd.customerCnic ?? cd.customer_cnic ?? null,
+      cd.customerAddress ?? cd.customer_address ?? null,
+      cd.projectTitle ?? cd.project_title ?? null,
+      cd.status || 'OPEN',
+      cd.validUntil ?? cd.valid_until ?? null,
+      itemsJson,
+      cd.subtotalCents ?? cd.subtotal_cents ?? 0,
+      cd.discountCents ?? cd.discount_cents ?? 0,
+      cd.taxCents ?? cd.tax_cents ?? 0,
+      cd.totalCents ?? cd.total_cents ?? 0,
+      cd.convertedSaleId ?? cd.converted_sale_id ?? null,
+      cd.notes ?? null,
+      cd.termsText ?? cd.terms_text ?? null,
+      cd.createdByUserId ?? cd.created_by_user_id ?? null,
+      cd.createdByName ?? cd.created_by_name ?? 'Staff',
+      cd.createdAt || cd.created_at || now,
+      cd.updatedAt || cd.updated_at || now
+    );
+  }
+
+  private replayInstallmentContract(envelope: SyncEnvelope): void {
+    const ic = this.parsePayload(envelope);
+    const id = ic?.id || envelope.entityId;
+    if (!ic || !id) return;
+    const now = new Date().toISOString();
+    const storeId = ic.storeId || ic.store_id || envelope.originStoreId || 'store_default';
+    const g1Json = typeof ic.guarantor1_json === 'string' ? ic.guarantor1_json : JSON.stringify(ic.guarantor1 || {});
+    const g2Json = typeof ic.guarantor2_json === 'string' ? ic.guarantor2_json : JSON.stringify(ic.guarantor2 || {});
+
+    this.db.prepare(`
+      INSERT INTO installment_contracts (
+        id, contract_number, store_id, sale_id, invoice_number, customer_id, customer_name,
+        customer_phone, customer_cnic, customer_address, customer_occupation,
+        cash_price_cents, markup_pct, markup_cents, total_contract_cents, down_payment_cents,
+        financed_principal_cents, total_paid_cents, remaining_balance_cents, late_fees_accrued_cents,
+        tenure_count, frequency, start_date, next_due_date, guarantor1_json, guarantor2_json,
+        status, is_blacklisted, recovery_notes, promised_payment_date, created_by_user_id, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        total_paid_cents = excluded.total_paid_cents,
+        remaining_balance_cents = excluded.remaining_balance_cents,
+        late_fees_accrued_cents = excluded.late_fees_accrued_cents,
+        next_due_date = excluded.next_due_date,
+        status = excluded.status,
+        is_blacklisted = excluded.is_blacklisted,
+        recovery_notes = COALESCE(excluded.recovery_notes, installment_contracts.recovery_notes),
+        promised_payment_date = excluded.promised_payment_date,
+        updated_at = excluded.updated_at
+    `).run(
+      id,
+      ic.contractNumber || ic.contract_number || `EMI-${id.slice(-6)}`,
+      storeId,
+      ic.saleId || ic.sale_id || '',
+      ic.invoiceNumber || ic.invoice_number || '',
+      ic.customerId || ic.customer_id || '',
+      ic.customerName || ic.customer_name || 'Customer',
+      ic.customerPhone || ic.customer_phone || '',
+      ic.customerCnic ?? ic.customer_cnic ?? null,
+      ic.customerAddress ?? ic.customer_address ?? null,
+      ic.customerOccupation ?? ic.customer_occupation ?? null,
+      ic.cashPriceCents ?? ic.cash_price_cents ?? 0,
+      ic.markupPct ?? ic.markup_pct ?? 0,
+      ic.markupCents ?? ic.markup_cents ?? 0,
+      ic.totalContractCents ?? ic.total_contract_cents ?? 0,
+      ic.downPaymentCents ?? ic.down_payment_cents ?? 0,
+      ic.financedPrincipalCents ?? ic.financed_principal_cents ?? ic.financedCents ?? 0,
+      ic.totalPaidCents ?? ic.total_paid_cents ?? ic.downPaymentCents ?? 0,
+      ic.remainingBalanceCents ?? ic.remaining_balance_cents ?? ic.financedCents ?? 0,
+      ic.lateFeesAccruedCents ?? ic.late_fees_accrued_cents ?? 0,
+      ic.tenureCount ?? ic.tenure_count ?? 1,
+      ic.frequency || 'MONTHLY',
+      ic.startDate || ic.start_date || now.slice(0, 10),
+      ic.nextDueDate ?? ic.next_due_date ?? null,
+      g1Json,
+      g2Json,
+      ic.status || 'ACTIVE',
+      ic.isBlacklisted || ic.is_blacklisted ? 1 : 0,
+      ic.recoveryNotes ?? ic.recovery_notes ?? null,
+      ic.promisedPaymentDate ?? ic.promised_payment_date ?? null,
+      ic.createdByUserId ?? ic.created_by_user_id ?? null,
+      ic.createdAt || ic.created_at || now,
+      ic.updatedAt || ic.updated_at || now
+    );
+
+    if (Array.isArray(ic.schedules)) {
+      for (let i = 0; i < ic.schedules.length; i++) {
+        const sch = ic.schedules[i];
+        const schId = sch.id || `emis_${id.slice(-10)}_${sch.sequenceNo || sch.sequence_no || sch.seq || i + 1}`;
+        this.db.prepare(`
+          INSERT INTO installment_schedules (
+            id, contract_id, store_id, sequence_no, due_date, amount_cents, paid_cents,
+            late_fee_cents, status, paid_at, last_whatsapp_reminder_at, last_reminder_channel,
+            reminder_count, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            paid_cents = excluded.paid_cents,
+            late_fee_cents = excluded.late_fee_cents,
+            status = excluded.status,
+            paid_at = COALESCE(excluded.paid_at, installment_schedules.paid_at),
+            last_whatsapp_reminder_at = COALESCE(excluded.last_whatsapp_reminder_at, installment_schedules.last_whatsapp_reminder_at),
+            reminder_count = MAX(installment_schedules.reminder_count, excluded.reminder_count),
+            updated_at = excluded.updated_at
+        `).run(
+          schId,
+          id,
+          storeId,
+          sch.sequenceNo ?? sch.sequence_no ?? sch.seq ?? i + 1,
+          sch.dueDate || sch.due_date || now.slice(0, 10),
+          sch.amountCents ?? sch.amount_cents ?? 0,
+          sch.paidCents ?? sch.paid_cents ?? 0,
+          sch.lateFeeCents ?? sch.late_fee_cents ?? 0,
+          sch.status || 'UPCOMING',
+          sch.paidAt ?? sch.paid_at ?? null,
+          sch.lastWhatsappReminderAt ?? sch.last_whatsapp_reminder_at ?? null,
+          sch.lastReminderChannel ?? sch.last_reminder_channel ?? null,
+          sch.reminderCount ?? sch.reminder_count ?? 0,
+          sch.createdAt || sch.created_at || now,
+          sch.updatedAt || sch.updated_at || now
+        );
+      }
+    }
+  }
+
+  private replayInstallmentSchedule(envelope: SyncEnvelope): void {
+    const sch = this.parsePayload(envelope);
+    const id = sch?.id || envelope.entityId;
+    if (!sch || !id) return;
+    const now = new Date().toISOString();
+    this.db.prepare(`
+      UPDATE installment_schedules
+      SET paid_cents = COALESCE(?, paid_cents),
+          late_fee_cents = COALESCE(?, late_fee_cents),
+          status = COALESCE(?, status),
+          paid_at = COALESCE(?, paid_at),
+          last_whatsapp_reminder_at = COALESCE(?, last_whatsapp_reminder_at),
+          last_reminder_channel = COALESCE(?, last_reminder_channel),
+          reminder_count = COALESCE(?, reminder_count),
+          updated_at = ?
+      WHERE id = ?
+    `).run(
+      sch.paidCents ?? sch.paid_cents ?? null,
+      sch.lateFeeCents ?? sch.late_fee_cents ?? null,
+      sch.status ?? null,
+      sch.paidAt ?? sch.paid_at ?? null,
+      sch.lastWhatsappReminderAt ?? sch.last_whatsapp_reminder_at ?? null,
+      sch.lastReminderChannel ?? sch.last_reminder_channel ?? null,
+      sch.reminderCount ?? sch.reminder_count ?? null,
+      sch.updatedAt || sch.updated_at || now,
+      id
+    );
+  }
+
+  private replayInstallmentPayment(envelope: SyncEnvelope): void {
+    const ep = this.parsePayload(envelope);
+    const id = ep?.id || envelope.entityId;
+    if (!ep || !id) return;
+    const now = new Date().toISOString();
+    const storeId = ep.storeId || ep.store_id || envelope.originStoreId || 'store_default';
+
+    this.db.prepare(`
+      INSERT OR IGNORE INTO installment_payments (
+        id, receipt_number, contract_id, schedule_id, store_id, customer_id, amount_cents,
+        method, reference_number, balance_after_cents, received_by_user_id, received_by_name,
+        seal_code, compact_token, notes, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id,
+      ep.receiptNumber || ep.receipt_number || `RCP-${id.slice(-6)}`,
+      ep.contractId || ep.contract_id || '',
+      ep.scheduleId ?? ep.schedule_id ?? null,
+      storeId,
+      ep.customerId || ep.customer_id || '',
+      ep.amountCents ?? ep.amount_cents ?? 0,
+      ep.method || 'CASH',
+      ep.referenceNumber ?? ep.reference_number ?? null,
+      ep.balanceAfterCents ?? ep.balance_after_cents ?? 0,
+      ep.receivedByUserId ?? ep.received_by_user_id ?? null,
+      ep.receivedByName ?? ep.received_by_name ?? 'Staff',
+      ep.sealCode ?? ep.seal_code ?? null,
+      ep.compactToken ?? ep.compact_token ?? null,
+      ep.notes ?? null,
+      ep.createdAt || ep.created_at || now
+    );
+
+    if (ep.updatedContract) {
+      this.replayInstallmentContract({
+        ...envelope,
+        entityType: 'INSTALLMENT_CONTRACT',
+        entityId: ep.updatedContract.id,
+        payload: { ...ep.updatedContract, schedules: ep.updatedSchedules || [] }
+      });
+    }
+  }
+
+  private replayInvoiceSignature(envelope: SyncEnvelope): void {
+    const isg = this.parsePayload(envelope);
+    const id = isg?.id || envelope.entityId;
+    if (!isg || !id || !isg.invoiceNumber || !isg.compactToken) return;
+    const now = new Date().toISOString();
+    const storeId = isg.storeId || isg.store_id || envelope.originStoreId || 'store_default';
+
+    this.db.prepare(`
+      INSERT INTO invoice_signatures (
+        id, store_id, doc_kind, ref_id, invoice_number, key_id, public_key_raw_b64url,
+        prev_chain_hash, chain_hash, payload_sha256, signature_b64url, seal_code,
+        compact_token, verification_url, qr_svg, canonical_payload_json, is_revoked, sync_status, signed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SYNCED', ?)
+      ON CONFLICT(doc_kind, ref_id) DO UPDATE SET
+        is_revoked = excluded.is_revoked,
+        compact_token = excluded.compact_token,
+        seal_code = excluded.seal_code,
+        payload_sha256 = excluded.payload_sha256
+    `).run(
+      id,
+      storeId,
+      isg.docKind || isg.doc_kind || 'SALE',
+      isg.refId || isg.ref_id || id,
+      isg.invoiceNumber || isg.invoice_number,
+      isg.keyId || isg.key_id || '',
+      isg.publicKeyRawBase64Url || isg.public_key_raw_b64url || '',
+      isg.prevChainHash || isg.prev_chain_hash || 'GENESIS',
+      isg.chainHash || isg.chain_hash || '',
+      isg.payloadSha256 || isg.payload_sha256 || '',
+      isg.signatureBase64Url || isg.signature_b64url || '',
+      isg.sealCode || isg.seal_code || '',
+      isg.compactToken || isg.compact_token,
+      isg.verificationUrl || isg.verification_url || '',
+      isg.qrSvg || isg.qr_svg || '',
+      isg.canonicalPayloadJson || isg.canonical_payload_json || '{}',
+      isg.isRevoked || isg.is_revoked ? 1 : 0,
+      isg.signedAt || isg.signed_at || now
+    );
+
+    if (isg.keyId && (isg.publicKeyRawBase64Url || isg.public_key_raw_b64url)) {
+      this.db.prepare(`
+        INSERT OR IGNORE INTO store_invoice_signing_keys (
+          key_id, store_id, license_id, business_id, public_key_pem, public_key_raw_b64url,
+          private_key_pem, authority_cert_b64url, is_active, created_at
+        ) VALUES (?, ?, ?, ?, '', ?, '', NULL, 0, ?)
+      `).run(
+        isg.keyId,
+        storeId,
+        isg.licenseId || envelope.licenseId || '',
+        isg.businessId || storeId,
+        isg.publicKeyRawBase64Url || isg.public_key_raw_b64url,
+        isg.signedAt || isg.signed_at || now
+      );
+    }
+  }
+
+  private replayInvoiceSigningPubkey(envelope: SyncEnvelope): void {
+    const pk = this.parsePayload(envelope);
+    const keyId = pk?.keyId || pk?.key_id || envelope.entityId;
+    const pubB64 = pk?.publicKeyRawBase64Url || pk?.public_key_raw_b64url;
+    if (!keyId || !pubB64) return;
+    const now = new Date().toISOString();
+    const storeId = pk.storeId || pk.store_id || envelope.originStoreId || 'store_default';
+
+    // Store peer terminal's public key ONLY (is_active = 0 unless this terminal owns private_key_pem)
+    this.db.prepare(`
+      INSERT INTO store_invoice_signing_keys (
+        key_id, store_id, license_id, business_id, public_key_pem, public_key_raw_b64url,
+        private_key_pem, authority_cert_b64url, is_active, created_at
+      ) VALUES (?, ?, ?, ?, '', ?, '', ?, 0, ?)
+      ON CONFLICT(key_id) DO UPDATE SET
+        public_key_raw_b64url = excluded.public_key_raw_b64url,
+        authority_cert_b64url = COALESCE(excluded.authority_cert_b64url, store_invoice_signing_keys.authority_cert_b64url)
+    `).run(
+      keyId,
+      storeId,
+      pk.licenseId || pk.license_id || envelope.licenseId || '',
+      pk.businessId || pk.business_id || storeId,
+      pubB64,
+      pk.authorityCertBase64Url || pk.authority_cert_b64url || null,
+      pk.createdAt || pk.created_at || now
     );
   }
 }

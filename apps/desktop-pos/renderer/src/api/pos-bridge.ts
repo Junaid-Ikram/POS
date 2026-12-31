@@ -2125,7 +2125,7 @@ export const POSBridge = {
       if (!q) return customers;
       return customers.filter((c) => c.name.toLowerCase().includes(q) || c.phone.includes(q) || c.cnic.includes(q));
     },
-    listAll: async (search?: string) => {
+    listAll: async (search?: string, _storeId?: string) => {
       const win = window as any;
       if (win.billmateAPI?.customers?.listAll) {
         return win.billmateAPI.customers.listAll(search);
@@ -3278,6 +3278,112 @@ export const POSBridge = {
         return win.billmateAPI.sync.triggerNow();
       }
       return { success: true };
+    }
+  },
+
+  trade: {
+    getConfig: async (storeId?: string) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.getConfig) return win.billmateAPI.trade.getConfig(storeId);
+      return null;
+    },
+    saveConfig: async (storeId: string | undefined, patch: any) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.saveConfig) return win.billmateAPI.trade.saveConfig(storeId, patch);
+      return { success: false, error: 'Desktop IPC required' };
+    },
+    stockIn: async (dto: any) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.stockIn) return win.billmateAPI.trade.stockIn(dto);
+      return { success: false, error: 'Desktop IPC required' };
+    },
+    stockOut: async (dto: any) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.stockOut) return win.billmateAPI.trade.stockOut(dto);
+      return { success: false, error: 'Desktop IPC required' };
+    },
+    listSerials: async (filters?: any) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.listSerials) return win.billmateAPI.trade.listSerials(filters);
+      return [];
+    },
+    createDocument: async (dto: any) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.createDocument) return win.billmateAPI.trade.createDocument(dto);
+      return { success: false, error: 'Desktop IPC required' };
+    },
+    listDocuments: async (filters?: any) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.listDocuments) return win.billmateAPI.trade.listDocuments(filters);
+      return [];
+    },
+    createInvoice: async (dto: any) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.createInvoice) return win.billmateAPI.trade.createInvoice(dto);
+      return { success: false, error: 'Desktop IPC required' };
+    },
+    convertQuotation: async (quotationId: string, opts: any) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.convertQuotation) return win.billmateAPI.trade.convertQuotation(quotationId, opts);
+      return { success: false, error: 'Desktop IPC required' };
+    },
+    listContracts: async (filters?: any) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.listContracts) return win.billmateAPI.trade.listContracts(filters);
+      return [];
+    },
+    getContract: async (idOrInv: string) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.getContract) return win.billmateAPI.trade.getContract(idOrInv);
+      return null;
+    },
+    collectInstallment: async (dto: any) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.collectInstallment) return win.billmateAPI.trade.collectInstallment(dto);
+      return { success: false, error: 'Desktop IPC required' };
+    },
+    updateDefaulterMeta: async (dto: any) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.updateDefaulterMeta) return win.billmateAPI.trade.updateDefaulterMeta(dto);
+      return { success: false, error: 'Desktop IPC required' };
+    },
+    getDefaultersQueue: async (storeId?: string) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.getDefaultersQueue) return win.billmateAPI.trade.getDefaultersQueue(storeId);
+      return { summary: {}, defaulters: [], overdueList: [], whatsappQueue: [] };
+    },
+    openWhatsAppReminder: async (payload: { url: string; scheduleId?: string; channel?: 'CUSTOMER' | 'GUARANTOR' }) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.openWhatsAppReminder) return win.billmateAPI.trade.openWhatsAppReminder(payload);
+      if (typeof window !== 'undefined' && payload?.url) {
+        window.open(payload.url, '_blank', 'noopener,noreferrer');
+      }
+      return { success: true };
+    },
+    getDocumentSignature: async (docKind: string, refIdOrInv: string) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.getDocumentSignature) return win.billmateAPI.trade.getDocumentSignature(docKind, refIdOrInv);
+      return null;
+    },
+    verifyInvoice: async (query: string, storeId?: string) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.verifyInvoice) return win.billmateAPI.trade.verifyInvoice(query, storeId);
+      return { isAuthentic: false, reason: 'Desktop IPC required' };
+    },
+    printA4Html: async (payload: { html: string; silent?: boolean; printerName?: string; landscape?: boolean }) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.printA4Html) return win.billmateAPI.trade.printA4Html(payload);
+      if (typeof window !== 'undefined') {
+        const w = window.open('', '_blank', 'width=900,height=1100');
+        if (w) {
+          w.document.open();
+          w.document.write(payload.html);
+          w.document.close();
+          setTimeout(() => w.print(), 350);
+          return { success: true };
+        }
+      }
+      return { success: false, error: 'Unable to open print window.' };
     }
   }
 };

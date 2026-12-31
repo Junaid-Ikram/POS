@@ -20,7 +20,9 @@ import {
   FileSpreadsheet,
   Printer,
   Calendar,
-  Trash2
+  Trash2,
+  Cpu,
+  ShieldCheck
 } from 'lucide-react';
 import { POSBridge } from '../../api/pos-bridge.ts';
 import { EntitlementService } from '../../services/entitlement.ts';
@@ -108,7 +110,13 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
   const isGroceryLicensed = EntitlementService.isFeatureLicensed(licensePayload, 'grocery');
   const isBoutiqueLicensed = EntitlementService.isFeatureLicensed(licensePayload, 'boutique');
   const isRestaurantLicensed = EntitlementService.isFeatureLicensed(licensePayload, 'restaurant');
-  const isGeneralRetail = !isPharmacyLicensed && !isGroceryLicensed && !isBoutiqueLicensed && !isRestaurantLicensed;
+  const isTradeLicensed = EntitlementService.isFeatureLicensed(licensePayload, 'trade_electronics');
+  const isGeneralRetail =
+    !isPharmacyLicensed &&
+    !isGroceryLicensed &&
+    !isBoutiqueLicensed &&
+    !isRestaurantLicensed &&
+    !isTradeLicensed;
 
   // Core Form State
   const [name, setName] = useState('');
@@ -159,12 +167,14 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
   const [useMedicineVariants, setUseMedicineVariants] = useState<boolean>(false);
   const [medicineVariants, setMedicineVariants] = useState<MedicineVariantDraft[]>([]);
 
-  // Grocery & General Retail fields
+  // Grocery, Trade & General Retail fields
   const [isWeighingScale, setIsWeighingScale] = useState(false);
   const [trackProductExpiry, setTrackProductExpiry] = useState<boolean>(false);
   const [wholesalePriceRupees, setWholesalePriceRupees] = useState<number>(0);
   const [serialTrackingEnabled, setSerialTrackingEnabled] = useState<boolean>(false);
   const [warrantyDays, setWarrantyDays] = useState<number>(0);
+  const [modelNumber, setModelNumber] = useState<string>('');
+  const [technicalSpecs, setTechnicalSpecs] = useState<string>('');
   const [bundlePromo, setBundlePromo] = useState<string>('');
   const [bulkTier, setBulkTier] = useState<string>('');
 
@@ -547,10 +557,12 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
       createMedicineVariantDraft({ dosageForm: 'Syrup', strength: '120mg/5ml', packSize: '60ml', expiryDate: futureExp.toISOString().split('T')[0] }, 2)
     ]);
 
-    // Grocery & General Retail defaults
+    // Grocery, Trade & General Retail defaults
     setWholesalePriceRupees(0);
-    setSerialTrackingEnabled(false);
-    setWarrantyDays(0);
+    setSerialTrackingEnabled(isTradeLicensed);
+    setWarrantyDays(isTradeLicensed ? 365 : 0);
+    setModelNumber('');
+    setTechnicalSpecs('');
     setBundlePromo('');
     setBulkTier('');
 
@@ -676,6 +688,8 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
     setWholesalePriceRupees(p.wholesalePriceCents ? Money.toRupees(p.wholesalePriceCents) : 0);
     setSerialTrackingEnabled(Boolean(p.serialTrackingEnabled));
     setWarrantyDays(p.warrantyDays || 0);
+    setModelNumber(p.modelNumber || '');
+    setTechnicalSpecs(p.technicalSpecs || p.description || '');
     setBundlePromo(typeof p.bundlePromo === 'string' ? p.bundlePromo : '');
     setBulkTier(typeof p.bulkTier === 'string' ? p.bulkTier : '');
     setShowMedicineDetails(isMed);
@@ -782,7 +796,7 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
       const hasPharmacyMultiVariants = Boolean(effectiveMed && useMedicineVariants && builtVariants && builtVariants.length > 0);
       const shouldSaveExpiryBatch = Boolean(
         !hasPharmacyMultiVariants &&
-          (effectiveMed || (!isPharmacyLicensed && !isBoutiqueLicensed && trackProductExpiry)) &&
+          (effectiveMed || (!isPharmacyLicensed && !isBoutiqueLicensed && !isTradeLicensed && trackProductExpiry)) &&
           expiryDate &&
           expiryDate.trim()
       );
@@ -816,32 +830,36 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
         unit: resolvedUnit as any,
         costPriceCents: hasPharmacyMultiVariants ? builtVariants![0].costPriceCents : costCents,
         sellingPriceCents: hasPharmacyMultiVariants ? builtVariants![0].sellingPriceCents : sellCents,
-        wholesalePriceCents: isGeneralRetail && wholesalePriceRupees > 0 ? Money.toCents(wholesalePriceRupees) : 0,
+        wholesalePriceCents: (isGeneralRetail || isTradeLicensed) && wholesalePriceRupees > 0 ? Money.toCents(wholesalePriceRupees) : 0,
         lowStockThreshold,
         currentStock: effectiveInitialStock,
         fabric: isBoutiqueLicensed ? (fabric.trim() || undefined) : undefined,
+        modelNumber: isTradeLicensed ? (modelNumber.trim() || undefined) : undefined,
+        technicalSpecs: isTradeLicensed ? (technicalSpecs.trim() || undefined) : undefined,
         hasVariants: Boolean(builtVariants && builtVariants.length > 0),
         variants: isBoutiqueLicensed || isPharmacyLicensed ? (builtVariants || []) : undefined,
-        isWeighingScale: !isBoutiqueLicensed ? Boolean(isWeighingScale) : false,
-        serialTrackingEnabled: isGeneralRetail ? serialTrackingEnabled : false,
-        warrantyDays: isGeneralRetail && warrantyDays > 0 ? warrantyDays : 0,
+        isWeighingScale: !isBoutiqueLicensed && !isTradeLicensed ? Boolean(isWeighingScale) : false,
+        serialTrackingEnabled: (isGeneralRetail || isTradeLicensed) ? serialTrackingEnabled : false,
+        warrantyDays: (isGeneralRetail || isTradeLicensed) && warrantyDays > 0 ? warrantyDays : 0,
         bundlePromo: isGroceryLicensed ? (bundlePromo.trim() || undefined) : undefined,
         bulkTier: isGroceryLicensed ? (bulkTier.trim() || undefined) : undefined,
         rackLocation: isPharmacyLicensed ? (rackLocation.trim() || undefined) : undefined,
         nearExpiryDiscountPct: effectiveMed && nearExpiryDiscountPct > 0 ? nearExpiryDiscountPct : 0,
         isControlledMedicine: effectiveMed ? isControlledMedicine : false,
-        description: effectiveMed
-          ? hasPharmacyMultiVariants
-            ? [
-                genericFormula.trim() ? `Generic: ${genericFormula.trim()}` : '',
-                `Variants: ${builtVariants!.map((v) => v.variantName).join(', ')}`
-              ]
-                .filter(Boolean)
-                .join(' | ')
-            : genericFormula
-              ? `Generic: ${genericFormula.trim()} | Strength: ${strength.trim()} | Form: ${dosageForm}`
-              : undefined
-          : undefined,
+        description: isTradeLicensed
+          ? technicalSpecs.trim() || undefined
+          : effectiveMed
+            ? hasPharmacyMultiVariants
+              ? [
+                  genericFormula.trim() ? `Generic: ${genericFormula.trim()}` : '',
+                  `Variants: ${builtVariants!.map((v) => v.variantName).join(', ')}`
+                ]
+                  .filter(Boolean)
+                  .join(' | ')
+              : genericFormula
+                ? `Generic: ${genericFormula.trim()} | Strength: ${strength.trim()} | Form: ${dosageForm}`
+                : undefined
+            : undefined,
         genericFormula: effectiveMed ? genericFormula.trim() || undefined : undefined,
         strength: effectiveMed && !hasPharmacyMultiVariants ? strength.trim() || undefined : undefined,
         dosageForm: effectiveMed && !hasPharmacyMultiVariants ? dosageForm : undefined,
@@ -870,7 +888,9 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
     }
   };
 
-  const namePlaceholder = isBoutiqueLicensed
+  const namePlaceholder = isTradeLicensed
+    ? 'e.g. Inverex Nitrox 6kW Hybrid Inverter, 7/29 Copper Cable Coil, or HP EliteBook G9'
+    : isBoutiqueLicensed
     ? "e.g. Men's Embroidered Cotton Kurta or Silk Dupatta"
     : isPharmacyLicensed
     ? 'e.g. Panadol Extra 500mg or Surgical Mask Box'
@@ -1399,7 +1419,9 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
                     {editingProduct ? 'Edit Product' : 'Add New Product'}
                   </h3>
                   <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                    {isBoutiqueLicensed
+                    {isTradeLicensed
+                      ? 'Solar, Electrical, Sanitary, Computer & Electronics Catalog'
+                      : isBoutiqueLicensed
                       ? 'Boutique Apparel & Accessories Catalog'
                       : isPharmacyLicensed
                       ? 'Pharmacy & Healthcare Catalog'
@@ -1617,8 +1639,64 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
                 </div>
               </div>
 
-              {/* Selling Unit & Weight Scale Selector (Crystal-Clear Quantity vs Weight Modes) */}
-              {!isBoutiqueLicensed && (
+              {/* Trade / Engineering Unit Selector OR Retail Weight Scale Selector */}
+              {isTradeLicensed ? (
+                <div
+                  style={{
+                    marginBottom: '14px',
+                    padding: '12px 14px',
+                    borderRadius: '10px',
+                    backgroundColor: 'var(--bg-surface-elevated)',
+                    border: '1px solid var(--border-subtle)'
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap', gap: '6px' }}>
+                    <label className="form-label" style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                      <Cpu size={13} color="var(--accent-indigo)" />
+                      <span>Trade / Engineering Unit of Measure</span>
+                    </label>
+                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                      Supports piece items, cable coils/metres, pipe lengths, complete sets &amp; solar kW systems
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                    {[
+                      { id: 'PIECE', label: 'Piece / Unit' },
+                      { id: 'SET', label: 'Complete Set' },
+                      { id: 'BOX', label: 'Box / Pack' },
+                      { id: 'CARTON', label: 'Carton' },
+                      { id: 'COIL', label: 'Cable Coil (90m)' },
+                      { id: 'METRE', label: 'Metre (m)' },
+                      { id: 'FOOT', label: 'Foot / Pipe (ft)' },
+                      { id: 'KW', label: 'Kilowatt (kW)' }
+                    ].map((u) => {
+                      const active = unit === u.id;
+                      return (
+                        <button
+                          key={u.id}
+                          type="button"
+                          onClick={() => {
+                            setIsWeighingScale(false);
+                            setUnit(u.id);
+                          }}
+                          style={{
+                            padding: '6px 11px',
+                            borderRadius: '7px',
+                            fontSize: '11.5px',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                            border: active ? '2px solid var(--accent-indigo)' : '1px solid var(--border-subtle)',
+                            backgroundColor: active ? 'var(--accent-soft)' : 'var(--bg-card)',
+                            color: active ? 'var(--text-primary)' : 'var(--text-secondary)'
+                          }}
+                        >
+                          {u.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : !isBoutiqueLicensed ? (
                 <div
                   style={{
                     marginBottom: '14px',
@@ -1680,7 +1758,7 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
                     })}
                   </div>
                 </div>
-              )}
+              ) : null}
 
               {/* Pricing, Stock & Tax Rate */}
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1.15fr', gap: '12px' }}>
@@ -2599,7 +2677,7 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
               {/* ========================================================================
                   PERISHABLE EXPIRY TRACKING (Grocery, Supermarket, Restaurant & Retail)
                   ======================================================================== */}
-              {!isPharmacyLicensed && !isBoutiqueLicensed && (
+              {!isPharmacyLicensed && !isBoutiqueLicensed && !isTradeLicensed && (
                 <div
                   style={{
                     marginBottom: '14px',
@@ -2672,6 +2750,101 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
                       <label className="form-label" style={{ fontSize: '11px' }}>Bulk Tier (MinQty:UnitPKR)</label>
                       <input type="text" placeholder="e.g. 12:130" className="form-input mono" style={{ fontSize: '12px' }} value={bulkTier} onChange={(e) => setBulkTier(e.target.value)} />
                     </div>
+                  </div>
+                </div>
+              )}
+
+              {/* ========================================================================
+                  TRADE, ELECTRONICS, SOLAR, COMPUTERS & SANITARY: Specs, Serial/IMEI & Warranty
+                  ======================================================================== */}
+              {isTradeLicensed && (
+                <div style={{ marginBottom: '14px', padding: '14px', border: '1px solid rgba(99, 102, 241, 0.35)', borderRadius: '10px', backgroundColor: 'var(--accent-soft)', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                    <div style={{ fontSize: '12.5px', fontWeight: 800, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <ShieldCheck size={15} color="var(--accent-indigo)" />
+                      <span>Model #, Technical Specs (A4 Invoice), Serial/IMEI &amp; Warranty</span>
+                    </div>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 700, color: 'var(--accent-text)', cursor: 'pointer' }}>
+                      <input type="checkbox" checked={serialTrackingEnabled} onChange={(e) => setSerialTrackingEnabled(e.target.checked)} />
+                      <span>Track Individual Serial / IMEI Numbers</span>
+                    </label>
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
+                    <div className="form-group" style={{ margin: 0 }}>
+                      <label className="form-label" style={{ fontSize: '11px' }}>Model / Part Number</label>
+                      <input
+                        type="text"
+                        placeholder="e.g. NITROX-6KW-48V or G9-I7-16-512"
+                        className="form-input mono"
+                        style={{ fontSize: '12px' }}
+                        value={modelNumber}
+                        onChange={(e) => setModelNumber(e.target.value)}
+                      />
+                    </div>
+                    <div className="form-group" style={{ margin: 0 }}>
+                      <label className="form-label" style={{ fontSize: '11px' }}>Contractor / Trade Price (PKR)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        className="form-input mono"
+                        style={{ fontSize: '12px' }}
+                        value={wholesalePriceRupees}
+                        onChange={(e) => setWholesalePriceRupees(Number(e.target.value))}
+                      />
+                    </div>
+                    <div className="form-group" style={{ margin: 0 }}>
+                      <label className="form-label" style={{ fontSize: '11px' }}>Warranty Period (Days)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        placeholder="e.g. 365"
+                        className="form-input mono"
+                        style={{ fontSize: '12px' }}
+                        value={warrantyDays}
+                        onChange={(e) => setWarrantyDays(Number(e.target.value))}
+                      />
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: '10.5px', fontWeight: 700, color: 'var(--text-muted)' }}>Quick Warranty:</span>
+                    {[
+                      { label: 'No Warranty', days: 0 },
+                      { label: '6 Months', days: 180 },
+                      { label: '1 Year', days: 365 },
+                      { label: '2 Years', days: 730 },
+                      { label: '5 Years (Inverter/Battery)', days: 1825 },
+                      { label: '10 Years (Solar/Pipes)', days: 3650 }
+                    ].map((preset) => (
+                      <button
+                        key={preset.days}
+                        type="button"
+                        className="btn-secondary"
+                        style={{
+                          padding: '3px 8px',
+                          fontSize: '10.5px',
+                          fontWeight: 700,
+                          borderColor: warrantyDays === preset.days ? 'var(--accent-indigo)' : 'var(--border-subtle)',
+                          color: warrantyDays === preset.days ? 'var(--accent-indigo)' : 'var(--text-secondary)'
+                        }}
+                        onClick={() => setWarrantyDays(preset.days)}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="form-group" style={{ margin: 0 }}>
+                    <label className="form-label" style={{ fontSize: '11px' }}>Technical Specifications (Printed on Signed A4 Invoice &amp; BOQ Quotations)</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Dual MPPT 6000W, IP65 Waterproof, Pure Sinewave | Core i7-1355U, 16GB DDR5, 512GB NVMe"
+                      className="form-input"
+                      style={{ fontSize: '12px' }}
+                      value={technicalSpecs}
+                      onChange={(e) => setTechnicalSpecs(e.target.value)}
+                    />
                   </div>
                 </div>
               )}
@@ -2766,7 +2939,9 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
         onClose={() => setIsBulkImportOpen(false)}
         storeId={activeStoreId}
         vertical={
-          isPharmacyLicensed
+          isTradeLicensed
+            ? 'TRADE_ELECTRONICS'
+            : isPharmacyLicensed
             ? 'PHARMACY'
             : isBoutiqueLicensed
             ? 'BOUTIQUE'

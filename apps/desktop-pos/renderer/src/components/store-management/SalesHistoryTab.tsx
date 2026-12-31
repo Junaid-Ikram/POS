@@ -7,13 +7,21 @@ import {
   Printer,
   X,
   CheckCircle,
-  AlertCircle
+  AlertCircle,
+  ShieldCheck
 } from 'lucide-react';
 import { POSBridge } from '../../api/pos-bridge.ts';
 import { EntitlementService } from '../../services/entitlement.ts';
 import { Money } from '../../../../../../packages/domain/src/money.ts';
-import { PaymentMethod } from '../../../../../../packages/shared-types/src/index.ts';
+import {
+  DEFAULT_PAPER_INVOICE_CONFIG,
+  PaymentMethod
+} from '../../../../../../packages/shared-types/src/index.ts';
 import { ReceiptModal } from '../ReceiptModal.tsx';
+import {
+  PaperInvoicePreviewModal,
+  type PrintableCommercialDocData
+} from '../trade/PaperInvoicePreviewModal.tsx';
 
 interface SalesHistoryTabProps {
   user?: any;
@@ -35,7 +43,10 @@ export const SalesHistoryTab: React.FC<SalesHistoryTabProps> = ({ user, storeId,
   // Embedded Receipt Reprint Modal (when used directly from AdminHubScreen)
   const [reprintSale, setReprintSale] = useState<any | null>(null);
   const [storeSettings, setStoreSettings] = useState<any>(null);
+  const [tradeConfig, setTradeConfig] = useState<any>(null);
+  const [paperPreviewDoc, setPaperPreviewDoc] = useState<PrintableCommercialDocData | null>(null);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const isTradeLicensed = EntitlementService.isFeatureLicensed(licensePayload, 'trade_electronics');
 
   // Refund Modal
   const [isRefundModalOpen, setIsRefundModalOpen] = useState(false);
@@ -51,16 +62,18 @@ export const SalesHistoryTab: React.FC<SalesHistoryTabProps> = ({ user, storeId,
   };
 
   const loadData = async () => {
-    const [res, settings] = await Promise.all([
+    const [res, settings, tCfg] = await Promise.all([
       POSBridge.sales.search({
         storeId: activeStoreId,
         query: searchQuery,
         status: statusFilter
       }),
-      POSBridge.settings.get(activeStoreId).catch(() => null)
+      POSBridge.settings.get(activeStoreId).catch(() => null),
+      isTradeLicensed ? POSBridge.trade.getConfig(activeStoreId).catch(() => null) : Promise.resolve(null)
     ]);
     setSales(res || []);
     if (settings) setStoreSettings(settings);
+    if (tCfg) setTradeConfig(tCfg);
   };
 
   useEffect(() => {
@@ -79,7 +92,79 @@ export const SalesHistoryTab: React.FC<SalesHistoryTabProps> = ({ user, storeId,
     setIsDetailModalOpen(true);
   };
 
+  const handleOpenPaperSignedInvoice = async (sale: any) => {
+    try {
+      const [details, sigRes, cfgRes, contracts] = await Promise.all([
+        POSBridge.sales.getDetails(sale.id).catch(() => null),
+        POSBridge.trade.getDocumentSignature('SALE', sale.id).catch(() => null),
+        tradeConfig ? Promise.resolve(tradeConfig) : POSBridge.trade.getConfig(activeStoreId).catch(() => null),
+        POSBridge.trade.listContracts({ storeId: activeStoreId }).catch(() => [])
+      ]);
+      if (cfgRes && !tradeConfig) setTradeConfig(cfgRes);
+      const full = details || sale;
+      const matchedContract = Array.isArray(contracts)
+        ? contracts.find((c: any) => c.saleId === full.id || c.invoiceNumber === full.invoiceNumber)
+        : null;
+      const fullContract = matchedContract
+        ? await POSBridge.trade.getContract(matchedContract.id).catch(() => matchedContract)
+        : null;
+      const seal = sigRes?.signature || sigRes || null;
+      const paidCents = matchedContract
+        ? (matchedContract.totalPaidCents ?? ((matchedContract.downPaymentCents || 0) + (matchedContract.paidInstallmentsCents || 0)))
+        : (full.paidCents ?? full.paid_cents ?? full.totalCents ?? 0);
+      const totalCents = matchedContract
+        ? (matchedContract.totalContractCents ?? matchedContract.totalPayableCents ?? full.totalCents ?? 0)
+        : (full.totalCents || 0);
+      const balanceDueCents = matchedContract
+        ? (matchedContract.remainingBalanceCents ?? Math.max(0, totalCents - paidCents))
+        : Math.max(0, totalCents - paidCents);
+
+      setPaperPreviewDoc({
+        docTitle: fullContract ? 'INSTALLMENT SALE AGREEMENT & INVOICE' : 'COMMERCIAL INVOICE',
+        docNumber: full.invoiceNumber || full.id,
+        issuedAt: full.createdAt || new Date().toISOString(),
+        customerName: full.customerName || fullContract?.customerName || 'Walk-in Customer',
+        customerPhone: full.customerPhone || fullContract?.customerPhone || undefined,
+        customerCnic: fullContract?.customerCnic || undefined,
+        customerAddress: fullContract?.customerAddress || undefined,
+        items: (full.items || []).map((it: any) => {
+          const unitPriceCents = it.unitPriceCents ?? it.unit_price_cents ?? 0;
+          const discountCents = it.discountCents ?? it.discount_cents ?? 0;
+          const qty = Number(it.quantity || 1);
+          return {
+            name: it.name || it.product_name || 'Item',
+            sku: it.sku || undefined,
+            unit: it.unit || 'PIECE',
+            quantity: qty,
+            unitPriceCents,
+            discountCents,
+            totalCents: it.netAmountCents ?? Math.max(0, Math.round(unitPriceCents * qty) - discountCents),
+            serialNumber: it.serialNumber ?? it.serial_number ?? undefined,
+            warrantyDays: it.warrantyDays ?? it.warranty_days ?? 0,
+            technicalSpecs: it.notes || undefined
+          };
+        }),
+        subtotalCents: full.subtotalCents ?? full.subtotal_cents ?? full.totalCents ?? 0,
+        discountCents: full.discountCents ?? full.discount_cents ?? 0,
+        taxCents: full.taxCents ?? full.tax_cents ?? 0,
+        markupCents: fullContract?.markupAmountCents || 0,
+        totalCents,
+        paidCents,
+        balanceDueCents,
+        notes: full.notes || undefined,
+        installmentContract: fullContract,
+        signatureSeal: seal
+      });
+    } catch (err: any) {
+      showBanner('error', `Could not open A4 Paper Invoice: ${err.message}`);
+    }
+  };
+
   const handleReprint = async (sale: any) => {
+    if (isTradeLicensed) {
+      await handleOpenPaperSignedInvoice(sale);
+      return;
+    }
     const details = await POSBridge.sales.getDetails(sale.id).catch(() => null);
     const full = details || sale;
     if (onReprintReceipt) {
@@ -259,10 +344,17 @@ export const SalesHistoryTab: React.FC<SalesHistoryTabProps> = ({ user, storeId,
                     <button
                       type="button"
                       className="btn-secondary"
-                      style={{ padding: '4px 10px', fontSize: '11px' }}
+                      style={{
+                        padding: '4px 10px',
+                        fontSize: '11px',
+                        ...(isTradeLicensed
+                          ? { borderColor: 'rgba(16, 185, 129, 0.38)', color: 'var(--accent-emerald)' }
+                          : {})
+                      }}
                       onClick={() => handleReprint(s)}
                     >
-                      <Printer size={12} /> Reprint
+                      {isTradeLicensed ? <ShieldCheck size={12} /> : <Printer size={12} />}{' '}
+                      {isTradeLicensed ? 'A4 Signed Invoice' : 'Reprint'}
                     </button>
                   </td>
                 </tr>
@@ -534,6 +626,19 @@ export const SalesHistoryTab: React.FC<SalesHistoryTabProps> = ({ user, storeId,
             </form>
           </div>
         </div>
+      )}
+
+      {paperPreviewDoc && (
+        <PaperInvoicePreviewModal
+          isOpen={Boolean(paperPreviewDoc)}
+          onClose={() => setPaperPreviewDoc(null)}
+          storeName={storeSettings?.name || licensePayload?.business_name || 'Billmate Authorized Dealer'}
+          storePhone={storeSettings?.phone}
+          storeAddress={storeSettings?.address}
+          storeCity={storeSettings?.city || licensePayload?.city}
+          config={tradeConfig?.paperInvoiceConfig || DEFAULT_PAPER_INVOICE_CONFIG}
+          doc={paperPreviewDoc}
+        />
       )}
 
       {reprintSale && (

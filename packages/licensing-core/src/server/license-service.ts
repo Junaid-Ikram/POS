@@ -26,6 +26,7 @@ import {
   encodeOfflineActivationBundle,
   parseAirgapLeaseChallenge,
   parseOfflineActivationRequest,
+  signStoreInvoiceKeyCertificate,
   type AirgapExtensionTierDays,
   type AirgapLeaseChallengePayload,
   type AirgapVerifierSlot,
@@ -198,6 +199,42 @@ export class LicenseAuthorityService {
       }
     }
     return registry;
+  }
+
+  /**
+   * Counter-certifies a licensed business's Ed25519 Invoice Signing Public Key so any smartphone
+   * or offline terminal verifying a signed A4 paper invoice can cryptographically confirm the
+   * store key belongs to a genuine Billmate-licensed merchant.
+   */
+  public certifyStoreInvoiceSigningKey(params: {
+    licenseId: string;
+    deviceId: string;
+    syncToken?: string;
+    storeKeyId: string;
+    storePublicKeyRawBase64Url: string;
+  }): { licenseKey: string; businessId: string; authorityKeyId: string; authorityCertificateBase64Url: string } {
+    this.authorizeSyncDevice(params.licenseId, params.deviceId, params.syncToken);
+    const lic = this.licenses.get(params.licenseId);
+    if (!lic) {
+      throw new LicensingError('License not found for key certification.', 'NOT_FOUND');
+    }
+    const activeKey = this.keys.get(this.activeKid) || Array.from(this.keys.values())[0];
+    if (!activeKey?.privateKeyPem) {
+      throw new LicensingError('Authority active signing key unavailable.', 'NO_ACTIVE_KEY');
+    }
+    const cert = signStoreInvoiceKeyCertificate({
+      authorityPrivateKeyPem: activeKey.privateKeyPem,
+      licenseKey: lic.licenseKey,
+      businessId: lic.businessId,
+      storeKeyId: params.storeKeyId,
+      storePublicKeyRawBase64Url: params.storePublicKeyRawBase64Url
+    });
+    return {
+      licenseKey: lic.licenseKey,
+      businessId: lic.businessId,
+      authorityKeyId: activeKey.kid,
+      authorityCertificateBase64Url: cert
+    };
   }
 
   public createLicense(dto: CreateLicenseDTO, actor: string = 'SYSTEM_ADMIN'): {

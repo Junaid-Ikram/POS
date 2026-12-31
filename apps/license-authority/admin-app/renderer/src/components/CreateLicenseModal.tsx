@@ -15,7 +15,8 @@ import {
   Zap,
   Sliders,
   ChevronUp,
-  ChevronDown
+  ChevronDown,
+  Cpu
 } from 'lucide-react';
 import { AuthorityApiClient } from '../api/authority-api.ts';
 import { copyToClipboard } from '../utils/clipboard.ts';
@@ -41,6 +42,7 @@ const BUSINESS_TYPE_ICONS: Record<BusinessType, React.ReactNode> = {
   grocery: <ShoppingCart size={20} />,
   boutique: <Shirt size={20} />,
   pharmacy: <Pill size={20} />,
+  trade_electronics: <Cpu size={20} />,
   general_retail: <Package size={20} />
 };
 
@@ -921,6 +923,7 @@ export const CreateLicenseModal: React.FC<CreateLicenseModalProps> = ({
                   <option value="restaurant">Restaurant & Cafe</option>
                   <option value="pharmacy">Pharmacy</option>
                   <option value="boutique">Boutique</option>
+                  <option value="trade_electronics">Electronics, Solar, Computers & Sanitary</option>
                   <option value="general_retail">General Retail</option>
                 </select>
               </div>

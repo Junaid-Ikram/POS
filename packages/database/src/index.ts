@@ -8,6 +8,7 @@ export * from './repositories/customer.repository.ts';
 export * from './repositories/report.repository.ts';
 export * from './repositories/settings.repository.ts';
 export * from './repositories/operations.repository.ts';
+export * from './repositories/trade-operations.repository.ts';
 export * from './repositories/sync-outbox.repository.ts';
 export * from './repositories/sync-inbox.repository.ts';
 export * from './repositories/sync-peer.repository.ts';

@@ -21,6 +21,8 @@ import { AdminAuthManager, type AuthorityAdminRole } from './auth/admin-auth-man
 import { authenticateAdminRequest } from './auth/guard.ts';
 import { AuthorityDiagnosticsRepository, type SupportIssueStatus } from './diagnostics-repository.ts';
 import { SlidingWindowRateLimiter } from './security/rate-limiter.ts';
+import { buildPublicInvoiceVerifierHtml } from './public-invoice-verifier.ts';
+import { verifySignedInvoiceToken } from '../../../../packages/licensing-client/src/invoice-signature.ts';
 
 export const AUTHORITY_UDP_DISCOVERY_PORT = 40000;
 
@@ -253,6 +255,15 @@ export class LicenseAuthorityServer {
       return;
     }
 
+    // Serve Public Anti-Forgery Ed25519 Invoice Verification Web Page for QR smartphone scans
+    if (method === 'GET' && (pathname === '/verify-invoice' || pathname === '/verify-invoice/')) {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.writeHead(200);
+      res.end(buildPublicInvoiceVerifierHtml());
+      return;
+    }
+
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
 
     const forwardedFor = req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'];
@@ -278,8 +289,131 @@ export class LicenseAuthorityServer {
       }
 
       // -------------------------------------------------------------
-      // 2. PUBLIC CUSTOMER ENDPOINTS (Device Activation & Public Keys)
+      // 2. PUBLIC CUSTOMER ENDPOINTS (Device Activation, Public Keys & Invoice Anti-Forgery Verifier)
       // -------------------------------------------------------------
+
+      if ((method === 'POST' || method === 'GET') && pathname === '/api/v1/public/verify-invoice') {
+        const pubRate = this.diagnosticsRateLimiter.check(`pub_verify:${clientIp}`);
+        if (!pubRate.isAllowed) {
+          this.diagnosticsRateLimiter.recordFailure(`pub_verify:${clientIp}`);
+          res.writeHead(429, { 'Retry-After': String(pubRate.retryAfterSeconds) });
+          res.end(JSON.stringify({ success: false, code: 'RATE_LIMITED', error: 'Verification rate limit exceeded. Try again shortly.' }));
+          return;
+        }
+        let query = url.searchParams.get('query') || url.searchParams.get('token') || url.searchParams.get('seal') || url.searchParams.get('inv') || '';
+        let businessId = url.searchParams.get('businessId') || url.searchParams.get('bid') || undefined;
+        if (method === 'POST') {
+          const body = await this.parseJsonBody<{ query?: string; token?: string; tokenOrUrl?: string; businessId?: string }>(req);
+          query = String(body?.query || body?.token || body?.tokenOrUrl || query || '').trim();
+          businessId = body?.businessId || businessId;
+        }
+        if (!query) {
+          res.writeHead(400);
+          res.end(JSON.stringify({ success: false, error: 'Verification query, seal code, or BMV1 token is required.' }));
+          return;
+        }
+
+        const trustedAuthPubKeys = Object.values(this.service.getTrustedPublicKeyRegistry()).map((k) => k.publicKey);
+
+        // If short seal code or invoice number (not full BMV1 token), look up in synced authority_signed_invoices
+        let tokenToVerify = query;
+        let syncedRow: any | null = null;
+        if (!query.includes('BMV1.')) {
+          syncedRow = this.diagnosticsRepo.findSignedInvoiceByQuery(query, businessId);
+          if (!syncedRow) {
+            res.writeHead(200);
+            res.end(
+              JSON.stringify({
+                success: true,
+                data: {
+                  isAuthentic: false,
+                  tamperCode: 'MALFORMED_TOKEN',
+                  reason: `No registered invoice or seal code "${query}" was found on Billmate Central Authority. Scan the full QR code printed on the invoice, or verify offline at the issuing showroom.`
+                }
+              })
+            );
+            return;
+          }
+          tokenToVerify = syncedRow.compact_token;
+        }
+
+        const prelim = verifySignedInvoiceToken(tokenToVerify, { trustedAuthorityPublicKeys: trustedAuthPubKeys });
+        const registeredStoreKey = prelim.payload
+          ? this.diagnosticsRepo.getRegisteredStoreInvoiceKey(prelim.payload.kid, prelim.payload.bid)
+          : null;
+
+        if (!syncedRow && prelim.payload?.inv) {
+          syncedRow = this.diagnosticsRepo.findSignedInvoiceByQuery(prelim.payload.inv, prelim.payload.bid);
+        }
+
+        const verified = verifySignedInvoiceToken(tokenToVerify, {
+          expectedStorePublicKeyRawBase64Url: registeredStoreKey?.public_key_raw_b64url || undefined,
+          trustedAuthorityPublicKeys: trustedAuthPubKeys,
+          isRevoked: syncedRow ? Boolean(syncedRow.is_revoked) : false
+        });
+
+        // Cross-check against synced ledger hash if already replicated to Central Server
+        if (verified.isAuthentic && syncedRow && syncedRow.payload_sha256 !== verified.payloadSha256) {
+          res.writeHead(200);
+          res.end(
+            JSON.stringify({
+              success: true,
+              data: {
+                isAuthentic: false,
+                tamperCode: 'ED25519_SIGNATURE_MISMATCH',
+                reason: 'FORGERY DETECTED: Document digest does not match the merchant’s immutable synced invoice ledger!'
+              }
+            })
+          );
+          return;
+        }
+
+        res.writeHead(200);
+        res.end(
+          JSON.stringify({
+            success: true,
+            data: {
+              ...verified,
+              serverLedgerRecorded: Boolean(syncedRow)
+            }
+          })
+        );
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/v1/licensing/invoice-key/certify') {
+        const body = await this.parseJsonBody<{
+          licenseId: string;
+          deviceId: string;
+          syncToken?: string;
+          storeKeyId: string;
+          storePublicKeyRawBase64Url: string;
+        }>(req);
+        try {
+          const syncToken = String(req.headers['x-billmate-sync-token'] || body.syncToken || '');
+          const certRes = this.service.certifyStoreInvoiceSigningKey({
+            licenseId: body.licenseId,
+            deviceId: body.deviceId,
+            syncToken: syncToken || undefined,
+            storeKeyId: body.storeKeyId,
+            storePublicKeyRawBase64Url: body.storePublicKeyRawBase64Url
+          });
+          this.diagnosticsRepo.registerStoreInvoiceKey({
+            keyId: body.storeKeyId,
+            licenseId: body.licenseId,
+            businessId: certRes.businessId,
+            publicKeyRawBase64Url: body.storePublicKeyRawBase64Url,
+            authorityCertBase64Url: certRes.authorityCertificateBase64Url
+          });
+          res.writeHead(200);
+          res.end(JSON.stringify({ success: true, data: certRes }));
+          return;
+        } catch (certErr: any) {
+          res.writeHead(403);
+          res.end(JSON.stringify({ success: false, code: certErr.code || 'CERTIFY_FAILED', error: certErr.message }));
+          return;
+        }
+      }
 
       if (method === 'POST' && pathname === '/api/v1/licensing/activate') {
         const body = await this.parseJsonBody<ActivateDeviceDTO>(req);
@@ -556,11 +690,43 @@ export class LicenseAuthorityServer {
         try {
           const syncToken = String(req.headers['x-billmate-sync-token'] || (body as any).syncToken || '');
           const authCtx = this.service.authorizeSyncDevice(body.licenseId, body.deviceId, syncToken || undefined);
+          const envelopes = Array.isArray(body.envelopes) ? body.envelopes : [];
+          for (const env of envelopes) {
+            try {
+              const p =
+                env.payload ??
+                (typeof (env as any).payloadJson === 'string' ? JSON.parse((env as any).payloadJson) : null);
+              if (!p) continue;
+              if (env.entityType === 'INVOICE_SIGNING_PUBKEY' && p.keyId && p.publicKeyRawBase64Url) {
+                this.diagnosticsRepo.registerStoreInvoiceKey({
+                  keyId: p.keyId,
+                  licenseId: authCtx.licenseId,
+                  businessId: p.businessId || authCtx.businessId,
+                  publicKeyRawBase64Url: p.publicKeyRawBase64Url
+                });
+              } else if (env.entityType === 'INVOICE_SIGNATURE' && p.invoiceNumber && p.compactToken) {
+                if (p.keyId && p.publicKeyRawBase64Url) {
+                  this.diagnosticsRepo.registerStoreInvoiceKey({
+                    keyId: p.keyId,
+                    licenseId: authCtx.licenseId,
+                    businessId: p.businessId || authCtx.businessId,
+                    publicKeyRawBase64Url: p.publicKeyRawBase64Url
+                  });
+                }
+                this.diagnosticsRepo.ingestSignedInvoiceSeal(p, {
+                  licenseId: authCtx.licenseId,
+                  businessId: authCtx.businessId
+                });
+              }
+            } catch {
+              // Non-fatal envelope indexing
+            }
+          }
           const result = this.syncRelay.pushEnvelopes(
             authCtx.licenseId,
             body.storeId || authCtx.businessId,
             body.originTerminalId || body.deviceId,
-            Array.isArray(body.envelopes) ? body.envelopes : []
+            envelopes
           );
           res.writeHead(200);
           res.end(JSON.stringify(result));
@@ -1495,7 +1661,21 @@ export class LicenseAuthorityServer {
               grantMode,
               allowedTables: Array.isArray(body.allowedTables) && body.allowedTables.length > 0
                 ? body.allowedTables
-                : ['sales', 'sale_items', 'products', 'inventory_levels', 'inventory_conflicts', 'transaction_execution_traces', 'sync_outbox'],
+                : [
+                    'sales',
+                    'sale_items',
+                    'products',
+                    'product_serials',
+                    'commercial_documents',
+                    'installment_contracts',
+                    'installment_schedules',
+                    'installment_payments',
+                    'invoice_signatures',
+                    'inventory_levels',
+                    'inventory_conflicts',
+                    'transaction_execution_traces',
+                    'sync_outbox'
+                  ],
               reason: body.reason.trim(),
               readOnly: true,
               ttlMinutes: body.ttlMinutes || 30

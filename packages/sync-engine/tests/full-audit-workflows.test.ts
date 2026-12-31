@@ -1143,6 +1143,7 @@ describe('Billmate Full Audit Fixes & Vertical Workflows E2E', () => {
         storeId: 'store_alkaram',
         registerId: 'REG-4DFC',
         sessionId: '',
+        userId: 'usr_alkaram_admin',
         items: [{ productId: kurta.id, variantId: navyVariant.id, quantity: 1, unitPriceCents: 280000 }],
         payments: [{ method: PaymentMethod.CASH, amountCents: uiCartNoTax.payableCents }]
       });
@@ -1167,6 +1168,7 @@ describe('Billmate Full Audit Fixes & Vertical Workflows E2E', () => {
         storeId: 'store_alkaram',
         registerId: 'REG-4DFC',
         sessionId: '',
+        userId: 'usr_alkaram_admin',
         items: [{ productId: shawl.id, quantity: 1, unitPriceCents: 300000 }],
         payments: [{ method: PaymentMethod.CASH, amountCents: 500000 }]
       });
@@ -1245,6 +1247,7 @@ describe('Billmate Full Audit Fixes & Vertical Workflows E2E', () => {
         storeId: 'store_alkaram',
         registerId: 'REG-4DFC',
         sessionId: '',
+        userId: 'usr_alkaram_admin',
         items: [{ productId: kurta.id, variantId: navyVariant.id, quantity: 1, unitPriceCents: 280000 }],
         payments: [{ method: PaymentMethod.CASH, amountCents: 500000 }]
       });
@@ -1431,6 +1434,7 @@ describe('Billmate Full Audit Fixes & Vertical Workflows E2E', () => {
         storeId: 'store_btq_hq',
         registerId: 'REG-4DFC',
         sessionId: '',
+        userId: 'usr_btq_admin',
         items: [
           { productId: kurta.id, variantId: kurta.variants![0].id, quantity: 3, unitPriceCents: 280000 },
           { productId: kurta.id, variantId: kurta.variants![1].id, quantity: 1, unitPriceCents: 280000 },

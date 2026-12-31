@@ -47,6 +47,7 @@ import { RestaurantManagementTab } from './store-management/RestaurantManagement
 import { PurchasingManagementTab } from './store-management/PurchasingManagementTab.tsx';
 import { PharmacyManagementTab } from './store-management/PharmacyManagementTab.tsx';
 import { BoutiqueManagementTab } from './store-management/BoutiqueManagementTab.tsx';
+import { TradeElectronicsHubTab } from './trade/TradeElectronicsHubTab.tsx';
 import { ThemeSwitcher } from './ThemeSwitcher.tsx';
 import { LeaseStatusHeaderBadge } from './LeaseStatusHeaderBadge.tsx';
 import { SupportAndDiagnosticsPanel } from './SupportAndDiagnosticsPanel.tsx';
@@ -70,15 +71,19 @@ export const AdminHubScreen: React.FC<AdminHubScreenProps> = ({
   onLogout,
   onReprintReceipt
 }) => {
-  const defaultHubTab = EntitlementService.canUserAccessAdminTab(licensePayload, user, 'OVERVIEW')
-    ? 'OVERVIEW'
-    : EntitlementService.canUserAccessAdminTab(licensePayload, user, 'INVENTORY')
-    ? 'INVENTORY'
-    : 'PRODUCTS';
+  const isTradeLicensed = EntitlementService.isFeatureLicensed(licensePayload, 'trade_electronics');
+  const defaultHubTab =
+    isTradeLicensed && EntitlementService.canUserAccessAdminTab(licensePayload, user, 'TRADE_HUB')
+      ? 'TRADE_HUB'
+      : EntitlementService.canUserAccessAdminTab(licensePayload, user, 'OVERVIEW')
+        ? 'OVERVIEW'
+        : EntitlementService.canUserAccessAdminTab(licensePayload, user, 'INVENTORY')
+          ? 'INVENTORY'
+          : 'PRODUCTS';
 
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [activeNavTab, setActiveNavTab] = useState<
-    'OVERVIEW' | 'SALES' | 'PRODUCTS' | 'BOUTIQUE' | 'INVENTORY' | 'PHARMACY' | 'RESTAURANT' | 'PURCHASING' | 'CUSTOMERS' | 'REPORTS' | 'SETTINGS' | 'STAFF' | 'HARDWARE' | 'SUPPORT'
+    'OVERVIEW' | 'TRADE_HUB' | 'SALES' | 'PRODUCTS' | 'BOUTIQUE' | 'INVENTORY' | 'PHARMACY' | 'RESTAURANT' | 'PURCHASING' | 'CUSTOMERS' | 'REPORTS' | 'SETTINGS' | 'STAFF' | 'HARDWARE' | 'SUPPORT'
   >(defaultHubTab);
 
   const [timeframe, setTimeframe] = useState<'1D' | '7D' | '30D'>('7D');
@@ -220,8 +225,11 @@ export const AdminHubScreen: React.FC<AdminHubScreenProps> = ({
 
   // Build dynamic navigation items strictly gated by BOTH License Entitlements AND User Role/Permissions
   const canOpenRegister = EntitlementService.hasPermission(user, 'pos:checkout');
+  const canOpenTradeInvoicing =
+    isTradeLicensed && EntitlementService.canUserAccessAdminTab(licensePayload, user, 'TRADE_HUB');
   const candidateNavItems = [
     { id: 'OVERVIEW', label: 'Overview', icon: <LayoutGrid size={17} /> },
+    { id: 'TRADE_HUB', label: 'Invoicing, Stock & EMI', icon: <Laptop size={17} /> },
     { id: 'SALES', label: 'Sales History', icon: <ShoppingBag size={17} /> },
     { id: 'PRODUCTS', label: 'Products & Catalog', icon: <Package size={17} /> },
     { id: 'BOUTIQUE', label: 'Boutique & Matrix', icon: <Layers size={17} /> },
@@ -340,9 +348,34 @@ export const AdminHubScreen: React.FC<AdminHubScreenProps> = ({
           </nav>
         </div>
 
-        {/* Bottom Section: + New Transaction Button (only if permitted) & Profile */}
+        {/* Bottom Section: + New A4 Invoice / Transaction Button (only if permitted) & Profile */}
         <div style={{ padding: '14px 10px', borderTop: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-          {canOpenRegister && (
+          {canOpenTradeInvoicing ? (
+            <button
+              type="button"
+              onClick={() => setActiveNavTab('TRADE_HUB')}
+              style={{
+                width: '100%',
+                padding: '11px 14px',
+                borderRadius: '8px',
+                border: 'none',
+                background: 'linear-gradient(135deg, #6366f1, #4f46e5)',
+                color: '#ffffff',
+                fontSize: '12px',
+                fontWeight: 700,
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '8px',
+                boxShadow: '0 4px 14px rgba(99, 102, 241, 0.35)'
+              }}
+              title="Open Commercial A4 Invoicing, Installments & Stock Hub"
+            >
+              <Plus size={16} />
+              {!isSidebarCollapsed && <span>New A4 Invoice / EMI</span>}
+            </button>
+          ) : canOpenRegister ? (
             <button
               type="button"
               onClick={onOpenCashierRegister}
@@ -367,7 +400,7 @@ export const AdminHubScreen: React.FC<AdminHubScreenProps> = ({
               <Plus size={16} />
               {!isSidebarCollapsed && <span>+ New Transaction</span>}
             </button>
-          )}
+          ) : null}
 
           {/* User Profile Info */}
           <div style={{
@@ -843,6 +876,13 @@ export const AdminHubScreen: React.FC<AdminHubScreenProps> = ({
           )}
 
           {/* B. Sub-Modules */}
+          {activeNavTab === 'TRADE_HUB' && (
+            <TradeElectronicsHubTab
+              user={user}
+              storeId={selectedStoreId || user?.storeId}
+              licensePayload={licensePayload}
+            />
+          )}
           {activeNavTab === 'SALES' && <SalesHistoryTab user={user} storeId={selectedStoreId || user?.storeId} licensePayload={licensePayload} onReprintReceipt={onReprintReceipt} />}
           {activeNavTab === 'PRODUCTS' && (
             <ProductManagementTab

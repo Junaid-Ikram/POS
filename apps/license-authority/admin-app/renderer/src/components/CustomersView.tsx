@@ -542,6 +542,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                   <option value="restaurant">Restaurant & Cafe</option>
                   <option value="pharmacy">Pharmacy & Medical</option>
                   <option value="boutique">Boutique & Apparel</option>
+                  <option value="trade_electronics">Electronics, Solar, Computers & Sanitary</option>
                   <option value="general_retail">General Retail</option>
                 </select>
               </div>
@@ -627,6 +628,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                   <option value="restaurant">Restaurant & Cafe</option>
                   <option value="pharmacy">Pharmacy & Medical</option>
                   <option value="boutique">Boutique & Apparel</option>
+                  <option value="trade_electronics">Electronics, Solar, Computers & Sanitary</option>
                   <option value="general_retail">General Retail</option>
                 </select>
               </div>

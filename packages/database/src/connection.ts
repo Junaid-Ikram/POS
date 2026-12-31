@@ -592,6 +592,194 @@ export class DatabaseManager {
           CREATE INDEX IF NOT EXISTS idx_support_issues_tx ON support_issue_reports(transmission_status, created_at);
           CREATE INDEX IF NOT EXISTS idx_support_issues_license ON support_issue_reports(license_id, created_at);
         `
+      },
+      {
+        version: 6,
+        name: 'trade_electronics_installments_defaulters_paper_designer_and_ed25519_invoice_signatures',
+        upSql: `
+          ALTER TABLE products ADD COLUMN model_number TEXT DEFAULT NULL;
+          ALTER TABLE products ADD COLUMN technical_specs TEXT DEFAULT NULL;
+          ALTER TABLE products ADD COLUMN trade_subvertical TEXT DEFAULT NULL;
+
+          ALTER TABLE store_settings ADD COLUMN trade_subvertical TEXT NOT NULL DEFAULT 'SOLAR_ELECTRONICS';
+          ALTER TABLE store_settings ADD COLUMN paper_invoice_config_json TEXT NOT NULL DEFAULT '{}';
+          ALTER TABLE store_settings ADD COLUMN defaulter_settings_json TEXT NOT NULL DEFAULT '{}';
+
+          CREATE TABLE IF NOT EXISTS product_serials (
+              id TEXT PRIMARY KEY,
+              store_id TEXT NOT NULL,
+              product_id TEXT NOT NULL,
+              variant_id TEXT,
+              serial_number TEXT NOT NULL,
+              secondary_imei TEXT,
+              status TEXT NOT NULL DEFAULT 'IN_STOCK', -- IN_STOCK, SOLD, DISPATCHED, RETURNED, RMA_WARRANTY
+              purchase_ref TEXT,
+              supplier_name TEXT,
+              unit_cost_cents INTEGER NOT NULL DEFAULT 0,
+              sale_id TEXT,
+              challan_id TEXT,
+              customer_id TEXT,
+              customer_name TEXT,
+              warranty_days INTEGER NOT NULL DEFAULT 0,
+              warranty_expires_at TEXT,
+              notes TEXT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+          );
+          CREATE UNIQUE INDEX IF NOT EXISTS idx_product_serials_unique ON product_serials(store_id, serial_number);
+          CREATE INDEX IF NOT EXISTS idx_product_serials_product ON product_serials(store_id, product_id, status);
+          CREATE INDEX IF NOT EXISTS idx_product_serials_sale ON product_serials(sale_id);
+
+          CREATE TABLE IF NOT EXISTS commercial_documents (
+              id TEXT PRIMARY KEY,
+              doc_number TEXT NOT NULL,
+              doc_type TEXT NOT NULL, -- QUOTATION, DELIVERY_CHALLAN, SITE_RETURN
+              store_id TEXT NOT NULL,
+              customer_id TEXT,
+              customer_name TEXT NOT NULL,
+              customer_phone TEXT,
+              customer_cnic TEXT,
+              customer_address TEXT,
+              project_title TEXT,
+              status TEXT NOT NULL DEFAULT 'OPEN', -- OPEN, ACCEPTED, CONVERTED, DISPATCHED, PARTIAL_RETURN, CLOSED, CANCELLED
+              valid_until TEXT,
+              items_json TEXT NOT NULL DEFAULT '[]',
+              subtotal_cents INTEGER NOT NULL DEFAULT 0,
+              discount_cents INTEGER NOT NULL DEFAULT 0,
+              tax_cents INTEGER NOT NULL DEFAULT 0,
+              total_cents INTEGER NOT NULL DEFAULT 0,
+              converted_sale_id TEXT,
+              notes TEXT,
+              terms_text TEXT,
+              created_by_user_id TEXT,
+              created_by_name TEXT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_commercial_docs_store ON commercial_documents(store_id, doc_type, created_at);
+          CREATE INDEX IF NOT EXISTS idx_commercial_docs_number ON commercial_documents(doc_number);
+
+          CREATE TABLE IF NOT EXISTS installment_contracts (
+              id TEXT PRIMARY KEY,
+              contract_number TEXT NOT NULL UNIQUE,
+              store_id TEXT NOT NULL,
+              sale_id TEXT NOT NULL,
+              invoice_number TEXT NOT NULL,
+              customer_id TEXT NOT NULL,
+              customer_name TEXT NOT NULL,
+              customer_phone TEXT NOT NULL,
+              customer_cnic TEXT,
+              customer_address TEXT,
+              customer_occupation TEXT,
+              cash_price_cents INTEGER NOT NULL,
+              markup_pct REAL NOT NULL DEFAULT 0,
+              markup_cents INTEGER NOT NULL DEFAULT 0,
+              total_contract_cents INTEGER NOT NULL,
+              down_payment_cents INTEGER NOT NULL DEFAULT 0,
+              financed_principal_cents INTEGER NOT NULL,
+              total_paid_cents INTEGER NOT NULL DEFAULT 0,
+              remaining_balance_cents INTEGER NOT NULL,
+              late_fees_accrued_cents INTEGER NOT NULL DEFAULT 0,
+              tenure_count INTEGER NOT NULL,
+              frequency TEXT NOT NULL DEFAULT 'MONTHLY', -- MONTHLY, BIWEEKLY, WEEKLY, CUSTOM
+              start_date TEXT NOT NULL,
+              next_due_date TEXT,
+              guarantor1_json TEXT NOT NULL DEFAULT '{}',
+              guarantor2_json TEXT NOT NULL DEFAULT '{}',
+              status TEXT NOT NULL DEFAULT 'ACTIVE', -- ACTIVE, COMPLETED, OVERDUE, DEFAULTER, CANCELLED
+              is_blacklisted INTEGER NOT NULL DEFAULT 0,
+              recovery_notes TEXT,
+              promised_payment_date TEXT,
+              created_by_user_id TEXT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_installment_contracts_store ON installment_contracts(store_id, status, next_due_date);
+          CREATE INDEX IF NOT EXISTS idx_installment_contracts_customer ON installment_contracts(customer_id);
+          CREATE INDEX IF NOT EXISTS idx_installment_contracts_sale ON installment_contracts(sale_id);
+
+          CREATE TABLE IF NOT EXISTS installment_schedules (
+              id TEXT PRIMARY KEY,
+              contract_id TEXT NOT NULL,
+              store_id TEXT NOT NULL,
+              sequence_no INTEGER NOT NULL,
+              due_date TEXT NOT NULL,
+              amount_cents INTEGER NOT NULL,
+              paid_cents INTEGER NOT NULL DEFAULT 0,
+              late_fee_cents INTEGER NOT NULL DEFAULT 0,
+              status TEXT NOT NULL DEFAULT 'UPCOMING', -- UPCOMING, PARTIAL, PAID, OVERDUE
+              paid_at TEXT,
+              last_whatsapp_reminder_at TEXT,
+              last_reminder_channel TEXT,
+              reminder_count INTEGER NOT NULL DEFAULT 0,
+              notes TEXT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              FOREIGN KEY (contract_id) REFERENCES installment_contracts(id) ON DELETE CASCADE
+          );
+          CREATE INDEX IF NOT EXISTS idx_installment_schedules_contract ON installment_schedules(contract_id, sequence_no);
+          CREATE INDEX IF NOT EXISTS idx_installment_schedules_due ON installment_schedules(store_id, status, due_date);
+
+          CREATE TABLE IF NOT EXISTS installment_payments (
+              id TEXT PRIMARY KEY,
+              receipt_number TEXT NOT NULL UNIQUE,
+              contract_id TEXT NOT NULL,
+              schedule_id TEXT,
+              store_id TEXT NOT NULL,
+              customer_id TEXT NOT NULL,
+              amount_cents INTEGER NOT NULL,
+              method TEXT NOT NULL DEFAULT 'CASH',
+              reference_number TEXT,
+              balance_after_cents INTEGER NOT NULL,
+              received_by_user_id TEXT,
+              received_by_name TEXT,
+              notes TEXT,
+              seal_code TEXT,
+              compact_token TEXT,
+              created_at TEXT NOT NULL,
+              FOREIGN KEY (contract_id) REFERENCES installment_contracts(id) ON DELETE CASCADE
+          );
+          CREATE INDEX IF NOT EXISTS idx_installment_payments_contract ON installment_payments(contract_id, created_at);
+
+          CREATE TABLE IF NOT EXISTS store_invoice_signing_keys (
+              key_id TEXT PRIMARY KEY,
+              store_id TEXT NOT NULL,
+              license_id TEXT NOT NULL DEFAULT '',
+              business_id TEXT NOT NULL DEFAULT '',
+              public_key_pem TEXT NOT NULL,
+              public_key_raw_b64url TEXT NOT NULL,
+              private_key_pem TEXT NOT NULL,
+              authority_cert_b64url TEXT,
+              is_active INTEGER NOT NULL DEFAULT 1,
+              created_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_invoice_keys_store ON store_invoice_signing_keys(store_id, is_active);
+
+          CREATE TABLE IF NOT EXISTS invoice_signatures (
+              id TEXT PRIMARY KEY,
+              store_id TEXT NOT NULL,
+              doc_kind TEXT NOT NULL DEFAULT 'SALE', -- SALE, QUOTATION, DELIVERY_CHALLAN, EMI_RECEIPT
+              ref_id TEXT NOT NULL,
+              invoice_number TEXT NOT NULL,
+              key_id TEXT NOT NULL,
+              public_key_raw_b64url TEXT NOT NULL,
+              prev_chain_hash TEXT NOT NULL,
+              chain_hash TEXT NOT NULL,
+              payload_sha256 TEXT NOT NULL,
+              signature_b64url TEXT NOT NULL,
+              seal_code TEXT NOT NULL,
+              compact_token TEXT NOT NULL,
+              verification_url TEXT NOT NULL,
+              qr_svg TEXT NOT NULL,
+              canonical_payload_json TEXT NOT NULL,
+              is_revoked INTEGER NOT NULL DEFAULT 0,
+              sync_status TEXT NOT NULL DEFAULT 'PENDING',
+              signed_at TEXT NOT NULL
+          );
+          CREATE UNIQUE INDEX IF NOT EXISTS idx_invoice_signatures_ref ON invoice_signatures(doc_kind, ref_id);
+          CREATE INDEX IF NOT EXISTS idx_invoice_signatures_inv ON invoice_signatures(invoice_number);
+          CREATE INDEX IF NOT EXISTS idx_invoice_signatures_seal ON invoice_signatures(seal_code);
+        `
       }
     ]);
   }

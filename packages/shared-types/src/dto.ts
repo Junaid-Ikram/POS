@@ -194,6 +194,8 @@ export interface CreateProductDTO {
   bulkTier?: { minQty: number; unitPriceCents: number } | null;
   nearExpiryDiscountPct?: number;
   fabric?: string;
+  modelNumber?: string;
+  technicalSpecs?: string;
   initialStock?: number;
   variants?: CreateProductVariantDTO[];
 }
@@ -223,6 +225,8 @@ export interface UpdateProductDTO {
   bulkTier?: { minQty: number; unitPriceCents: number } | null;
   nearExpiryDiscountPct?: number;
   fabric?: string;
+  modelNumber?: string;
+  technicalSpecs?: string;
   hasVariants?: boolean;
   variants?: CreateProductVariantDTO[];
   isActive?: boolean;
@@ -281,6 +285,8 @@ export interface ProductLookupResult {
   bulkTier?: { minQty: number; unitPriceCents: number } | null;
   nearExpiryDiscountPct?: number;
   fabric?: string;
+  modelNumber?: string;
+  technicalSpecs?: string;
   storeId?: string;
   categoryId?: string;
   brandId?: string;

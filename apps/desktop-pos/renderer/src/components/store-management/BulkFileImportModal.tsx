@@ -56,7 +56,7 @@ const MAPPABLE_FIELDS: Array<{ key: ImportFieldKey; label: string; required?: bo
   { key: 'description', label: 'Description / Notes' }
 ];
 
-const UNIT_OPTIONS = ['PIECE', 'PACK', 'BOX', 'BOTTLE', 'KG', 'GRAM', 'LITER', 'DOZEN', 'METER'];
+const UNIT_OPTIONS = ['PIECE', 'PACK', 'BOX', 'CARTON', 'SET', 'COIL', 'METRE', 'FOOT', 'KW', 'BOTTLE', 'KG', 'GRAM', 'LITER', 'DOZEN'];
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);

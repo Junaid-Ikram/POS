@@ -358,8 +358,8 @@ export class ProductRepository {
         cost_price_cents, selling_price_cents, wholesale_price_cents, min_price_cents,
         has_variants, has_batches, is_weighing_scale, is_controlled_medicine, requires_prescription,
         rack_location, serial_tracking_enabled, warranty_days, bundle_promo_json, bulk_tier_json,
-        near_expiry_discount_pct, fabric, is_active, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+        near_expiry_discount_pct, fabric, model_number, technical_specs, is_active, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
     `).run(
       id,
       effectiveStoreId,
@@ -388,6 +388,8 @@ export class ProductRepository {
       bulkTierJson,
       dto.nearExpiryDiscountPct || 0,
       dto.fabric ? dto.fabric.trim() : null,
+      dto.modelNumber ? dto.modelNumber.trim() : null,
+      dto.technicalSpecs ? dto.technicalSpecs.trim() : null,
       now,
       now
     );
@@ -687,6 +689,8 @@ export class ProductRepository {
           bulk_tier_json = ?,
           near_expiry_discount_pct = COALESCE(?, near_expiry_discount_pct),
           fabric = COALESCE(?, fabric),
+          model_number = COALESCE(?, model_number),
+          technical_specs = COALESCE(?, technical_specs),
           is_active = COALESCE(?, is_active),
           updated_at = ?
       WHERE id = ?
@@ -714,6 +718,8 @@ export class ProductRepository {
       bulkTierJson,
       dto.nearExpiryDiscountPct ?? null,
       dto.fabric !== undefined ? dto.fabric : null,
+      dto.modelNumber !== undefined ? dto.modelNumber : null,
+      dto.technicalSpecs !== undefined ? dto.technicalSpecs : null,
       dto.isActive !== undefined ? (dto.isActive ? 1 : 0) : null,
       now,
       id
@@ -1738,6 +1744,8 @@ export class ProductRepository {
       bulkTier,
       nearExpiryDiscountPct: row.near_expiry_discount_pct || 0,
       fabric: row.fabric || undefined,
+      modelNumber: row.model_number || undefined,
+      technicalSpecs: row.technical_specs || undefined,
       hasBatches: Boolean(row.has_batches),
       expiryDate: earliestExpiryDate,
       daysUntilExpiry,

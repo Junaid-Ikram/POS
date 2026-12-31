@@ -1,4 +1,10 @@
-export type BusinessType = 'restaurant' | 'grocery' | 'boutique' | 'pharmacy' | 'general_retail';
+export type BusinessType =
+  | 'restaurant'
+  | 'grocery'
+  | 'boutique'
+  | 'pharmacy'
+  | 'trade_electronics'
+  | 'general_retail';
 
 export interface BusinessTypeDefinition {
   id: BusinessType;
@@ -80,6 +86,21 @@ export const BUSINESS_TYPE_DEFINITIONS: Record<BusinessType, BusinessTypeDefinit
       { id: 'pharmacy:rack_locations', label: 'Rack & Shelf Location System', description: 'Aisle, rack, and shelf coordinates displayed on product lookup' },
       { id: 'pharmacy:near_expiry_discounts', label: 'Near-expiry Markdown Discounts', description: 'Automated clearance discounting for batches within 90 days of expiry' },
       { id: 'pharmacy:controlled_substances', label: 'Controlled-medicine Alerts', description: 'Narcotics and Schedule B/C strict dispensing authorization logs' }
+    ]
+  },
+  trade_electronics: {
+    id: 'trade_electronics',
+    label: 'Electronics, Solar, Computers & Sanitary',
+    subtitle: 'Inventory-first stock in/out, installments, WhatsApp reminders & anti-forgery signed A4 invoices.',
+    iconName: 'Cpu',
+    description: 'Built for electrical & sanitary suppliers, solar energy EPC/dealers, electronics & appliance showrooms, and computer/laptop shops.',
+    verticalFeatures: [
+      { id: 'trade_electronics:stock_inout_dispatch', label: 'Godown Stock In/Out & Site Dispatch', description: 'Supplier GRN stock-in, contractor/project site challans, site material returns, and RMA warranty swaps' },
+      { id: 'trade_electronics:serial_warranty_registry', label: 'Serial / IMEI & Multi-Year Warranty Registry', description: 'Per-unit serial/IMEI lifecycle tracking for inverters, solar panels, laptops, GPUs, and appliances' },
+      { id: 'trade_electronics:installments_emi', label: 'Cash or Flexible Installment (Qist / EMI) Contracts', description: 'Optional down payment, markup, monthly/custom EMI schedules, and dual guarantor (Zamin) CNIC records' },
+      { id: 'trade_electronics:defaulters_whatsapp', label: 'Defaulters Watchlist & WhatsApp Web Reminders', description: 'Configurable grace period & escalation rules, overdue aging buckets, and 1-click WhatsApp Web reminders' },
+      { id: 'trade_electronics:a4_paper_designer', label: 'A4 / A5 Paper Invoice, Quotation & Challan Studio', description: 'Full-page A4/A5 commercial invoices, BOQ quotations, delivery challans, logo/stamp, and bank IBAN blocks' },
+      { id: 'trade_electronics:signed_antiforgery_invoice', label: 'Ed25519 Anti-Forgery Signed Invoices & QR Verifier', description: 'Cryptographically signed hash-chained paper invoices that expose any AI or image-edited tampering' }
     ]
   },
   general_retail: {

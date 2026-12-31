@@ -60,6 +60,7 @@ import { ReportRepository } from '../../../packages/database/src/repositories/re
 import { SettingsRepository } from '../../../packages/database/src/repositories/settings.repository.ts';
 import { SyncOutboxRepository } from '../../../packages/database/src/repositories/sync-outbox.repository.ts';
 import { OperationsRepository } from '../../../packages/database/src/repositories/operations.repository.ts';
+import { TradeOperationsRepository } from '../../../packages/database/src/repositories/trade-operations.repository.ts';
 import { HardwareManager } from '../../../packages/hardware/src/hardware-manager.ts';
 import {
   getLicenseDefaultReceiptConfig,
@@ -329,13 +330,20 @@ function recordGlobalSecurityViolation(params: {
   diagnosticManager?.flushTelemetryToAuthority().catch(() => {});
 }
 
-export type BusinessType = 'restaurant' | 'grocery' | 'boutique' | 'pharmacy' | 'general_retail';
+export type BusinessType =
+  | 'restaurant'
+  | 'grocery'
+  | 'boutique'
+  | 'pharmacy'
+  | 'trade_electronics'
+  | 'general_retail';
 
 export const BUSINESS_TYPE_ROLES: Record<BusinessType, string[]> = {
   restaurant: ['ADMIN', 'MANAGER', 'CASHIER', 'WAITER', 'KITCHEN', 'CHEF'],
   grocery: ['ADMIN', 'MANAGER', 'CASHIER', 'STOCK_CLERK'],
   boutique: ['ADMIN', 'MANAGER', 'CASHIER', 'TAILOR'],
   pharmacy: ['ADMIN', 'MANAGER', 'PHARMACIST', 'CASHIER'],
+  trade_electronics: ['ADMIN', 'MANAGER', 'SALES_EXEC', 'STOREKEEPER', 'RECOVERY_OFFICER', 'CASHIER'],
   general_retail: ['ADMIN', 'MANAGER', 'CASHIER', 'STOCK_CLERK']
 };
 
@@ -361,6 +369,8 @@ function getActiveLicenseContext(): {
     businessType = 'boutique';
   } else if (features.includes('pharmacy') || features.some((f) => f.startsWith('pharmacy:'))) {
     businessType = 'pharmacy';
+  } else if (features.includes('trade_electronics') || features.some((f) => f.startsWith('trade_electronics:'))) {
+    businessType = 'trade_electronics';
   }
 
   return {
@@ -386,6 +396,7 @@ let reportRepo: ReportRepository;
 let settingsRepo: SettingsRepository;
 let outboxRepo: SyncOutboxRepository;
 let opsRepo: OperationsRepository;
+let tradeRepo: TradeOperationsRepository;
 let hardwareManager: HardwareManager;
 
 function resolveActiveStoreId(requestedStoreId?: string): string {
@@ -417,6 +428,7 @@ function bindRepositoriesToDbManager() {
   settingsRepo = new SettingsRepository(rawDb);
   outboxRepo = new SyncOutboxRepository(rawDb);
   opsRepo = new OperationsRepository(rawDb, invRepo, saleRepo);
+  tradeRepo = new TradeOperationsRepository(dbManager);
 }
 
 function startSyncDaemonsForActiveVault() {
@@ -1950,6 +1962,13 @@ ipcMain.handle('pos:onboarding:complete', async (event: IpcMainInvokeEvent, payl
         { name: 'Hot & Cold Beverages', code: 'CAFE_BEV', desc: 'Chai, green tea, cold drinks' },
         { name: 'Desserts & Sweets', code: 'DESSERTS', desc: 'Kheer, gulab jamun, ice cream' }
       ],
+      TRADE_ELECTRONICS: [
+        { name: 'Solar Panels, Inverters & Batteries', code: 'SOLAR_EPC', desc: 'Tier-1 PV panels, hybrid inverters, lithium & tubular batteries' },
+        { name: 'Electrical Cables, Breakers & Switchgear', code: 'ELEC_SUPPLIES', desc: 'Copper cables, DB boxes, breakers, lighting & switches' },
+        { name: 'Sanitary, Pipes, Fittings & Pumps', code: 'SANITARY_PIPES', desc: 'PPRC/uPVC pipes, bathroom fittings, water motors & tanks' },
+        { name: 'Computers, Laptops & Components', code: 'COMPUTERS_IT', desc: 'Laptops, GPUs, monitors, SSDs & custom PC hardware' },
+        { name: 'Home Appliances & Electronics', code: 'APPLIANCES', desc: 'Inverter ACs, LED TVs, refrigerators & washing machines' }
+      ],
       GENERAL_RETAIL: [
         { name: 'Consumer Electronics & Gadgets', code: 'ELECTRONICS', desc: 'Mobile accessories, chargers, cables' },
         { name: 'Stationery & Office Supplies', code: 'STATIONERY', desc: 'Notebooks, pens, paper' },
@@ -1995,7 +2014,27 @@ ipcMain.handle('pos:onboarding:complete', async (event: IpcMainInvokeEvent, payl
       const cashierId = `usr_cashier_${Date.now()}`;
       const cashierSalt = crypto.randomBytes(16).toString('hex');
       const cashierPinHash = crypto.pbkdf2Sync(payload.cashierPin.trim(), cashierSalt, 10000, 32, 'sha256').toString('hex');
-      const cashierRole = businessType === 'pharmacy' ? 'PHARMACIST' : 'CASHIER';
+      const cashierRole =
+        businessType === 'pharmacy'
+          ? 'PHARMACIST'
+          : businessType === 'trade_electronics'
+            ? 'SALES_EXEC'
+            : 'CASHIER';
+      const defaultCashierPerms =
+        cashierRole === 'SALES_EXEC'
+          ? [
+              'trade:invoicing',
+              'trade:quotations',
+              'trade:installments_create',
+              'trade:installments_collect',
+              'trade:whatsapp_reminders',
+              'trade:verify_invoice',
+              'customer:view_khata',
+              'customer:record_payment',
+              'inventory:view_stock',
+              'pos:reprint_receipt'
+            ]
+          : ['sale:*', 'shift:open', 'shift:close'];
 
       db.prepare(`
         INSERT INTO users (id, store_id, license_id, business_id, username, full_name, pin_hash, salt, role, is_active, permissions_json, created_at, updated_at)
@@ -2010,7 +2049,7 @@ ipcMain.handle('pos:onboarding:complete', async (event: IpcMainInvokeEvent, payl
         cashierPinHash,
         cashierSalt,
         cashierRole,
-        JSON.stringify(['sale:*', 'shift:open', 'shift:close']),
+        JSON.stringify(defaultCashierPerms),
         now,
         now
       );
@@ -2192,6 +2231,12 @@ ipcMain.handle('pos:auth:createUser', async (event: IpcMainInvokeEvent, dto: {
     permissions = ['products:manage', 'inventory:view_stock', 'inventory:adjust_stock', 'inventory:grn_restock', 'purchasing:vendor_grn'];
   } else if (roleUpper === 'TAILOR') {
     permissions = ['pos:checkout', 'pos:reprint_receipt', 'boutique:alteration_notes', 'boutique:size_guide', 'inventory:view_stock'];
+  } else if (roleUpper === 'SALES_EXEC') {
+    permissions = ['trade:invoicing', 'trade:quotations', 'trade:installments_create', 'trade:installments_collect', 'trade:whatsapp_reminders', 'trade:verify_invoice', 'customer:view_khata', 'customer:record_payment', 'inventory:view_stock', 'pos:reprint_receipt'];
+  } else if (roleUpper === 'STOREKEEPER') {
+    permissions = ['products:manage', 'inventory:view_stock', 'inventory:adjust_stock', 'inventory:grn_restock', 'purchasing:vendor_grn', 'trade:stock_in_out', 'trade:serial_warranty', 'trade:verify_invoice'];
+  } else if (roleUpper === 'RECOVERY_OFFICER') {
+    permissions = ['trade:installments_collect', 'trade:defaulters_manage', 'trade:whatsapp_reminders', 'trade:verify_invoice', 'customer:view_khata', 'customer:record_payment'];
   } else {
     // CASHIER / default
     permissions = ['pos:checkout', 'pos:apply_discount', 'pos:reprint_receipt', 'customer:view_khata', 'customer:record_payment', 'shift:open_close', 'shift:cash_in_out'];
@@ -3908,6 +3953,245 @@ ipcMain.handle('pos:sync:triggerNow', async () => {
     return { success: true };
   }
   return { success: false, error: 'Sync engine not initialized' };
+});
+
+// -------------------------------------------------------------
+// Trade, Electronics, Solar, Computers & Sanitary Operations IPC
+// -------------------------------------------------------------
+
+async function ensureAuthorityCertForStoreKey(storeId?: string): Promise<void> {
+  try {
+    const ctx = getActiveLicenseContext();
+    if (!ctx.licenseId || !ctx.artifact) return;
+    const keyRow = tradeRepo.ensureStoreInvoiceSigningKey(storeId);
+    if (keyRow.authority_cert_b64url) return;
+    const syncToken = licenseCache.getSyncToken() || '';
+    const authUrl = getAuthorityUrl().replace(/\/+$/, '');
+    const res = await fetch(`${authUrl}/api/v1/licensing/invoice-key/certify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(syncToken ? { 'X-Billmate-Sync-Token': syncToken } : {})
+      },
+      body: JSON.stringify({
+        licenseId: ctx.licenseId,
+        deviceId: localDevice.deviceId,
+        syncToken,
+        storeKeyId: keyRow.key_id,
+        storePublicKeyRawBase64Url: keyRow.public_key_raw_b64url
+      })
+    });
+    if (res.ok) {
+      const json = await res.json();
+      if (json?.data?.authorityCertificateBase64Url) {
+        tradeRepo.saveAuthorityKeyCertificate(storeId, keyRow.key_id, json.data.authorityCertificateBase64Url);
+      }
+    }
+  } catch {
+    // Offline terminal — local Ed25519 signing continues 100% offline without interruption
+  }
+}
+
+ipcMain.handle('pos:trade:getConfig', async (_event: IpcMainInvokeEvent, storeId?: string) => {
+  const sid = resolveActiveStoreId(storeId);
+  await ensureAuthorityCertForStoreKey(sid);
+  return tradeRepo.getTradeConfig(sid);
+});
+
+ipcMain.handle('pos:trade:saveConfig', async (_event: IpcMainInvokeEvent, storeId: string | undefined, patch: any) => {
+  const sid = resolveActiveStoreId(storeId);
+  const res = tradeRepo.saveTradeConfig(sid, patch);
+  syncWorker?.notifyOutboxAvailable();
+  return { success: true, data: res };
+});
+
+ipcMain.handle('pos:trade:stockIn', async (_event: IpcMainInvokeEvent, dto: any) => {
+  try {
+    const sid = resolveActiveStoreId(dto?.storeId);
+    const res = tradeRepo.recordStockInWithSerials({ ...dto, storeId: sid });
+    syncWorker?.notifyOutboxAvailable();
+    return { success: true, data: res };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Stock-In failed.' };
+  }
+});
+
+ipcMain.handle('pos:trade:stockOut', async (_event: IpcMainInvokeEvent, dto: any) => {
+  try {
+    const sid = resolveActiveStoreId(dto?.storeId);
+    const res = tradeRepo.recordStockOutOrDispatch({ ...dto, storeId: sid });
+    syncWorker?.notifyOutboxAvailable();
+    return { success: true, data: res };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Stock-Out / Dispatch failed.' };
+  }
+});
+
+ipcMain.handle('pos:trade:listSerials', async (_event: IpcMainInvokeEvent, filters?: any) => {
+  const sid = resolveActiveStoreId(filters?.storeId);
+  return tradeRepo.listSerialRegistry({ ...(filters || {}), storeId: sid });
+});
+
+ipcMain.handle('pos:trade:createDocument', async (_event: IpcMainInvokeEvent, dto: any) => {
+  try {
+    const sid = resolveActiveStoreId(dto?.storeId);
+    const ctx = getActiveLicenseContext();
+    await ensureAuthorityCertForStoreKey(sid);
+    const res = tradeRepo.createCommercialDocument({
+      ...dto,
+      storeId: sid,
+      licenseKey: ctx.artifact?.payload?.license_key || ctx.licenseId,
+      authorityBaseUrl: getAuthorityUrl()
+    });
+    syncWorker?.notifyOutboxAvailable();
+    return { success: true, data: res };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to create document.' };
+  }
+});
+
+ipcMain.handle('pos:trade:listDocuments', async (_event: IpcMainInvokeEvent, filters?: any) => {
+  const sid = resolveActiveStoreId(filters?.storeId);
+  return tradeRepo.listCommercialDocuments({ ...(filters || {}), storeId: sid });
+});
+
+ipcMain.handle('pos:trade:createInvoice', async (_event: IpcMainInvokeEvent, dto: any) => {
+  try {
+    const sid = resolveActiveStoreId(dto?.storeId);
+    const ctx = getActiveLicenseContext();
+    await ensureAuthorityCertForStoreKey(sid);
+    const res = tradeRepo.createSignedCommercialInvoice({
+      ...dto,
+      storeId: sid,
+      licenseKey: ctx.artifact?.payload?.license_key || ctx.licenseId,
+      authorityBaseUrl: getAuthorityUrl()
+    });
+    syncWorker?.notifyOutboxAvailable();
+    return { success: true, data: res };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to create signed invoice.' };
+  }
+});
+
+ipcMain.handle('pos:trade:convertQuotation', async (_event: IpcMainInvokeEvent, quotationId: string, opts: any) => {
+  try {
+    const sid = resolveActiveStoreId(opts?.storeId);
+    const ctx = getActiveLicenseContext();
+    await ensureAuthorityCertForStoreKey(sid);
+    const res = tradeRepo.convertQuotationToInvoice(quotationId, {
+      ...opts,
+      storeId: sid,
+      licenseKey: ctx.artifact?.payload?.license_key || ctx.licenseId,
+      authorityBaseUrl: getAuthorityUrl()
+    });
+    syncWorker?.notifyOutboxAvailable();
+    return { success: true, data: res };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to convert quotation.' };
+  }
+});
+
+ipcMain.handle('pos:trade:listContracts', async (_event: IpcMainInvokeEvent, filters?: any) => {
+  const sid = resolveActiveStoreId(filters?.storeId);
+  return tradeRepo.listInstallmentContracts({ ...(filters || {}), storeId: sid });
+});
+
+ipcMain.handle('pos:trade:getContract', async (_event: IpcMainInvokeEvent, idOrInv: string) => {
+  return tradeRepo.getInstallmentContractById(idOrInv);
+});
+
+ipcMain.handle('pos:trade:collectInstallment', async (_event: IpcMainInvokeEvent, dto: any) => {
+  try {
+    const ctx = getActiveLicenseContext();
+    const res = tradeRepo.collectInstallmentPayment({
+      ...dto,
+      licenseKey: ctx.artifact?.payload?.license_key || ctx.licenseId,
+      authorityBaseUrl: getAuthorityUrl()
+    });
+    syncWorker?.notifyOutboxAvailable();
+    return { success: true, data: res };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to record installment payment.' };
+  }
+});
+
+ipcMain.handle('pos:trade:updateDefaulterMeta', async (_event: IpcMainInvokeEvent, dto: any) => {
+  try {
+    const res = tradeRepo.updateDefaulterRecoveryMeta(dto);
+    return { success: true, data: res };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to update recovery notes.' };
+  }
+});
+
+ipcMain.handle('pos:trade:getDefaultersQueue', async (_event: IpcMainInvokeEvent, storeId?: string) => {
+  const sid = resolveActiveStoreId(storeId);
+  return tradeRepo.getDefaultersAndWhatsAppQueue(sid);
+});
+
+ipcMain.handle('pos:trade:openWhatsAppReminder', async (_event: IpcMainInvokeEvent, payload: {
+  url: string;
+  scheduleId?: string;
+  channel?: 'CUSTOMER' | 'GUARANTOR';
+}) => {
+  try {
+    if (payload?.url && /^https:\/\/(web\.whatsapp\.com|wa\.me)\//i.test(payload.url)) {
+      await shell.openExternal(payload.url);
+    }
+    if (payload?.scheduleId) {
+      tradeRepo.markWhatsAppReminderDispatched(payload.scheduleId, payload.channel || 'CUSTOMER');
+    }
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Could not launch WhatsApp Web.' };
+  }
+});
+
+ipcMain.handle('pos:trade:getDocumentSignature', async (_event: IpcMainInvokeEvent, docKind: string, refIdOrInv: string) => {
+  return tradeRepo.getSignatureForDocument(docKind, refIdOrInv);
+});
+
+ipcMain.handle('pos:trade:verifyInvoice', async (_event: IpcMainInvokeEvent, query: string, storeId?: string) => {
+  const sid = resolveActiveStoreId(storeId);
+  const trustedPubKeys = Object.values(licenseCache.getTrustStore(BOOTSTRAP_PUBLIC_KEYS)).map(
+    (k: TrustedPublicKey) => k.publicKey
+  );
+  return tradeRepo.verifyInvoiceOffline(query, sid, trustedPubKeys);
+});
+
+ipcMain.handle('pos:trade:printA4Html', async (_event: IpcMainInvokeEvent, payload: { html: string; silent?: boolean; printerName?: string; landscape?: boolean }) => {
+  try {
+    const printWin = new BrowserWindow({
+      show: false,
+      width: 900,
+      height: 1200,
+      webPreferences: { sandbox: true }
+    });
+    const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(payload.html)}`;
+    await printWin.loadURL(dataUrl);
+    await new Promise<void>((resolve, reject) => {
+      printWin.webContents.print(
+        {
+          silent: Boolean(payload.silent),
+          printBackground: true,
+          deviceName: payload.printerName || undefined,
+          landscape: Boolean(payload.landscape),
+          margins: { marginType: 'none' }
+        },
+        (success, failureReason) => {
+          printWin.close();
+          if (!success && failureReason && failureReason !== 'Print job canceled') {
+            reject(new Error(failureReason));
+          } else {
+            resolve();
+          }
+        }
+      );
+    });
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Print failed.' };
+  }
 });
 
 // App Lifecycle

@@ -56,7 +56,7 @@ export interface BusinessRecord {
   id: string;
   customerId: string;
   name: string;
-  vertical: 'grocery' | 'general_retail' | 'pharmacy' | 'boutique' | 'restaurant';
+  vertical: 'grocery' | 'general_retail' | 'pharmacy' | 'boutique' | 'restaurant' | 'trade_electronics';
   createdAt: string;
 }
 
@@ -100,18 +100,18 @@ export interface UpdateCustomerDTO {
 export interface CreateBusinessDTO {
   customerId: string;
   name: string;
-  vertical: 'grocery' | 'general_retail' | 'pharmacy' | 'boutique' | 'restaurant';
+  vertical: 'grocery' | 'general_retail' | 'pharmacy' | 'boutique' | 'restaurant' | 'trade_electronics';
 }
 
 export interface UpdateBusinessDTO {
   name?: string;
-  vertical?: 'grocery' | 'general_retail' | 'pharmacy' | 'boutique' | 'restaurant';
+  vertical?: 'grocery' | 'general_retail' | 'pharmacy' | 'boutique' | 'restaurant' | 'trade_electronics';
 }
 
 export interface CreateLicenseDTO {
   customerId: string;
   businessId: string;
-  businessType?: 'restaurant' | 'grocery' | 'boutique' | 'pharmacy' | 'general_retail';
+  businessType?: 'restaurant' | 'grocery' | 'boutique' | 'pharmacy' | 'trade_electronics' | 'general_retail';
   plan: 'starter' | 'standard' | 'professional' | 'enterprise';
   billingCycle?: 'MONTHLY' | 'YEARLY' | 'LIFETIME';
   expiresAt: string;
@@ -132,7 +132,7 @@ export interface UpdateLicenseDTO {
   maxBranches?: number;
   maxUsers?: number;
   features?: string[];
-  businessType?: 'restaurant' | 'grocery' | 'boutique' | 'pharmacy' | 'general_retail';
+  businessType?: 'restaurant' | 'grocery' | 'boutique' | 'pharmacy' | 'trade_electronics' | 'general_retail';
   optionalAddons?: string[];
   offlineGraceDays?: number;
   notes?: string;

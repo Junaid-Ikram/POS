@@ -1109,9 +1109,54 @@ export class SaleRepository {
         }
       }
 
-      // 2. Determine new sale status
+      // 2. Determine new sale status & revoke Ed25519 anti-forgery invoice seal if fully refunded
       const newStatus = totalRefundCents >= saleRow.total_cents ? 'REFUNDED' : 'PARTIALLY_REFUNDED';
       db.prepare('UPDATE sales SET status = ?, updated_at = ? WHERE id = ?').run(newStatus, now, dto.saleId);
+      if (newStatus === 'REFUNDED') {
+        try {
+          db.prepare(`UPDATE invoice_signatures SET is_revoked = 1 WHERE doc_kind = 'SALE' AND ref_id = ?`).run(dto.saleId);
+          const revokedSig = db
+            .prepare(`SELECT * FROM invoice_signatures WHERE doc_kind = 'SALE' AND ref_id = ? LIMIT 1`)
+            .get(dto.saleId) as any;
+          if (revokedSig) {
+            db.prepare(`
+              INSERT INTO sync_outbox (id, entity_type, entity_id, change_type, payload_json, status, attempts, last_error, created_at, updated_at)
+              VALUES (?, 'INVOICE_SIGNATURE', ?, 'UPDATE', ?, ?, 0, NULL, ?, ?)
+            `).run(
+              `sync_${crypto.randomUUID().replace(/-/g, '').substring(0, 16)}`,
+              revokedSig.id,
+              JSON.stringify({
+                id: revokedSig.id,
+                storeId: revokedSig.store_id,
+                docKind: revokedSig.doc_kind,
+                refId: revokedSig.ref_id,
+                invoiceNumber: revokedSig.invoice_number,
+                keyId: revokedSig.key_id,
+                publicKeyRawBase64Url: revokedSig.public_key_raw_b64url,
+                prevChainHash: revokedSig.prev_chain_hash,
+                chainHash: revokedSig.chain_hash,
+                payloadSha256: revokedSig.payload_sha256,
+                sealCode: revokedSig.seal_code,
+                compactToken: revokedSig.compact_token,
+                isRevoked: true,
+                signedAt: revokedSig.signed_at
+              }),
+              SyncStatus.PENDING,
+              now,
+              now
+            );
+          }
+          // Restore any SOLD serials on this invoice back to RETURNED/IN_STOCK when restocked
+          if (dto.items.some((i) => i.restock)) {
+            db.prepare(`
+              UPDATE product_serials SET status = 'IN_STOCK', sale_id = NULL, warranty_expires_at = NULL, updated_at = ?
+              WHERE sale_id = ?
+            `).run(now, dto.saleId);
+          }
+        } catch {
+          // Optional if running against minimal legacy schema
+        }
+      }
 
       // 3. If original sale was on Udhaar / Customer Credit, reduce customer balance & insert credit ledger
       if (saleRow.customer_id) {

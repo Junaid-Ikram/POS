@@ -10,3 +10,4 @@ export * from './schema/license.ts';
 export * from './errors/index.ts';
 export * from './qr/qr-svg.ts';
 export * from './offline/airgap-protocol.ts';
+export * from './invoice-signature.ts';

@@ -12,7 +12,8 @@ import {
   Store,
   Pill,
   Utensils,
-  Truck
+  Truck,
+  Laptop
 } from 'lucide-react';
 import { ProductManagementTab } from './ProductManagementTab.tsx';
 import { InventoryManagementTab } from './InventoryManagementTab.tsx';
@@ -26,12 +27,13 @@ import { ReportsAnalyticsTab } from './ReportsAnalyticsTab.tsx';
 import { StaffManagementTab } from './StaffManagementTab.tsx';
 import { StoreSettingsTab } from './StoreSettingsTab.tsx';
 import { HardwareSettingsTab } from './HardwareSettingsTab.tsx';
+import { TradeElectronicsHubTab } from '../trade/TradeElectronicsHubTab.tsx';
 import { EntitlementService } from '../../services/entitlement.ts';
 
 interface StoreManagementModalProps {
   isOpen: boolean;
   onClose: () => void;
-  initialTab?: 'PRODUCTS' | 'BOUTIQUE' | 'RESTAURANT' | 'INVENTORY' | 'PURCHASING' | 'PHARMACY' | 'CUSTOMERS' | 'SALES' | 'REPORTS' | 'STAFF' | 'SETTINGS' | 'HARDWARE';
+  initialTab?: 'TRADE_HUB' | 'PRODUCTS' | 'BOUTIQUE' | 'RESTAURANT' | 'INVENTORY' | 'PURCHASING' | 'PHARMACY' | 'CUSTOMERS' | 'SALES' | 'REPORTS' | 'STAFF' | 'SETTINGS' | 'HARDWARE';
   onReprintReceipt?: (sale: any) => void;
   currentUser?: any;
   licensePayload?: any;
@@ -52,6 +54,7 @@ export const StoreManagementModal: React.FC<StoreManagementModalProps> = ({
   const activeStoreId = currentUser?.storeId;
 
   const candidateTabs = [
+    { id: 'TRADE_HUB', label: 'Invoicing, Stock & EMI', icon: <Laptop size={15} /> },
     { id: 'PRODUCTS', label: 'Products', icon: <Package size={15} /> },
     { id: 'BOUTIQUE', label: 'Boutique & Matrix', icon: <Layers size={15} /> },
     { id: 'PHARMACY', label: 'Pharmacy & Formulary', icon: <Pill size={15} /> },
@@ -137,6 +140,7 @@ export const StoreManagementModal: React.FC<StoreManagementModalProps> = ({
         </div>
 
         <div style={{ flex: 1, padding: '20px', overflowY: 'auto', backgroundColor: 'var(--bg-canvas)' }}>
+          {effectiveActiveTab === 'TRADE_HUB' && <TradeElectronicsHubTab user={currentUser} storeId={activeStoreId} licensePayload={licensePayload} />}
           {effectiveActiveTab === 'PRODUCTS' && <ProductManagementTab user={currentUser} storeId={activeStoreId} licensePayload={licensePayload} />}
           {effectiveActiveTab === 'BOUTIQUE' && <BoutiqueManagementTab storeId={activeStoreId} />}
           {effectiveActiveTab === 'PHARMACY' && <PharmacyManagementTab user={currentUser} storeId={activeStoreId} />}
@@ -144,7 +148,7 @@ export const StoreManagementModal: React.FC<StoreManagementModalProps> = ({
           {effectiveActiveTab === 'INVENTORY' && <InventoryManagementTab user={currentUser} storeId={activeStoreId} licensePayload={licensePayload} />}
           {effectiveActiveTab === 'PURCHASING' && <PurchasingManagementTab user={currentUser} storeId={activeStoreId} />}
           {effectiveActiveTab === 'CUSTOMERS' && <CustomerManagementTab user={currentUser} storeId={activeStoreId} licensePayload={licensePayload} />}
-          {effectiveActiveTab === 'SALES' && <SalesHistoryTab user={currentUser} storeId={activeStoreId} onReprintReceipt={onReprintReceipt} />}
+          {effectiveActiveTab === 'SALES' && <SalesHistoryTab user={currentUser} storeId={activeStoreId} licensePayload={licensePayload} onReprintReceipt={onReprintReceipt} />}
           {effectiveActiveTab === 'REPORTS' && <ReportsAnalyticsTab storeId={activeStoreId} />}
           {effectiveActiveTab === 'STAFF' && <StaffManagementTab currentUser={currentUser} licensePayload={licensePayload} />}
           {effectiveActiveTab === 'HARDWARE' && <HardwareSettingsTab />}

@@ -280,10 +280,16 @@ export function normalizeProductUnit(rawUnit: string): string {
   if (['L', 'LTR', 'LTRS', 'LITER', 'LITERS', 'LITRE'].includes(u)) return 'LITER';
   if (['ML', 'MILLILITER'].includes(u)) return 'ML';
   if (['BOX', 'BOXES', 'BX'].includes(u)) return 'BOX';
+  if (['CTN', 'CARTON', 'CARTONS'].includes(u)) return 'CARTON';
   if (['PKT', 'PACK', 'PACKET', 'PACKS'].includes(u)) return 'PACK';
   if (['BTL', 'BOTTLE', 'BOTTLES'].includes(u)) return 'BOTTLE';
   if (['DOZ', 'DOZEN'].includes(u)) return 'DOZEN';
-  if (['M', 'MTR', 'METER', 'METERS', 'YD', 'YARD'].includes(u)) return 'METER';
+  if (['M', 'MTR', 'METER', 'METERS', 'METRE', 'METRES'].includes(u)) return 'METRE';
+  if (['FT', 'FEET', 'FOOT'].includes(u)) return 'FOOT';
+  if (['COIL', 'COILS', 'ROLL', 'ROLLS'].includes(u)) return 'COIL';
+  if (['SET', 'SETS', 'KIT', 'KITS'].includes(u)) return 'SET';
+  if (['KW', 'KILOWATT', 'KILOWATTS'].includes(u)) return 'KW';
+  if (['YD', 'YARD', 'YARDS'].includes(u)) return 'YARD';
   return u.slice(0, 16);
 }
 

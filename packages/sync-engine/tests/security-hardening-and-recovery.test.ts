@@ -154,14 +154,14 @@ describe('BillMate POS – Section 13 Security Hardening, Sync Conflict, Offline
       const createdProd = prodRepo1.createProduct({
         storeId: store1,
         sku: 'KURTA-ROYAL-01',
+        barcode: '8964000770001',
         name: 'Royal Embroidered Kurta',
         costPriceCents: 180000,
         sellingPriceCents: 320000,
-        taxType: TaxType.EXEMPT,
         initialStock: 16,
         variants: [
-          { sku: 'KURTA-ROYAL-S-BLK', variantName: 'Small / Jet Black', size: 'S', color: 'Jet Black', sellingPriceCents: 320000, initialStock: 16 },
-          { sku: 'KURTA-ROYAL-M-WHT', variantName: 'Medium / Ivory White', size: 'M', color: 'Ivory White', sellingPriceCents: 320000, initialStock: 0 }
+          { sku: 'KURTA-ROYAL-S-BLK', barcode: '8964000770011', variantName: 'Small / Jet Black', size: 'S', color: 'Jet Black', sellingPriceCents: 320000, initialStock: 16 },
+          { sku: 'KURTA-ROYAL-M-WHT', barcode: '8964000770012', variantName: 'Medium / Ivory White', size: 'M', color: 'Ivory White', sellingPriceCents: 320000, initialStock: 0 }
         ]
       });
       const sBlackVar = createdProd.variants!.find((v: any) => v.sku === 'KURTA-ROYAL-S-BLK')!;
@@ -398,10 +398,10 @@ describe('BillMate POS – Section 13 Security Hardening, Sync Conflict, Offline
       new ProductRepository(dbAlpha.getRawDb()).createProduct({
         storeId: storeAlpha,
         sku: 'ALPHA-SECRET-SKU',
+        barcode: '8964000770099',
         name: 'Alpha Exclusive Silk Suit',
         costPriceCents: 100000,
         sellingPriceCents: 200000,
-        taxType: TaxType.EXEMPT,
         initialStock: 10
       });
 
@@ -1106,7 +1106,8 @@ describe('BillMate POS – Section 13 Security Hardening, Sync Conflict, Offline
       localDeviceId: 'AIRGAP-POS-HUNZA-01',
       licenseArtifact,
       leaseArtifact,
-      trustedKeyRegistry: trustedPublicKeys
+      trustedKeyRegistry: trustedPublicKeys,
+      lastTrustedTimestamp: Date.now()
     });
     assert.equal(invalidPinRes.isValid, false);
     assert.equal(invalidPinRes.failureReason, 'INVALID_PIN');
@@ -1119,7 +1120,8 @@ describe('BillMate POS – Section 13 Security Hardening, Sync Conflict, Offline
       localDeviceId: 'AIRGAP-POS-HUNZA-02',
       licenseArtifact,
       leaseArtifact,
-      trustedKeyRegistry: trustedPublicKeys
+      trustedKeyRegistry: trustedPublicKeys,
+      lastTrustedTimestamp: Date.now()
     });
     assert.equal(wrongTerminalPinRes.isValid, false);
 
@@ -1131,7 +1133,8 @@ describe('BillMate POS – Section 13 Security Hardening, Sync Conflict, Offline
       localDeviceId: 'AIRGAP-POS-HUNZA-01',
       licenseArtifact,
       leaseArtifact,
-      trustedKeyRegistry: trustedPublicKeys
+      trustedKeyRegistry: trustedPublicKeys,
+      lastTrustedTimestamp: Date.now()
     });
     assert.equal(validPinRes.isValid, true);
     assert.equal(validPinRes.grantedDays, 14);
@@ -1144,7 +1147,8 @@ describe('BillMate POS – Section 13 Security Hardening, Sync Conflict, Offline
       localDeviceId: 'AIRGAP-POS-HUNZA-01',
       licenseArtifact,
       leaseArtifact,
-      trustedKeyRegistry: trustedPublicKeys
+      trustedKeyRegistry: trustedPublicKeys,
+      lastTrustedTimestamp: Date.now()
     });
     assert.equal(reusedPinRes.isValid, false);
     assert.equal(reusedPinRes.failureReason, 'PIN_ALREADY_REDEEMED');
@@ -1454,7 +1458,7 @@ describe('BillMate POS – Section 13 Security Hardening, Sync Conflict, Offline
         name: 'Winter Leather Jacket',
         costPriceCents: 250000,
         sellingPriceCents: 999900, // Wrong price reported by customer!
-        taxType: TaxType.EXCLUSIVE,
+        taxType: TaxType.TAX_EXCLUSIVE,
         isActive: true
       } as any);
       invRepo1.adjustStock({
@@ -1716,7 +1720,7 @@ describe('BillMate POS – Section 13 Security Hardening, Sync Conflict, Offline
         licenseId: licA.id,
         syncToken: actT1.syncToken,
         cloudSyncUrl: baseUrl,
-        clock: new LamportClock('POS-RTX-TERM-01')
+        clock: new LamportClock()
       });
       const worker2 = new SyncWorker(db2.getRawDb(), {
         terminalId: 'POS-RTX-TERM-02',
@@ -1724,7 +1728,7 @@ describe('BillMate POS – Section 13 Security Hardening, Sync Conflict, Offline
         licenseId: licA.id,
         syncToken: actT2.syncToken,
         cloudSyncUrl: baseUrl,
-        clock: new LamportClock('POS-RTX-TERM-02')
+        clock: new LamportClock()
       });
       await worker1.syncTick();
       await worker2.syncTick();

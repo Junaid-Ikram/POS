@@ -276,18 +276,20 @@ export function seedPakistanRetailDatabase(db: SqliteDatabaseExecutor): void {
     `).run(`inv_${p.id}`, storeId, p.id, p.stock, now);
   }
 
-  // 7. Seed Batches for Pharmacy Products (Panadol)
+  // 7. Seed Batches for Pharmacy Products (Panadol) — use dynamic future dates so demo batches remain healthy across calendar rollovers
+  const futureBatch1 = new Date(Date.now() + 180 * 86_400_000).toISOString().slice(0, 10);
+  const futureBatch2 = new Date(Date.now() + 365 * 86_400_000).toISOString().slice(0, 10);
   db.prepare(`
     INSERT OR IGNORE INTO product_batches (
       id, product_id, batch_number, expiry_date, cost_price_cents, initial_qty, remaining_qty, is_recalled, created_at, updated_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
-  `).run('batch_panadol_01', 'prod_panadol_500', 'LOT-2026-DEC', '2026-12-31', 37000, 25, 25, now, now);
+  `).run('batch_panadol_01', 'prod_panadol_500', 'LOT-2026-DEC', futureBatch1, 37000, 25, 25, now, now);
 
   db.prepare(`
     INSERT OR IGNORE INTO product_batches (
       id, product_id, batch_number, expiry_date, cost_price_cents, initial_qty, remaining_qty, is_recalled, created_at, updated_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
-  `).run('batch_panadol_02', 'prod_panadol_500', 'LOT-2027-JUN', '2027-06-30', 39000, 20, 20, now, now);
+  `).run('batch_panadol_02', 'prod_panadol_500', 'LOT-2027-JUN', futureBatch2, 39000, 20, 20, now, now);
 
   // 8. Seed Variants for Boutique Apparel
   const variants = [
