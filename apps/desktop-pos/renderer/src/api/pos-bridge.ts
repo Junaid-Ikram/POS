@@ -2044,6 +2044,8 @@ export const POSBridge = {
         saveStoredActiveShift(activeShift);
       }
 
+      const users = getStoredUsers(getActiveLicenseId());
+      const matchedUser = users.find((u: any) => u.id === dto.userId);
       const now = new Date().toISOString();
       const sale = {
         id: `sale_${Date.now()}`,
@@ -2052,6 +2054,7 @@ export const POSBridge = {
         registerId: dto.registerId,
         sessionId: dto.sessionId,
         userId: dto.userId,
+        userName: matchedUser?.fullName || matchedUser?.username || 'Cashier',
         customerId: dto.customerId,
         status: 'COMPLETED',
         subtotalCents: cart.grossSubtotalCents,
@@ -2064,6 +2067,11 @@ export const POSBridge = {
         paidCents: rec.totalPaidCents,
         changeCents: rec.changeDueCents,
         orderMode: dto.orderMode || 'WALK_IN',
+        tableId: dto.tableId,
+        tableNumber: dto.tableNumber,
+        waiterId: dto.waiterId,
+        waiterName: dto.waiterName,
+        kotOrderId: dto.kotOrderId,
         notes: dto.notes,
         itemsCount: cart.itemCount,
         syncStatus: 'PENDING',
@@ -2103,7 +2111,23 @@ export const POSBridge = {
       if (win.billmateAPI?.sales?.search) {
         return win.billmateAPI.sales.search(filters);
       }
-      return [...getStoredSales()];
+      let list = [...getStoredSales()];
+      if (filters?.status && filters.status !== 'ALL') {
+        list = list.filter((s) => s.status === filters.status);
+      }
+      if (filters?.query && String(filters.query).trim()) {
+        const q = String(filters.query).trim().toLowerCase();
+        list = list.filter(
+          (s) =>
+            String(s.invoiceNumber || '').toLowerCase().includes(q) ||
+            String(s.customerName || '').toLowerCase().includes(q) ||
+            String(s.tableNumber || '').toLowerCase().includes(q) ||
+            String(s.waiterName || '').toLowerCase().includes(q) ||
+            String(s.orderMode || '').toLowerCase().includes(q) ||
+            String(s.notes || '').toLowerCase().includes(q)
+        );
+      }
+      return list;
     },
     refund: async (dto: any) => {
       const win = window as any;
@@ -2974,7 +2998,7 @@ export const POSBridge = {
       }
       return {
         name: 'Billmate POS',
-        version: '1.0.0',
+        version: '1.0.3',
         electronVersion: 'Web Preview',
         nodeVersion: 'Browser Runtime',
         platform: 'win32',
