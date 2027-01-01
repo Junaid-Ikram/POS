@@ -97,11 +97,22 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
   const [transactionDiscountValue, setTransactionDiscountValue] = useState<number | undefined>(undefined);
   const [selectedCustomer, setSelectedCustomer] = useState<any | null>(null);
   const [priceTier, setPriceTier] = useState<'RETAIL' | 'WHOLESALE'>('RETAIL');
-  const [orderMode, setOrderMode] = useState<'DINE_IN' | 'TAKEAWAY' | 'DELIVERY'>('DINE_IN');
+  const [orderMode, setOrderMode] = useState<'DINE_IN' | 'TAKEAWAY' | 'DELIVERY'>(
+    isRestaurantLicensed ? 'TAKEAWAY' : 'DINE_IN'
+  );
   const [deliveryPhone, setDeliveryPhone] = useState('');
   const [deliveryAddress, setDeliveryAddress] = useState('');
   const [rxReference, setRxReference] = useState('');
   const [activeBillingTableId, setActiveBillingTableId] = useState<string | null>(null);
+  const [activeBillingTableMeta, setActiveBillingTableMeta] = useState<{
+    tableId: string;
+    tableNumber: string;
+    waiterId?: string;
+    waiterName?: string;
+    kotOrderId?: string;
+    kotNumber?: string;
+  } | null>(null);
+  const [billingTablesQueue, setBillingTablesQueue] = useState<any[]>([]);
   const [storeSettings, setStoreSettings] = useState<any>(null);
   const [excludedChargeIds, setExcludedChargeIds] = useState<string[]>([]);
   const [meshPeers, setMeshPeers] = useState<any[]>([]);
@@ -119,7 +130,13 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
   const [showStoreMgmtModal, setShowStoreMgmtModal] = useState(false);
   const [storeMgmtInitialTab, setStoreMgmtInitialTab] = useState<'SALES' | 'PRODUCTS' | 'BOUTIQUE'>('SALES');
   const canApplyDiscount = EntitlementService.hasPermission(user, 'pos:apply_discount');
-  const canAccessFloorTables = isRestaurantLicensed && (EntitlementService.hasPermission(user, 'restaurant:floor_tables') || EntitlementService.hasPermission(user, 'restaurant:take_orders'));
+  const canAccessFloorTables =
+    isRestaurantLicensed &&
+    (user?.role === 'CASHIER' ||
+      user?.role === 'ADMIN' ||
+      user?.role === 'MANAGER' ||
+      EntitlementService.hasPermission(user, 'restaurant:floor_tables') ||
+      EntitlementService.hasPermission(user, 'restaurant:take_orders'));
   const canManageShiftDrawer = EntitlementService.hasPermission(user, 'shift:open_close') || EntitlementService.hasPermission(user, 'shift:cash_in_out');
   const [selectedProductForVariants, setSelectedProductForVariants] = useState<any | null>(null);
   const [weightPickerDialog, setWeightPickerDialog] = useState<{
@@ -196,26 +213,40 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
     } catch { /* ignore */ }
   };
 
+  const loadBillingTablesQueue = async () => {
+    if (!isRestaurantLicensed) return;
+    try {
+      const tbls = await POSBridge.restaurant.getTables();
+      setBillingTablesQueue((tbls || []).filter((t: any) => t.status === 'BILLING'));
+    } catch {
+      /* ignore */
+    }
+  };
+
   useEffect(() => {
     const loadCatalog = () => {
       POSBridge.products.search('', 500, shift?.storeId).then((prods) => setCatalogProducts(prods || [])).catch(() => {});
       POSBridge.settings.get(shift?.storeId).then((st) => setStoreSettings(st)).catch(() => {});
       POSBridge.sync.getPeers().then((peers) => setMeshPeers(peers || [])).catch(() => {});
       loadHeldCarts();
+      loadBillingTablesQueue();
     };
     loadCatalog();
+
+    const billingPoll = isRestaurantLicensed ? setInterval(loadBillingTablesQueue, 4000) : null;
 
     window.addEventListener('billmate:products-updated', loadCatalog);
     window.addEventListener('billmate:settings-updated', loadCatalog);
     window.addEventListener('billmate:sync-replicated', loadCatalog);
     window.addEventListener('storage', loadCatalog);
     return () => {
+      if (billingPoll) clearInterval(billingPoll);
       window.removeEventListener('billmate:products-updated', loadCatalog);
       window.removeEventListener('billmate:settings-updated', loadCatalog);
       window.removeEventListener('billmate:sync-replicated', loadCatalog);
       window.removeEventListener('storage', loadCatalog);
     };
-  }, [shift?.storeId]);
+  }, [shift?.storeId, isRestaurantLicensed]);
 
   // Live In-Store LAN Mesh Synchronization Status
   const [syncStatus, setSyncStatus] = useState<any>({
@@ -729,6 +760,8 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
       setSelectedCustomer(null);
       setRxReference('');
       setActiveBillingTableId(null);
+      setActiveBillingTableMeta(null);
+      if (isRestaurantLicensed) setOrderMode('TAKEAWAY');
       setKeypadBuffer('');
     }
   };
@@ -765,25 +798,45 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
 
   const handleSelectTableForBilling = (table: any, order: any) => {
     if (order && order.items) {
-      const mappedItems = order.items.map((it: any, idx: number) => ({
-        id: `line_table_${idx + 1}`,
-        productId: it.productId,
-        name: `${it.name} (${table.tableNumber})`,
-        sku: it.productId,
-        barcode: it.productId,
-        quantity: it.quantity,
-        unitCostCents: 0,
-        retailPriceCents: it.unitPriceCents,
-        unitPriceCents: it.unitPriceCents,
-        notes: it.notes || '',
-        productTaxRateId: it.taxRateId || undefined,
-        taxRate: resolveEffectiveLineTaxRate(it, storeSettings)
-      }));
+      const mappedItems = order.items.map((it: any, idx: number) => {
+        const matchedProd = catalogProducts.find((p) => p.id === it.productId);
+        return {
+          id: `line_table_${idx + 1}`,
+          productId: it.productId,
+          name: it.name,
+          sku: it.sku || matchedProd?.sku || it.productId,
+          barcode: matchedProd?.barcode || it.productId,
+          quantity: it.quantity,
+          unitCostCents: matchedProd?.costPriceCents || 0,
+          retailPriceCents: it.unitPriceCents,
+          unitPriceCents: it.unitPriceCents,
+          notes: it.notes || '',
+          productTaxRateId: it.taxRateId || matchedProd?.taxRateId || undefined,
+          taxRate: resolveEffectiveLineTaxRate(matchedProd || it, storeSettings)
+        };
+      });
       setCartItems(mappedItems);
       setOrderMode('DINE_IN');
       setActiveBillingTableId(table.id);
+      setActiveBillingTableMeta({
+        tableId: table.id,
+        tableNumber: table.tableNumber,
+        waiterId: order.waiterId || table.activeWaiterId || undefined,
+        waiterName: order.waiterName || table.activeWaiterName || undefined,
+        kotOrderId: order.id,
+        kotNumber: order.kotNumber || table.activeKotNumber || undefined
+      });
       setActiveNavTab('REGISTER');
       setShowPaymentModal(true);
+    }
+  };
+
+  const handleLoadBillingQueueTable = async (table: any) => {
+    const order = await POSBridge.restaurant.getTableOrder(table.id);
+    if (order && Array.isArray(order.items) && order.items.length > 0) {
+      handleSelectTableForBilling(table, order);
+    } else {
+      setActiveNavTab('TABLES');
     }
   };
 
@@ -852,9 +905,18 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
   const handleProcessSale = async (payments: any[]) => {
     setIsProcessingSale(true);
     try {
+      const effectiveOrderMode = isRestaurantLicensed
+        ? (activeBillingTableMeta ? 'DINE_IN' : orderMode === 'DINE_IN' && !activeBillingTableMeta ? 'TAKEAWAY' : orderMode)
+        : undefined;
+
       const combinedNotes = [
+        activeBillingTableMeta
+          ? `Dine-In Settlement (${activeBillingTableMeta.tableNumber}${activeBillingTableMeta.kotNumber ? ` • KOT ${activeBillingTableMeta.kotNumber}` : ''}${activeBillingTableMeta.waiterName ? ` • Waiter: ${activeBillingTableMeta.waiterName}` : ''})`
+          : isRestaurantLicensed && effectiveOrderMode === 'TAKEAWAY'
+          ? `Direct Takeaway (Cashier: ${user?.fullName || user?.username || 'Cashier'})`
+          : '',
         rxReference ? `Rx/Doctor Ref: ${rxReference}` : '',
-        isRestaurantLicensed && orderMode === 'DELIVERY' && (deliveryPhone || deliveryAddress)
+        isRestaurantLicensed && effectiveOrderMode === 'DELIVERY' && (deliveryPhone || deliveryAddress)
           ? `Delivery: ${deliveryPhone} ${deliveryAddress}`
           : ''
       ].filter(Boolean).join(' | ') || undefined;
@@ -865,8 +927,13 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
         sessionId: shift?.id || '',
         userId: user?.id,
         customerId: selectedCustomer?.id,
-        orderMode: isRestaurantLicensed ? orderMode : undefined,
-        deliveryInfo: isRestaurantLicensed && orderMode === 'DELIVERY'
+        orderMode: effectiveOrderMode,
+        tableId: activeBillingTableMeta?.tableId,
+        tableNumber: activeBillingTableMeta?.tableNumber,
+        waiterId: activeBillingTableMeta?.waiterId,
+        waiterName: activeBillingTableMeta?.waiterName,
+        kotOrderId: activeBillingTableMeta?.kotOrderId,
+        deliveryInfo: isRestaurantLicensed && effectiveOrderMode === 'DELIVERY'
           ? { customerPhone: deliveryPhone, address: deliveryAddress }
           : undefined,
         enableFbrFiscal: isFbrLicensed,
@@ -893,16 +960,23 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
         excludedChargeIds: excludedChargeIds.length > 0 ? excludedChargeIds : undefined
       };
 
+      const settledTableSnap = activeBillingTableMeta ? { ...activeBillingTableMeta } : null;
       const res = await POSBridge.sales.createSale(saleDto);
       if (res.success && res.data) {
         const finalSale = {
           ...res.data.sale,
+          orderMode: res.data.sale.orderMode || effectiveOrderMode,
+          tableId: res.data.sale.tableId || settledTableSnap?.tableId,
+          tableNumber: res.data.sale.tableNumber || settledTableSnap?.tableNumber,
+          tableLabel: res.data.sale.tableNumber || settledTableSnap?.tableNumber,
+          waiterId: res.data.sale.waiterId || settledTableSnap?.waiterId,
+          waiterName: res.data.sale.waiterName || settledTableSnap?.waiterName,
           cashierName: user?.fullName || 'Cashier',
           customerName: selectedCustomer?.name,
           customerPhone: selectedCustomer?.phone,
           customerLoyaltyPoints: selectedCustomer?.loyaltyPoints,
           rxReference: rxReference || undefined,
-          deliveryInfo: isRestaurantLicensed && orderMode === 'DELIVERY'
+          deliveryInfo: isRestaurantLicensed && effectiveOrderMode === 'DELIVERY'
             ? { customerPhone: deliveryPhone, address: deliveryAddress }
             : undefined,
           items: res.data.sale.items || cartCalculation.calculatedItems
@@ -913,8 +987,11 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
         setShowReceiptModal(true);
 
         if (activeBillingTableId) {
-          POSBridge.restaurant.updateTableStatus(activeBillingTableId, 'AVAILABLE').catch(() => {});
+          await POSBridge.restaurant.updateTableStatus(activeBillingTableId, 'AVAILABLE').catch(() => {});
           setActiveBillingTableId(null);
+          setActiveBillingTableMeta(null);
+          setOrderMode('TAKEAWAY');
+          loadBillingTablesQueue();
         }
 
         try {
@@ -933,7 +1010,9 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
               footerNote: storeSettings?.receiptFooter || undefined,
               invoiceNumber: finalSale.invoiceNumber,
               registerId: finalSale.registerId || shift?.registerId || 'REG-01',
-              orderMode: finalSale.orderMode || activeOrderMode,
+              orderMode: finalSale.orderMode || effectiveOrderMode,
+              tableLabel: finalSale.tableNumber || finalSale.tableLabel,
+              waiterName: finalSale.waiterName,
               fbrInvoiceNumber: finalSale.fbrInvoiceNumber || finalSale.fbr_invoice_number,
               fbrQrData: finalSale.fbrQrData || finalSale.fbr_qr_data,
               createdAt: finalSale.createdAt,
@@ -2001,28 +2080,128 @@ export const POSMainScreen: React.FC<POSMainScreenProps> = ({
 
               {isRestaurantLicensed && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '4px' }}>
-                    {(['DINE_IN', 'TAKEAWAY', 'DELIVERY'] as const).map((mode) => (
+                  {/* Live Notification Strip for Tables where Waiter Generated Bill */}
+                  {billingTablesQueue.length > 0 && !activeBillingTableMeta && (
+                    <div style={{
+                      padding: '7px 9px',
+                      borderRadius: '7px',
+                      backgroundColor: 'rgba(6, 182, 212, 0.14)',
+                      border: '1px solid rgba(6, 182, 212, 0.45)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '5px'
+                    }}>
+                      <div style={{ fontSize: '10px', fontWeight: 800, color: 'var(--accent-cyan)', textTransform: 'uppercase' }}>
+                        Waiter Generated Table Bill ({billingTablesQueue.length} Awaiting Payment):
+                      </div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
+                        {billingTablesQueue.map((bt) => (
+                          <button
+                            key={bt.id}
+                            type="button"
+                            onClick={() => handleLoadBillingQueueTable(bt)}
+                            style={{
+                              padding: '4px 8px',
+                              borderRadius: '6px',
+                              backgroundColor: '#06b6d4',
+                              border: 'none',
+                              color: '#ffffff',
+                              fontSize: '10px',
+                              fontWeight: 800,
+                              cursor: 'pointer'
+                            }}
+                          >
+                            Pay {bt.tableNumber} ({Money.formatPKR(bt.currentSubtotalCents || 0)})
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Active Dine-In Table Settlement Badge */}
+                  {activeBillingTableMeta ? (
+                    <div style={{
+                      padding: '7px 10px',
+                      borderRadius: '7px',
+                      backgroundColor: 'rgba(16, 185, 129, 0.14)',
+                      border: '1px solid rgba(16, 185, 129, 0.4)',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '8px'
+                    }}>
+                      <div style={{ fontSize: '11px', fontWeight: 800, color: 'var(--accent-emerald)' }}>
+                        DINE-IN • {activeBillingTableMeta.tableNumber}
+                        {activeBillingTableMeta.waiterName ? ` (Waiter: ${activeBillingTableMeta.waiterName})` : ''}
+                      </div>
                       <button
-                        key={mode}
                         type="button"
-                        onClick={() => setOrderMode(mode)}
+                        onClick={() => {
+                          setActiveBillingTableId(null);
+                          setActiveBillingTableMeta(null);
+                          setCartItems([]);
+                          setOrderMode('TAKEAWAY');
+                        }}
+                        style={{ background: 'none', border: 'none', color: 'var(--accent-rose)', cursor: 'pointer', fontSize: '10px', fontWeight: 800 }}
+                      >
+                        Detach
+                      </button>
+                    </div>
+                  ) : (
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '4px' }}>
+                      <button
+                        type="button"
+                        onClick={() => setOrderMode('TAKEAWAY')}
                         style={{
-                          padding: '4px 6px',
+                          padding: '5px 6px',
                           fontSize: '10px',
-                          fontWeight: 700,
+                          fontWeight: 800,
                           borderRadius: '5px',
                           border: '1px solid var(--border-subtle)',
-                          backgroundColor: orderMode === mode ? '#6366f1' : 'var(--bg-surface-elevated)',
-                          color: orderMode === mode ? '#fff' : 'var(--text-secondary)',
+                          backgroundColor: orderMode === 'TAKEAWAY' ? '#6366f1' : 'var(--bg-surface-elevated)',
+                          color: orderMode === 'TAKEAWAY' ? '#fff' : 'var(--text-secondary)',
+                          cursor: 'pointer'
+                        }}
+                        title="Direct Takeaway via Cashier ID"
+                      >
+                        TAKEAWAY
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setOrderMode('DELIVERY')}
+                        style={{
+                          padding: '5px 6px',
+                          fontSize: '10px',
+                          fontWeight: 800,
+                          borderRadius: '5px',
+                          border: '1px solid var(--border-subtle)',
+                          backgroundColor: orderMode === 'DELIVERY' ? '#6366f1' : 'var(--bg-surface-elevated)',
+                          color: orderMode === 'DELIVERY' ? '#fff' : 'var(--text-secondary)',
                           cursor: 'pointer'
                         }}
                       >
-                        {mode.replace('_', '-')}
+                        DELIVERY
                       </button>
-                    ))}
-                  </div>
-                  {orderMode === 'DELIVERY' && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveNavTab('TABLES')}
+                        style={{
+                          padding: '5px 6px',
+                          fontSize: '10px',
+                          fontWeight: 800,
+                          borderRadius: '5px',
+                          border: '1px solid var(--border-subtle)',
+                          backgroundColor: 'var(--bg-surface-elevated)',
+                          color: 'var(--accent-cyan)',
+                          cursor: 'pointer'
+                        }}
+                        title="Open Floor Tables for Dine-In"
+                      >
+                        DINE-IN TABLES
+                      </button>
+                    </div>
+                  )}
+                  {orderMode === 'DELIVERY' && !activeBillingTableMeta && (
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.3fr', gap: '4px' }}>
                       <input
                         type="text"

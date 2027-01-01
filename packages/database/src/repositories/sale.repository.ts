@@ -483,7 +483,15 @@ export class SaleRepository {
       const fbrQrData = fbrInvoiceNumber
         ? `FBRPOS|${fbrInvoiceNumber}|${invoiceNumber}|PKR ${(cart.payableCents / 100).toFixed(2)}|TAX ${(cart.totalTaxCents / 100).toFixed(2)}|${now}`
         : null;
-      const deliveryInfoJson = dto.deliveryInfo ? JSON.stringify(dto.deliveryInfo) : null;
+      const mergedDeliveryMeta = {
+        ...(dto.deliveryInfo || {}),
+        ...(dto.tableId ? { tableId: dto.tableId } : {}),
+        ...(dto.tableNumber ? { tableNumber: dto.tableNumber } : {}),
+        ...(dto.waiterId ? { waiterId: dto.waiterId } : {}),
+        ...(dto.waiterName ? { waiterName: dto.waiterName } : {}),
+        ...(dto.kotOrderId ? { kotOrderId: dto.kotOrderId } : {})
+      };
+      const deliveryInfoJson = Object.keys(mergedDeliveryMeta).length > 0 ? JSON.stringify(mergedDeliveryMeta) : null;
       const chargesJson = JSON.stringify(cart.appliedCharges || []);
 
       db.prepare(`
@@ -831,7 +839,12 @@ export class SaleRepository {
           fbrInvoiceNumber,
           fbrQrData,
           orderMode,
-          deliveryInfo: dto.deliveryInfo || null,
+          deliveryInfo: Object.keys(mergedDeliveryMeta).length > 0 ? mergedDeliveryMeta : null,
+          tableId: dto.tableId || mergedDeliveryMeta.tableId || null,
+          tableNumber: dto.tableNumber || mergedDeliveryMeta.tableNumber || null,
+          waiterId: dto.waiterId || mergedDeliveryMeta.waiterId || null,
+          waiterName: dto.waiterName || mergedDeliveryMeta.waiterName || null,
+          kotOrderId: dto.kotOrderId || mergedDeliveryMeta.kotOrderId || null,
           items: syncItems,
           payments: syncPayments,
           originTerminalId,
@@ -868,7 +881,12 @@ export class SaleRepository {
         fbrInvoiceNumber: fbrInvoiceNumber || undefined,
         fbrQrData: fbrQrData || undefined,
         orderMode,
-        deliveryInfo: dto.deliveryInfo,
+        deliveryInfo: Object.keys(mergedDeliveryMeta).length > 0 ? mergedDeliveryMeta : undefined,
+        tableId: dto.tableId || mergedDeliveryMeta.tableId || undefined,
+        tableNumber: dto.tableNumber || mergedDeliveryMeta.tableNumber || undefined,
+        waiterId: dto.waiterId || mergedDeliveryMeta.waiterId || undefined,
+        waiterName: dto.waiterName || mergedDeliveryMeta.waiterName || undefined,
+        kotOrderId: dto.kotOrderId || mergedDeliveryMeta.kotOrderId || undefined,
         items: syncItems as any,
         payments: syncPayments as any,
         syncStatus: SyncStatus.PENDING,
@@ -998,8 +1016,8 @@ export class SaleRepository {
 
     if (filters?.query && filters.query.trim()) {
       const q = `%${filters.query.trim()}%`;
-      sql += ` AND (s.invoice_number LIKE ? OR s.fbr_invoice_number LIKE ? OR c.name LIKE ? OR c.phone LIKE ?)`;
-      params.push(q, q, q, q);
+      sql += ` AND (s.invoice_number LIKE ? OR s.fbr_invoice_number LIKE ? OR c.name LIKE ? OR c.phone LIKE ? OR s.notes LIKE ? OR s.delivery_info_json LIKE ? OR s.order_mode LIKE ?)`;
+      params.push(q, q, q, q, q, q, q);
     }
 
     if (filters?.startDate) {
@@ -1220,6 +1238,23 @@ export class SaleRepository {
       appliedCharges = [];
     }
 
+    let deliveryInfo: Record<string, any> | undefined = undefined;
+    try {
+      if (row.delivery_info_json) {
+        const parsed = JSON.parse(row.delivery_info_json);
+        if (parsed && typeof parsed === 'object') deliveryInfo = parsed;
+      }
+    } catch {
+      deliveryInfo = undefined;
+    }
+
+    // Fallback extraction from notes for legacy table sales like "Table 01 Settlement (...)"
+    let parsedTableNumber: string | undefined = deliveryInfo?.tableNumber || undefined;
+    if (!parsedTableNumber && typeof row.notes === 'string') {
+      const m = row.notes.match(/\b(Table\s*[-#]?\s*[A-Za-z0-9]+)\b/i);
+      if (m) parsedTableNumber = m[1];
+    }
+
     return {
       id: row.id,
       invoiceNumber: row.invoice_number,
@@ -1243,6 +1278,12 @@ export class SaleRepository {
       fbrInvoiceNumber: row.fbr_invoice_number || undefined,
       fbrQrData: row.fbr_qr_data || undefined,
       orderMode: row.order_mode || 'WALK_IN',
+      deliveryInfo,
+      tableId: deliveryInfo?.tableId || undefined,
+      tableNumber: parsedTableNumber,
+      waiterId: deliveryInfo?.waiterId || undefined,
+      waiterName: deliveryInfo?.waiterName || undefined,
+      kotOrderId: deliveryInfo?.kotOrderId || undefined,
       syncStatus: row.sync_status,
       createdAt: row.created_at,
       updatedAt: row.updated_at

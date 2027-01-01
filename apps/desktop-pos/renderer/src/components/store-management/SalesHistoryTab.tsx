@@ -260,7 +260,7 @@ export const SalesHistoryTab: React.FC<SalesHistoryTabProps> = ({ user, storeId,
             <Search size={15} color="var(--text-muted)" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
             <input
               type="text"
-              placeholder="Search by invoice number or customer name..."
+              placeholder="Search invoice #, table # (e.g. Table 01), waiter, or customer..."
               className="form-input"
               style={{ paddingLeft: '36px' }}
               value={searchQuery}
@@ -288,7 +288,7 @@ export const SalesHistoryTab: React.FC<SalesHistoryTabProps> = ({ user, storeId,
           <thead>
             <tr style={{ backgroundColor: 'var(--bg-surface-elevated)', borderBottom: '1px solid var(--border-subtle)', color: 'var(--text-muted)', fontSize: '10px', textTransform: 'uppercase' }}>
               <th style={{ textAlign: 'left', padding: '12px 14px' }}>Invoice / Date</th>
-              <th style={{ textAlign: 'left', padding: '12px 14px' }}>Customer</th>
+              <th style={{ textAlign: 'left', padding: '12px 14px' }}>Customer / Table & Staff</th>
               <th style={{ textAlign: 'center', padding: '12px 14px' }}>Items</th>
               <th style={{ textAlign: 'right', padding: '12px 14px' }}>Gross Total</th>
               <th style={{ textAlign: 'right', padding: '12px 14px' }}>Net Paid</th>
@@ -311,7 +311,54 @@ export const SalesHistoryTab: React.FC<SalesHistoryTabProps> = ({ user, storeId,
                   </td>
 
                   <td style={{ padding: '12px 14px' }}>
-                    <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{s.customerName || 'Walk-in Customer'}</div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                      <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+                        {s.customerName || 'Walk-in Customer'}
+                      </span>
+                      {s.tableNumber ? (
+                        <span style={{
+                          fontSize: '10px',
+                          fontWeight: 800,
+                          padding: '2px 7px',
+                          borderRadius: '10px',
+                          backgroundColor: 'rgba(16, 185, 129, 0.14)',
+                          border: '1px solid rgba(16, 185, 129, 0.35)',
+                          color: 'var(--accent-emerald)'
+                        }}>
+                          DINE-IN • {s.tableNumber}
+                        </span>
+                      ) : s.orderMode === 'TAKEAWAY' ? (
+                        <span style={{
+                          fontSize: '10px',
+                          fontWeight: 800,
+                          padding: '2px 7px',
+                          borderRadius: '10px',
+                          backgroundColor: 'rgba(99, 102, 241, 0.14)',
+                          border: '1px solid rgba(99, 102, 241, 0.35)',
+                          color: 'var(--accent-indigo)'
+                        }}>
+                          TAKEAWAY
+                        </span>
+                      ) : s.orderMode === 'DELIVERY' ? (
+                        <span style={{
+                          fontSize: '10px',
+                          fontWeight: 800,
+                          padding: '2px 7px',
+                          borderRadius: '10px',
+                          backgroundColor: 'rgba(245, 158, 11, 0.14)',
+                          border: '1px solid rgba(245, 158, 11, 0.35)',
+                          color: 'var(--accent-amber)'
+                        }}>
+                          DELIVERY
+                        </span>
+                      ) : null}
+                    </div>
+                    {(s.waiterName || s.userName) && (
+                      <div style={{ fontSize: '10.5px', color: 'var(--text-muted)', marginTop: '2px' }}>
+                        {s.waiterName ? `Waiter: ${s.waiterName} • ` : ''}
+                        {s.userName ? `Cashier: ${s.userName}` : ''}
+                      </div>
+                    )}
                   </td>
 
                   <td style={{ textAlign: 'center', padding: '12px 14px' }} className="mono">
@@ -396,12 +443,31 @@ export const SalesHistoryTab: React.FC<SalesHistoryTabProps> = ({ user, storeId,
                 marginBottom: '16px'
               }}>
                 <div>
-                  <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>Customer</div>
+                  <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>Customer / Service Type</div>
                   <div style={{ fontWeight: 700 }}>{selectedSale.customerName || 'Walk-in Guest'}</div>
+                  {selectedSale.tableNumber ? (
+                    <div style={{ fontSize: '11px', fontWeight: 800, color: 'var(--accent-emerald)', marginTop: '2px' }}>
+                      DINE-IN • {selectedSale.tableNumber}
+                      {selectedSale.waiterName ? ` (Waiter: ${selectedSale.waiterName})` : ''}
+                    </div>
+                  ) : selectedSale.orderMode === 'TAKEAWAY' ? (
+                    <div style={{ fontSize: '11px', fontWeight: 800, color: 'var(--accent-indigo)', marginTop: '2px' }}>
+                      TAKEAWAY {selectedSale.userName ? `(Cashier: ${selectedSale.userName})` : ''}
+                    </div>
+                  ) : selectedSale.orderMode === 'DELIVERY' ? (
+                    <div style={{ fontSize: '11px', fontWeight: 800, color: 'var(--accent-amber)', marginTop: '2px' }}>
+                      DELIVERY
+                    </div>
+                  ) : null}
                 </div>
                 <div>
-                  <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>Date & Time</div>
+                  <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>Date & Operator</div>
                   <div style={{ fontWeight: 700 }}>{new Date(selectedSale.createdAt).toLocaleString()}</div>
+                  {selectedSale.userName && (
+                    <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                      Cashier: {selectedSale.userName}
+                    </div>
+                  )}
                 </div>
                 <div>
                   <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>Status</div>

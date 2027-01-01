@@ -59,6 +59,8 @@ export interface ReceiptData {
   fbrInvoiceNumber?: string;
   fbrQrData?: string;
   orderMode?: string;
+  tableLabel?: string;
+  waiterName?: string;
   rxReference?: string;
   createdAt: string;
   cashierName: string;
@@ -213,6 +215,14 @@ export class ReceiptFormatter {
       );
     } else if (cfg.showOrderType && data.orderMode) {
       builder.textLine(`Order Type: ${data.orderMode}`);
+    }
+
+    if (data.tableLabel || data.waiterName) {
+      builder.twoColumns(
+        data.tableLabel ? `Table: ${data.tableLabel}` : '',
+        data.waiterName ? `Waiter: ${data.waiterName}` : '',
+        cols
+      );
     }
 
     if (cfg.showCustomerInfo && data.customerName && data.customerName !== 'Walk-in Customer') {

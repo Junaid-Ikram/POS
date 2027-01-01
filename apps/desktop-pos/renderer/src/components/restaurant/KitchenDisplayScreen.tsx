@@ -33,10 +33,47 @@ export const KitchenDisplayScreen: React.FC<KitchenDisplayScreenProps> = ({
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [currentTime, setCurrentTime] = useState(new Date().toLocaleTimeString());
 
+  const seenTicketIdsRef = React.useRef<Set<string>>(new Set());
+
+  const playKitchenTicketChime = () => {
+    if (!soundEnabled) return;
+    try {
+      const AudioCtx = (window as any).AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(740, ctx.currentTime);
+      osc.frequency.setValueAtTime(987.77, ctx.currentTime + 0.12);
+      gain.gain.setValueAtTime(0.18, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.45);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.46);
+    } catch {
+      // Ignore audio errors
+    }
+  };
+
   const loadKOTQueue = async () => {
     try {
-      const queue = await POSBridge.restaurant.getKOTHistory();
-      setKotOrders(queue || []);
+      const queue = await POSBridge.restaurant.getKOTQueue();
+      const activeList = (queue || []).filter(
+        (o: any) => !['COMPLETED', 'SETTLED', 'SERVED', 'BILL_REQUESTED', 'CANCELLED'].includes(o.status)
+      );
+      let hasNewIncoming = false;
+      for (const ord of activeList) {
+        if (ord.status === 'SENT_TO_KITCHEN' && !seenTicketIdsRef.current.has(ord.id)) {
+          hasNewIncoming = true;
+        }
+        seenTicketIdsRef.current.add(ord.id);
+      }
+      if (hasNewIncoming && seenTicketIdsRef.current.size > 0) {
+        playKitchenTicketChime();
+      }
+      setKotOrders(activeList);
     } catch {
       // Fallback
     }
@@ -68,9 +105,9 @@ export const KitchenDisplayScreen: React.FC<KitchenDisplayScreenProps> = ({
     loadKOTQueue();
   };
 
-  // Filter and search (exclude COMPLETED, SETTLED, and merged/CANCELLED tickets)
+  // Filter and search (exclude COMPLETED, SETTLED, SERVED, BILL_REQUESTED, and merged/CANCELLED tickets)
   const filteredOrders = kotOrders.filter((order) => {
-    const isNotDone = order.status !== 'COMPLETED' && order.status !== 'SETTLED' && order.status !== 'CANCELLED';
+    const isNotDone = !['COMPLETED', 'SETTLED', 'SERVED', 'BILL_REQUESTED', 'CANCELLED'].includes(order.status);
     if (!isNotDone) return false;
 
     if (filterStatus !== 'ALL' && order.status !== filterStatus) return false;
@@ -410,8 +447,47 @@ export const KitchenDisplayScreen: React.FC<KitchenDisplayScreenProps> = ({
                             {item.quantity}x
                           </div>
                           <div>
-                            <div style={{ fontSize: '14px', fontWeight: 800, color: 'var(--text-primary)', lineHeight: '1.25' }}>
-                              {item.name}
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                              <span style={{ fontSize: '14px', fontWeight: 800, color: 'var(--text-primary)', lineHeight: '1.25' }}>
+                                {item.name}
+                              </span>
+                              {Number(item.newlyAddedQty || 0) > 0 && (
+                                <span style={{
+                                  fontSize: '10px',
+                                  fontWeight: 800,
+                                  padding: '1px 6px',
+                                  borderRadius: '10px',
+                                  backgroundColor: 'rgba(239, 68, 68, 0.16)',
+                                  border: '1px solid rgba(239, 68, 68, 0.35)',
+                                  color: 'var(--accent-rose)'
+                                }}>
+                                  +{item.newlyAddedQty} NEW
+                                </span>
+                              )}
+                              {item.itemStatus === 'READY_FOR_PICKUP' && Number(item.newlyAddedQty || 0) === 0 && (
+                                <span style={{
+                                  fontSize: '9px',
+                                  fontWeight: 800,
+                                  padding: '1px 6px',
+                                  borderRadius: '10px',
+                                  backgroundColor: 'rgba(16, 185, 129, 0.14)',
+                                  color: 'var(--accent-emerald)'
+                                }}>
+                                  COOKED
+                                </span>
+                              )}
+                              {item.itemStatus === 'SERVED' && Number(item.newlyAddedQty || 0) === 0 && (
+                                <span style={{
+                                  fontSize: '9px',
+                                  fontWeight: 800,
+                                  padding: '1px 6px',
+                                  borderRadius: '10px',
+                                  backgroundColor: 'var(--bg-surface-elevated)',
+                                  color: 'var(--text-muted)'
+                                }}>
+                                  SERVED EARLIER
+                                </span>
+                              )}
                             </div>
                             {item.notes && (
                               <div style={{
@@ -499,7 +575,7 @@ export const KitchenDisplayScreen: React.FC<KitchenDisplayScreenProps> = ({
                         color: '#ffffff',
                         fontFamily: 'var(--font-sans)',
                         fontWeight: 800,
-                        fontSize: '13px',
+                        fontSize: '12px',
                         cursor: 'pointer',
                         display: 'inline-flex',
                         alignItems: 'center',
@@ -509,26 +585,44 @@ export const KitchenDisplayScreen: React.FC<KitchenDisplayScreenProps> = ({
                       }}
                       onClick={() => handleUpdateStatus(order.id, 'READY_FOR_PICKUP')}
                     >
-                      <CheckCircle size={15} /> <span>Mark Ready to Serve</span>
+                      <Bell size={15} /> <span>Mark Cooked — Notify {order.waiterName || 'Waiter'}</span>
                     </button>
                   )}
 
                   {isReady && (
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      style={{
-                        flex: 1,
-                        padding: '10px',
+                    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                      <div style={{
+                        padding: '7px 10px',
+                        borderRadius: '8px',
+                        backgroundColor: 'rgba(16, 185, 129, 0.12)',
+                        border: '1px solid rgba(16, 185, 129, 0.32)',
                         color: 'var(--accent-emerald)',
-                        borderColor: 'rgba(16, 185, 129, 0.35)',
+                        fontSize: '11px',
                         fontWeight: 800,
-                        fontSize: '13px'
-                      }}
-                      onClick={() => handleUpdateStatus(order.id, 'COMPLETED')}
-                    >
-                      <CheckCircle size={15} /> <span>Complete & Clear Ticket</span>
-                    </button>
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: '6px'
+                      }}>
+                        <Bell size={13} />
+                        <span>Notified {order.waiterName || 'Waiter'} — Waiting for Pickup</span>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        style={{
+                          width: '100%',
+                          padding: '7px 10px',
+                          color: 'var(--accent-emerald)',
+                          borderColor: 'rgba(16, 185, 129, 0.35)',
+                          fontWeight: 800,
+                          fontSize: '11px'
+                        }}
+                        onClick={() => handleUpdateStatus(order.id, 'SERVED')}
+                      >
+                        <CheckCircle size={13} /> <span>Picked Up / Mark Food Served</span>
+                      </button>
+                    </div>
                   )}
 
                   {isCooking && (

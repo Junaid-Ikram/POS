@@ -653,6 +653,11 @@ export interface Sale {
   fbrQrData?: string;
   orderMode?: string;
   deliveryInfo?: Record<string, any>;
+  tableId?: string;
+  tableNumber?: string;
+  waiterId?: string;
+  waiterName?: string;
+  kotOrderId?: string;
   items?: SaleItem[];
   payments?: SalePayment[];
   syncStatus: SyncStatus;

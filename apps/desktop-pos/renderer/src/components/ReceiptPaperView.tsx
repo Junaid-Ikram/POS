@@ -56,6 +56,7 @@ export interface ReceiptPaperViewProps {
     cashierName?: string;
     orderMode?: string;
     tableLabel?: string;
+    waiterName?: string;
     customerName?: string;
     customerPhone?: string;
     customerLoyaltyPoints?: number;
@@ -343,6 +344,18 @@ export const ReceiptPaperView: React.FC<ReceiptPaperViewProps> = ({
           {cfg.showCashierName && sale.cashierName && (
             <div>
               {cfg.cashierLabel || 'Cashier'}: <strong>{sale.cashierName}</strong>
+            </div>
+          )}
+
+          {sale.tableLabel && !(vertical === 'RESTAURANT' && cfg.showRestaurantOrderBanner && cfg.showRestaurantTableServer) && (
+            <div>
+              Table: <strong>{sale.tableLabel}</strong>
+            </div>
+          )}
+
+          {sale.waiterName && (
+            <div>
+              Waiter: <strong>{sale.waiterName}</strong>
             </div>
           )}
 

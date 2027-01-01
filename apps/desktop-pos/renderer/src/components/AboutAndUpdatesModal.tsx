@@ -43,7 +43,7 @@ export const AboutAndUpdatesModal: React.FC<AboutAndUpdatesPanelProps> = ({
   const [activeTab, setActiveTab] = useState<'UPDATES' | 'SETTINGS' | 'HISTORY' | 'ABOUT'>('UPDATES');
   const [appInfo, setAppInfo] = useState<any>({
     name: 'Billmate POS',
-    version: '1.0.2',
+    version: '1.0.3',
     platform: 'win32',
     arch: 'x64',
     deviceId: ''
@@ -231,7 +231,7 @@ export const AboutAndUpdatesModal: React.FC<AboutAndUpdatesPanelProps> = ({
     }
   };
 
-  const currentVersion = status?.currentVersion || appInfo?.version || '1.0.2';
+  const currentVersion = status?.currentVersion || appInfo?.version || '1.0.3';
   const latestRelease = status?.latestRelease || history[0] || null;
   const latestVersion = status?.latestVersion || latestRelease?.version || currentVersion;
   const isUpdateAvailable = Boolean(status?.updateAvailable);

@@ -34,7 +34,7 @@ export function App() {
   const [currentShift, setCurrentShift] = useState<any | null>(null);
   const [showShiftOpenModal, setShowShiftOpenModal] = useState<boolean>(false);
   const [terminalRegisterId, setTerminalRegisterId] = useState<string>('REG-01');
-  const [appVersion, setAppVersion] = useState<string>('1.0.2');
+  const [appVersion, setAppVersion] = useState<string>('1.0.3');
   const [updateAvailableVersion, setUpdateAvailableVersion] = useState<string | null>(null);
   const [showAboutModal, setShowAboutModal] = useState<boolean>(false);
 

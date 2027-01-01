@@ -850,7 +850,18 @@ export const AdminHubScreen: React.FC<AdminHubScreenProps> = ({
                                 <span style={{ fontWeight: 700, color: 'var(--text-primary)' }}>{s.invoiceNumber || s.id}</span>
                               </td>
                               <td style={{ color: 'var(--text-secondary)' }}>
-                                {s.customerName || 'Walk-in Customer'}
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                  <span>{s.customerName || 'Walk-in Customer'}</span>
+                                  {s.tableNumber ? (
+                                    <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '8px', backgroundColor: 'rgba(16, 185, 129, 0.14)', color: 'var(--accent-emerald)' }}>
+                                      DINE-IN • {s.tableNumber}
+                                    </span>
+                                  ) : s.orderMode === 'TAKEAWAY' ? (
+                                    <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '8px', backgroundColor: 'rgba(99, 102, 241, 0.14)', color: 'var(--accent-indigo)' }}>
+                                      TAKEAWAY
+                                    </span>
+                                  ) : null}
+                                </div>
                               </td>
                               <td style={{ textAlign: 'right', fontWeight: 700, color: 'var(--price-text)' }} className="mono">
                                 Rs. {(s.totalCents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}

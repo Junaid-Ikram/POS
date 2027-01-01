@@ -42,6 +42,11 @@ export interface CreateSaleDTO {
   enableFbrFiscal?: boolean;
   orderMode?: 'WALK_IN' | 'DINE_IN' | 'TAKEAWAY' | 'DELIVERY';
   deliveryInfo?: Record<string, any>;
+  tableId?: string;
+  tableNumber?: string;
+  waiterId?: string;
+  waiterName?: string;
+  kotOrderId?: string;
   originTerminalId?: string;
   createdOffline?: boolean;
   allowOversellOverride?: boolean;

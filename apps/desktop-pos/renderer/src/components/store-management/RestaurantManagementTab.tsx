@@ -20,6 +20,8 @@ export const RestaurantManagementTab: React.FC = () => {
   // Add Floor Modal
   const [isFloorModalOpen, setIsFloorModalOpen] = useState(false);
   const [floorName, setFloorName] = useState('');
+  const [pendingDeleteTableId, setPendingDeleteTableId] = useState<string | null>(null);
+  const [pendingDeleteFloorId, setPendingDeleteFloorId] = useState<string | null>(null);
 
   const loadData = async () => {
     const [flrs, tbls, queue, history] = await Promise.all([
@@ -75,10 +77,15 @@ export const RestaurantManagementTab: React.FC = () => {
   };
 
   const handleDeleteTable = async (id: string) => {
-    if (confirm('Delete this dining table?')) {
-      await POSBridge.restaurant.deleteTable(id);
-      loadData();
-    }
+    await POSBridge.restaurant.deleteTable(id);
+    setPendingDeleteTableId(null);
+    loadData();
+  };
+
+  const handleDeleteFloor = async (id: string) => {
+    await POSBridge.restaurant.deleteFloor(id);
+    setPendingDeleteFloorId(null);
+    loadData();
   };
 
   const handleSaveFloor = async (e: React.FormEvent) => {
@@ -175,9 +182,35 @@ export const RestaurantManagementTab: React.FC = () => {
                         <button type="button" className="btn-secondary" style={{ padding: '4px 8px', fontSize: '11px' }} onClick={() => handleOpenEditTable(t)}>
                           <Edit size={12} /> Edit
                         </button>
-                        <button type="button" className="btn-secondary" style={{ padding: '4px 8px', fontSize: '11px', color: '#ef4444' }} onClick={() => handleDeleteTable(t.id)}>
-                          <Trash2 size={12} />
-                        </button>
+                        {pendingDeleteTableId === t.id ? (
+                          <>
+                            <button
+                              type="button"
+                              className="btn-danger"
+                              style={{ padding: '4px 8px', fontSize: '11px' }}
+                              onClick={() => handleDeleteTable(t.id)}
+                            >
+                              Confirm Delete
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              style={{ padding: '4px 8px', fontSize: '11px' }}
+                              onClick={() => setPendingDeleteTableId(null)}
+                            >
+                              Cancel
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            style={{ padding: '4px 8px', fontSize: '11px', color: '#ef4444' }}
+                            onClick={() => setPendingDeleteTableId(t.id)}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -197,6 +230,7 @@ export const RestaurantManagementTab: React.FC = () => {
                 <th style={{ textAlign: 'left', padding: '12px 14px' }}>Floor Name</th>
                 <th style={{ textAlign: 'center', padding: '12px 14px' }}>Table Count</th>
                 <th style={{ textAlign: 'center', padding: '12px 14px' }}>Total Seats</th>
+                <th style={{ textAlign: 'center', padding: '12px 14px' }}>Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -213,6 +247,41 @@ export const RestaurantManagementTab: React.FC = () => {
                     </td>
                     <td style={{ textAlign: 'center', padding: '12px 14px' }} className="mono">
                       {totalSeats} Seats
+                    </td>
+                    <td style={{ textAlign: 'center', padding: '12px 14px' }}>
+                      {floors.length > 1 ? (
+                        pendingDeleteFloorId === f.id ? (
+                          <div style={{ display: 'inline-flex', gap: '6px' }}>
+                            <button
+                              type="button"
+                              className="btn-danger"
+                              style={{ padding: '4px 8px', fontSize: '11px' }}
+                              onClick={() => handleDeleteFloor(f.id)}
+                            >
+                              Confirm Delete
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-secondary"
+                              style={{ padding: '4px 8px', fontSize: '11px' }}
+                              onClick={() => setPendingDeleteFloorId(null)}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            style={{ padding: '4px 8px', fontSize: '11px', color: '#ef4444' }}
+                            onClick={() => setPendingDeleteFloorId(f.id)}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        )
+                      ) : (
+                        <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Primary</span>
+                      )}
                     </td>
                   </tr>
                 );
@@ -231,7 +300,9 @@ export const RestaurantManagementTab: React.FC = () => {
                 <div style={{ fontSize: '15px', fontWeight: 800, color: 'var(--accent-cyan)' }}>
                   KOT {kot.kotNumber} — {kot.tableName}
                 </div>
-                <span className="badge badge-danger">PREPARING</span>
+                <span className={`badge ${kot.status === 'READY_FOR_PICKUP' ? 'badge-completed' : kot.status === 'PREPARING' ? 'badge-pending' : 'badge-danger'}`}>
+                  {kot.status}
+                </span>
               </div>
 
               <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginBottom: '10px' }}>
@@ -281,7 +352,9 @@ export const RestaurantManagementTab: React.FC = () => {
                   <td style={{ textAlign: 'center', padding: '12px 14px' }}>{k.items.length} items</td>
                   <td style={{ textAlign: 'right', padding: '12px 14px', fontWeight: 700 }} className="mono">{Money.formatPKR(k.subtotalCents)}</td>
                   <td style={{ textAlign: 'center', padding: '12px 14px' }}>
-                    <span className={`badge ${k.status === 'COMPLETED' ? 'badge-completed' : 'badge-cyan'}`}>{k.status}</span>
+                    <span className={`badge ${['COMPLETED', 'SETTLED', 'SERVED'].includes(k.status) ? 'badge-completed' : 'badge-cyan'}`}>
+                      {k.status}
+                    </span>
                   </td>
                   <td style={{ textAlign: 'center', padding: '12px 14px', color: 'var(--text-muted)' }}>{new Date(k.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</td>
                 </tr>

@@ -154,7 +154,7 @@ export class OperationsRepository {
     if (status === 'AVAILABLE') {
       // Also mark any open KOT tickets for this table as SETTLED so Chef KDS clears automatically!
       const openKots = this.db.prepare(
-        `SELECT id FROM kot_orders WHERE table_id = ? AND status NOT IN ('SETTLED', 'COMPLETED', 'CANCELLED')`
+        `SELECT id FROM kot_orders WHERE table_id = ? AND status NOT IN ('SETTLED', 'CANCELLED')`
       ).all(tableId) as any[];
       for (const k of openKots) {
         this.db.prepare(`UPDATE kot_orders SET status = 'SETTLED', updated_at = ? WHERE id = ?`).run(now, k.id);
@@ -187,7 +187,7 @@ export class OperationsRepository {
     const sid = this.resolveStoreId(storeId);
     const rows = this.db.prepare(`
       SELECT * FROM kot_orders
-      WHERE store_id = ? AND status NOT IN ('SETTLED', 'COMPLETED', 'CANCELLED')
+      WHERE store_id = ? AND status NOT IN ('SETTLED', 'COMPLETED', 'SERVED', 'CANCELLED')
       ORDER BY created_at ASC
     `).all(sid) as any[];
     return rows.map((r) => this.mapKotRow(r));
@@ -208,14 +208,50 @@ export class OperationsRepository {
     const row = this.db.prepare('SELECT * FROM kot_orders WHERE id = ?').get(orderId) as any;
     if (!row) throw new Error('KOT order not found.');
     const now = new Date().toISOString();
-    const items = JSON.parse(row.items_json || '[]').map((it: any) =>
-      status === 'READY_FOR_PICKUP' || status === 'READY' || status === 'COMPLETED'
-        ? { ...it, status: 'READY' }
-        : it
-    );
+    let existingMeta: any = {};
+    try {
+      if (row.delivery_info_json) existingMeta = JSON.parse(row.delivery_info_json);
+    } catch { /* ignore */ }
+
+    const normalizedNextItemStatus =
+      status === 'SERVED'
+        ? 'SERVED'
+        : status === 'READY_FOR_PICKUP' || status === 'READY' || status === 'COMPLETED'
+          ? 'READY'
+          : status === 'PREPARING'
+            ? 'PREPARING'
+            : null;
+
+    const items = JSON.parse(row.items_json || '[]').map((it: any) => {
+      if (status === 'SERVED') {
+        return { ...it, status: 'SERVED', servedAt: it.servedAt || now };
+      }
+      if (status === 'READY_FOR_PICKUP' || status === 'READY' || status === 'COMPLETED') {
+        return it.status === 'SERVED' ? it : { ...it, status: 'READY', readyAt: it.readyAt || now };
+      }
+      if (status === 'PREPARING') {
+        return it.status === 'SERVED' || it.status === 'READY' ? it : { ...it, status: 'PREPARING' };
+      }
+      return normalizedNextItemStatus ? { ...it, status: normalizedNextItemStatus } : it;
+    });
+
+    const updatedMeta = {
+      ...existingMeta,
+      ...(status === 'READY_FOR_PICKUP' || status === 'READY' ? { readyAt: now } : {}),
+      ...(status === 'SERVED' ? { servedAt: now } : {}),
+      ...(status === 'BILL_REQUESTED' ? { billRequestedAt: now } : {})
+    };
+
     this.db.prepare(`
-      UPDATE kot_orders SET status = ?, items_json = ?, updated_at = ? WHERE id = ?
-    `).run(status, JSON.stringify(items), now, orderId);
+      UPDATE kot_orders SET status = ?, items_json = ?, delivery_info_json = ?, updated_at = ? WHERE id = ?
+    `).run(status, JSON.stringify(items), JSON.stringify(updatedMeta), now, orderId);
+
+    // Keep table status synchronized when waiter requests bill
+    if (status === 'BILL_REQUESTED' && row.table_id) {
+      this.db.prepare(`UPDATE restaurant_tables SET status = 'BILLING', updated_at = ? WHERE id = ?`).run(now, row.table_id);
+      const updatedTbl = this.mapTableRow(this.db.prepare('SELECT * FROM restaurant_tables WHERE id = ?').get(row.table_id));
+      if (updatedTbl) this.enqueueOutbox('RESTAURANT_TABLE', row.table_id, 'UPSERT', updatedTbl, now);
+    }
 
     const updated = this.mapKotRow(this.db.prepare('SELECT * FROM kot_orders WHERE id = ?').get(orderId));
     this.enqueueOutbox('RESTAURANT_KOT', orderId, 'UPSERT', updated, now);
@@ -250,35 +286,52 @@ export class OperationsRepository {
     const now = new Date().toISOString();
     const tableNum = tbl?.number || dto.orderMode || 'COUNTER';
 
-    const kotItems = (dto.items || []).map((it: any, idx: number) => ({
-      id: it.id || `ki_${Date.now()}_${idx}`,
-      productId: it.productId,
-      name: it.name,
-      quantity: Number(it.quantity || 1),
-      unitPriceCents: Number(it.unitPriceCents || 0),
-      totalCents: Number(it.totalCents || Math.round(Number(it.quantity || 1) * Number(it.unitPriceCents || 0))),
-      notes: it.notes || '',
-      status: 'PENDING',
-      createdAt: now
-    }));
-
     const existingOpen = dto.tableId ? this.getTableOrder(dto.tableId) : null;
     const orderId = existingOpen?.id || `kot_${crypto.randomUUID().replace(/-/g, '').substring(0, 12)}`;
+    const prevItems: any[] = existingOpen?.items || [];
+
+    // Preserve already-cooked/served status on previously punched quantities; only mark newly added delta quantities as PENDING for the Chef!
+    const kotItems = (dto.items || []).map((it: any, idx: number) => {
+      const prevMatch = prevItems.find((pi) => pi.productId === it.productId && (pi.notes || '') === (it.notes || ''))
+        || prevItems.find((pi) => pi.productId === it.productId);
+      const nextQty = Number(it.quantity || 1);
+      const prevQty = prevMatch ? Number(prevMatch.quantity || 0) : 0;
+      const addedQty = Math.max(0, nextQty - prevQty);
+      const itemStatus =
+        !prevMatch || addedQty > 0
+          ? 'PENDING'
+          : (prevMatch.status || it.status || 'PENDING');
+
+      return {
+        id: it.id || prevMatch?.id || `ki_${Date.now()}_${idx}`,
+        productId: it.productId,
+        name: it.name,
+        quantity: nextQty,
+        newlyAddedQty: prevMatch && addedQty > 0 ? addedQty : undefined,
+        unitPriceCents: Number(it.unitPriceCents || 0),
+        totalCents: Number(it.totalCents || Math.round(nextQty * Number(it.unitPriceCents || 0))),
+        notes: it.notes || '',
+        status: itemStatus,
+        createdAt: prevMatch?.createdAt || now
+      };
+    });
+
     const deliveryMeta = {
       ...(dto.deliveryInfo || existingOpen?.deliveryInfo || {}),
-      ...(dto.notes ? { notes: dto.notes } : {})
+      ...(dto.notes !== undefined ? { notes: dto.notes } : {})
     };
 
     if (existingOpen) {
       this.db.prepare(`
         UPDATE kot_orders
         SET items_json = ?, status = 'SENT_TO_KITCHEN', waiter_id = COALESCE(?, waiter_id), waiter_name = COALESCE(?, waiter_name),
-            order_mode = COALESCE(?, order_mode), delivery_info_json = ?, updated_at = ?
+            guest_count = COALESCE(?, guest_count), order_mode = COALESCE(?, order_mode), delivery_info_json = ?, updated_at = ?
         WHERE id = ?
       `).run(
         JSON.stringify(kotItems),
         dto.waiterId || null,
         dto.waiterName || null,
+        dto.guestCount ? Number(dto.guestCount) : null,
         dto.orderMode || null,
         Object.keys(deliveryMeta).length > 0 ? JSON.stringify(deliveryMeta) : null,
         now,
@@ -306,11 +359,12 @@ export class OperationsRepository {
     }
 
     if (tbl) {
+      const nextTableStatus = tbl.status === 'BILLING' ? 'OCCUPIED' : 'OCCUPIED';
       this.db.prepare(`
         UPDATE restaurant_tables
-        SET status = 'OCCUPIED', active_order_id = ?, guest_count = ?, waiter_name = ?, seated_at = COALESCE(seated_at, ?), updated_at = ?
+        SET status = ?, active_order_id = ?, guest_count = COALESCE(?, guest_count, 1), waiter_name = COALESCE(?, waiter_name, 'Staff'), seated_at = COALESCE(seated_at, ?), updated_at = ?
         WHERE id = ?
-      `).run(orderId, Number(dto.guestCount || 1), dto.waiterName || 'Staff', now, now, dto.tableId);
+      `).run(nextTableStatus, orderId, dto.guestCount ? Number(dto.guestCount) : null, dto.waiterName || null, now, now, dto.tableId);
       const updatedTable = this.mapTableRow(this.db.prepare('SELECT * FROM restaurant_tables WHERE id = ?').get(dto.tableId));
       this.enqueueOutbox('RESTAURANT_TABLE', dto.tableId, 'UPSERT', updatedTable, now);
     }
@@ -420,7 +474,7 @@ export class OperationsRepository {
       this.enqueueOutbox('RESTAURANT_KOT', sourceOrder.id, 'UPSERT', finalOrder, now);
     }
 
-    this.updateTableStatus(sourceTableId, 'CLEANING');
+    this.updateTableStatus(sourceTableId, 'AVAILABLE');
     return finalOrder;
   }
 
@@ -444,37 +498,37 @@ export class OperationsRepository {
       notes: it.notes || undefined
     }));
 
-    const grossTotal = saleItems.reduce((s: number, it: any) => s + Math.round(it.quantity * it.unitPriceCents), 0);
-
-    // Compute exact payable including product tax rates if any
-    let exactPayable = 0;
-    for (const it of saleItems) {
-      const pRow = this.db.prepare(`
-        SELECT tr.rate_basis_points, tr.tax_type
-        FROM products p
-        LEFT JOIN tax_rates tr ON p.tax_rate_id = tr.id
-        WHERE p.id = ?
-      `).get(it.productId) as any;
-      const lineSub = Math.round(it.quantity * it.unitPriceCents);
-      if (pRow?.rate_basis_points && pRow.tax_type === 'TAX_EXCLUSIVE') {
-        exactPayable += lineSub + Math.round(lineSub * (pRow.rate_basis_points / 10000));
-      } else {
-        exactPayable += lineSub;
-      }
-    }
-    const payableCents = exactPayable || grossTotal;
-
     const saleResult = this.saleRepo.createSale({
       storeId: sid,
       registerId,
       sessionId: '',
       userId: uid,
       items: saleItems,
-      payments: [{ method: paymentMethod, amountCents: payableCents }],
+      payments: [{ method: paymentMethod, amountCents: 999999999 }], // Let CartEngine compute exact tax + service charges, then reconcile exact cash below
       orderMode: activeOrder.orderMode || 'DINE_IN',
       deliveryInfo: activeOrder.deliveryInfo,
-      notes: `Table ${activeOrder.tableNumber} Settlement (${activeOrder.id})`
+      tableId: activeOrder.tableId,
+      tableNumber: activeOrder.tableNumber,
+      waiterId: activeOrder.waiterId || undefined,
+      waiterName: activeOrder.waiterName || undefined,
+      kotOrderId: activeOrder.id,
+      notes: [
+        `Dine-In ${activeOrder.tableNumber}`,
+        activeOrder.waiterName ? `Waiter: ${activeOrder.waiterName}` : '',
+        activeOrder.notes || ''
+      ]
+        .filter(Boolean)
+        .join(' | ')
     });
+
+    // Normalize exact paid/change on direct quick settle so paidCents === totalCents and changeCents === 0
+    this.db.prepare(`UPDATE sales SET paid_cents = total_cents, change_cents = 0 WHERE id = ?`).run(saleResult.sale.id);
+    this.db.prepare(`UPDATE sale_payments SET amount_cents = ?, change_cents = 0 WHERE sale_id = ?`).run(
+      saleResult.sale.totalCents,
+      saleResult.sale.id
+    );
+    saleResult.sale.paidCents = saleResult.sale.totalCents;
+    saleResult.sale.changeCents = 0;
 
     this.db.prepare(`UPDATE kot_orders SET status = 'SETTLED', updated_at = ? WHERE id = ?`).run(now, activeOrder.id);
     const settledKot = this.mapKotRow(this.db.prepare('SELECT * FROM kot_orders WHERE id = ?').get(activeOrder.id));
@@ -487,13 +541,26 @@ export class OperationsRepository {
   private mapTableRow(r: any): any {
     if (!r) return null;
     let currentSubtotalCents = 0;
+    let activeKotStatus: string | undefined = undefined;
+    let activeWaiterId: string | undefined = undefined;
+    let activeKotNumber: string | undefined = undefined;
     if (r.active_order_id) {
-      const kotRow = this.db.prepare('SELECT items_json FROM kot_orders WHERE id = ?').get(r.active_order_id) as any;
-      if (kotRow?.items_json) {
-        try {
-          const parsed = JSON.parse(kotRow.items_json);
-          currentSubtotalCents = parsed.reduce((s: number, it: any) => s + (it.totalCents || Math.round(Number(it.quantity || 1) * Number(it.unitPriceCents || 0))), 0);
-        } catch { /* ignore */ }
+      const kotRow = this.db
+        .prepare('SELECT id, items_json, status, waiter_id FROM kot_orders WHERE id = ?')
+        .get(r.active_order_id) as any;
+      if (kotRow) {
+        activeKotStatus = kotRow.status === 'OPEN' ? 'SENT_TO_KITCHEN' : kotRow.status;
+        activeWaiterId = kotRow.waiter_id || undefined;
+        activeKotNumber = `#${String(kotRow.id || '').slice(-4).toUpperCase()}`;
+        if (kotRow.items_json) {
+          try {
+            const parsed = JSON.parse(kotRow.items_json);
+            currentSubtotalCents = parsed.reduce(
+              (s: number, it: any) => s + (it.totalCents || Math.round(Number(it.quantity || 1) * Number(it.unitPriceCents || 0))),
+              0
+            );
+          } catch { /* ignore */ }
+        }
       }
     }
     const occupiedSince = r.seated_at
@@ -509,6 +576,9 @@ export class OperationsRepository {
       seats: r.capacity,
       status: r.status,
       activeOrderId: r.active_order_id || undefined,
+      activeKotNumber,
+      activeKotStatus,
+      activeWaiterId,
       guestCount: r.guest_count || undefined,
       waiterName: r.waiter_name || undefined,
       activeWaiterName: r.waiter_name || undefined,
@@ -547,6 +617,9 @@ export class OperationsRepository {
       status: r.status === 'OPEN' ? 'SENT_TO_KITCHEN' : r.status,
       items,
       notes: deliveryInfo?.notes || '',
+      readyAt: deliveryInfo?.readyAt || undefined,
+      servedAt: deliveryInfo?.servedAt || undefined,
+      billRequestedAt: deliveryInfo?.billRequestedAt || undefined,
       subtotalCents,
       deliveryInfo,
       createdAt: r.created_at,

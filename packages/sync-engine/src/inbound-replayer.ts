@@ -1257,15 +1257,29 @@ export class InboundReplayer {
       : (typeof sale.charges_json === 'string' ? sale.charges_json : '[]');
     const originTerminalId = sale.originTerminalId || sale.origin_terminal_id || envelope.originTerminalId || registerId;
     const createdOffline = Boolean(sale.createdOffline ?? sale.created_offline);
+    const orderMode = sale.orderMode || sale.order_mode || (sale.tableId || sale.tableNumber ? 'DINE_IN' : 'WALK_IN');
+    const rawDeliv = typeof sale.delivery_info_json === 'string'
+      ? (() => { try { return JSON.parse(sale.delivery_info_json); } catch { return null; } })()
+      : (sale.deliveryInfo || null);
+    const mergedDeliv = (rawDeliv || sale.tableId || sale.tableNumber || sale.waiterId || sale.waiterName || sale.kotOrderId)
+      ? JSON.stringify({
+          ...(rawDeliv && typeof rawDeliv === 'object' ? rawDeliv : {}),
+          ...(sale.tableId ? { tableId: sale.tableId } : {}),
+          ...(sale.tableNumber ? { tableNumber: sale.tableNumber } : {}),
+          ...(sale.waiterId ? { waiterId: sale.waiterId } : {}),
+          ...(sale.waiterName ? { waiterName: sale.waiterName } : {}),
+          ...(sale.kotOrderId ? { kotOrderId: sale.kotOrderId } : {})
+        })
+      : null;
 
     // 1. Insert Sales Header
     this.db.prepare(`
       INSERT INTO sales (
         id, invoice_number, store_id, register_id, session_id, user_id, customer_id,
-        status, subtotal_cents, discount_cents, tax_cents, pos_charges_cents, charges_json, total_cents,
+        status, order_mode, delivery_info_json, subtotal_cents, discount_cents, tax_cents, pos_charges_cents, charges_json, total_cents,
         rounded_cents, paid_cents, change_cents, notes, items_count, origin_terminal_id, created_offline,
         sync_status, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SYNCED', ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SYNCED', ?, ?)
     `).run(
       saleId,
       invoiceNumber,
@@ -1275,6 +1289,8 @@ export class InboundReplayer {
       userId,
       customerId,
       sale.status || 'COMPLETED',
+      orderMode,
+      mergedDeliv,
       sale.subtotalCents ?? sale.subtotal_cents ?? totalCents,
       sale.discountCents ?? sale.discount_cents ?? 0,
       sale.taxCents ?? sale.tax_cents ?? 0,
@@ -1999,11 +2015,19 @@ export class InboundReplayer {
     if (existing && this.isStaleUpdate('RESTAURANT_TABLE', id, envelope, existing.updated_at)) return;
 
     const storeId = tb.storeId || tb.store_id || envelope.originStoreId || 'store_default';
+    const floorId = tb.floorId || tb.floor_id || 'floor_default';
+    this.ensureStoreExists(storeId, envelope.licenseId || '', storeId);
+    this.db.prepare(`
+      INSERT OR IGNORE INTO restaurant_floors (id, store_id, name, sort_order, is_active, created_at, updated_at)
+      VALUES (?, ?, 'Main Dining Hall', 0, 1, ?, ?)
+    `).run(floorId, storeId, now, now);
+
     this.db.prepare(`
       INSERT INTO restaurant_tables (
         id, store_id, floor_id, number, capacity, status, active_order_id, guest_count, waiter_name, seated_at, merged_with_table_id, is_active, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
+        floor_id = excluded.floor_id,
         number = excluded.number,
         capacity = excluded.capacity,
         status = excluded.status,
@@ -2017,13 +2041,13 @@ export class InboundReplayer {
     `).run(
       id,
       storeId,
-      tb.floorId || tb.floor_id || 'floor_default',
-      tb.number || 'T-01',
-      tb.capacity || 4,
+      floorId,
+      tb.number || tb.tableNumber || 'T-01',
+      tb.capacity || tb.seats || 4,
       tb.status || 'AVAILABLE',
       tb.activeOrderId ?? tb.active_order_id ?? null,
       tb.guestCount ?? tb.guest_count ?? null,
-      tb.waiterName ?? tb.waiter_name ?? null,
+      tb.waiterName ?? tb.activeWaiterName ?? tb.waiter_name ?? null,
       tb.seatedAt ?? tb.seated_at ?? null,
       tb.mergedWithTableId ?? tb.merged_with_table_id ?? null,
       tb.createdAt || tb.created_at || now,
@@ -2051,16 +2075,19 @@ export class InboundReplayer {
         table_id = excluded.table_id,
         table_number = excluded.table_number,
         order_mode = excluded.order_mode,
+        waiter_id = excluded.waiter_id,
+        waiter_name = excluded.waiter_name,
         guest_count = excluded.guest_count,
         status = excluded.status,
         items_json = excluded.items_json,
+        notes = excluded.notes,
         delivery_info_json = excluded.delivery_info_json,
         updated_at = excluded.updated_at
     `).run(
       id,
       storeId,
       kot.tableId || kot.table_id || 'tbl_counter',
-      kot.tableNumber || kot.table_number || 'T-01',
+      kot.tableNumber || kot.tableName || kot.table_number || 'T-01',
       kot.orderMode || kot.order_mode || 'DINE_IN',
       kot.waiterId ?? kot.waiter_id ?? null,
       kot.waiterName ?? kot.waiter_name ?? 'Staff',

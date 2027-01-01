@@ -2587,17 +2587,17 @@ export const POSBridge = {
   },
 
   restaurant: {
-    getFloors: async () => {
+    getFloors: async (storeId?: string) => {
       const win = window as any;
       if (win.billmateAPI?.restaurant?.getFloors) {
-        return win.billmateAPI.restaurant.getFloors();
+        return win.billmateAPI.restaurant.getFloors(storeId);
       }
       return [...getStoredFloors()];
     },
-    getTables: async (floorId?: string) => {
+    getTables: async (floorId?: string, storeId?: string) => {
       const win = window as any;
       if (win.billmateAPI?.restaurant?.getTables) {
-        return win.billmateAPI.restaurant.getTables(floorId);
+        return win.billmateAPI.restaurant.getTables(floorId, storeId);
       }
       const tables = getStoredTables();
       if (floorId) {
@@ -2662,47 +2662,75 @@ export const POSBridge = {
       if (tbl) {
         tbl.status = status;
         if (status === 'AVAILABLE') {
+          const kotOrders = getStoredKOTOrders();
+          let changed = false;
+          for (const k of kotOrders) {
+            if (k.tableId === tableId && !['SETTLED', 'COMPLETED', 'CANCELLED'].includes(k.status)) {
+              k.status = 'SETTLED';
+              changed = true;
+            }
+          }
+          if (changed) saveStoredKOTOrders(kotOrders);
           tbl.activeOrderId = null;
           tbl.activeWaiterName = null;
+          tbl.activeWaiterId = null;
+          tbl.activeKotStatus = null;
+          tbl.activeKotNumber = null;
           tbl.currentSubtotalCents = 0;
+          tbl.occupiedSince = undefined;
         }
         saveStoredTables(tables);
       }
       return { success: true, table: tbl };
     },
-    createKOT: async (dto: { tableId: string; waiterId?: string; waiterName?: string; items: any[]; notes?: string }) => {
+    createKOT: async (dto: { tableId: string; waiterId?: string; waiterName?: string; guestCount?: number; items: any[]; notes?: string }) => {
       const win = window as any;
       if (win.billmateAPI?.restaurant?.createKOT) {
         return win.billmateAPI.restaurant.createKOT(dto);
       }
       const tables = getStoredTables();
       const tbl = tables.find((t) => t.id === dto.tableId);
-      const kotNumber = `#${Math.floor(1000 + Math.random() * 9000)}`;
+      const kotOrders = getStoredKOTOrders();
+      const existingOrder = tbl?.activeOrderId ? kotOrders.find((o) => o.id === tbl.activeOrderId) : null;
       const subtotalCents = dto.items.reduce((s, it) => s + (it.totalCents || it.unitPriceCents * it.quantity), 0);
 
-      const kotOrder = {
-        id: `order_kot_${Date.now()}`,
-        kotNumber,
-        tableId: dto.tableId,
-        tableName: tbl?.tableNumber || 'Table',
-        waiterId: dto.waiterId || '',
-        waiterName: dto.waiterName || 'Staff',
-        items: dto.items,
-        notes: dto.notes,
-        status: 'SENT_TO_KITCHEN',
-        subtotalCents,
-        createdAt: new Date().toISOString()
-      };
-
-      const kotOrders = getStoredKOTOrders();
-      kotOrders.push(kotOrder);
+      let kotOrder: any;
+      if (existingOrder && !['SETTLED', 'COMPLETED', 'CANCELLED'].includes(existingOrder.status)) {
+        existingOrder.items = dto.items;
+        existingOrder.subtotalCents = subtotalCents;
+        existingOrder.status = 'SENT_TO_KITCHEN';
+        if (dto.notes) existingOrder.notes = dto.notes;
+        if (dto.guestCount) existingOrder.guestCount = dto.guestCount;
+        kotOrder = existingOrder;
+      } else {
+        const kotNumber = `#${Math.floor(1000 + Math.random() * 9000)}`;
+        kotOrder = {
+          id: `order_kot_${Date.now()}`,
+          kotNumber,
+          tableId: dto.tableId,
+          tableName: tbl?.tableNumber || 'Table',
+          waiterId: dto.waiterId || '',
+          waiterName: dto.waiterName || 'Staff',
+          guestCount: dto.guestCount || 2,
+          items: dto.items,
+          notes: dto.notes,
+          status: 'SENT_TO_KITCHEN',
+          subtotalCents,
+          createdAt: new Date().toISOString()
+        };
+        kotOrders.push(kotOrder);
+      }
       saveStoredKOTOrders(kotOrders);
 
       if (tbl) {
         tbl.status = 'OCCUPIED';
         tbl.activeOrderId = kotOrder.id;
+        tbl.activeWaiterId = kotOrder.waiterId;
         tbl.activeWaiterName = kotOrder.waiterName;
-        tbl.currentSubtotalCents = (tbl.currentSubtotalCents || 0) + subtotalCents;
+        tbl.activeKotNumber = kotOrder.kotNumber;
+        tbl.activeKotStatus = kotOrder.status;
+        tbl.guestCount = kotOrder.guestCount || 2;
+        tbl.currentSubtotalCents = subtotalCents;
         tbl.occupiedSince = tbl.occupiedSince || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         saveStoredTables(tables);
       }
@@ -2782,7 +2810,7 @@ export const POSBridge = {
         return win.billmateAPI.restaurant.getKOTQueue();
       }
       const kotOrders = getStoredKOTOrders();
-      return kotOrders.filter((k) => k.status === 'SENT_TO_KITCHEN' || k.status === 'PREPARING');
+      return kotOrders.filter((k) => k.status === 'SENT_TO_KITCHEN' || k.status === 'PREPARING' || k.status === 'READY_FOR_PICKUP');
     },
     getKOTHistory: async () => {
       const win = window as any;
@@ -2801,6 +2829,13 @@ export const POSBridge = {
       if (order) {
         order.status = status;
         saveStoredKOTOrders(kotOrders);
+        const tables = getStoredTables();
+        const tbl = tables.find((t) => t.id === order.tableId || t.activeOrderId === orderId);
+        if (tbl) {
+          tbl.activeKotStatus = status;
+          if (status === 'BILL_REQUESTED') tbl.status = 'BILLING';
+          saveStoredTables(tables);
+        }
       }
       return { success: true, order };
     }

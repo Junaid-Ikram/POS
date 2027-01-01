@@ -1669,7 +1669,7 @@ ipcMain.handle('pos:activateLicense', async (event: IpcMainInvokeEvent, activati
         deviceId: localDevice.deviceId,
         deviceName: deviceName || localDevice.hostname,
         platform: localDevice.platform,
-        appVersion: app.getVersion() || '1.0.2'
+        appVersion: app.getVersion() || '1.0.3'
       }),
       signal: AbortSignal.timeout(7000)
     });
@@ -1984,6 +1984,55 @@ ipcMain.handle('pos:onboarding:complete', async (event: IpcMainInvokeEvent, payl
         INSERT OR IGNORE INTO categories (id, store_id, name, code, description, sort_order, is_active, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?)
       `).run(catId, storeId, cat.name, `${cat.code}_${storeId.slice(-6)}`, cat.desc, now, now);
+    }
+
+    // 4b. Seed Default Restaurant Dining Floors & Tables on brand-new RESTAURANT onboarding so Waiters/Cashiers can seat guests immediately
+    if (payload.vertical === 'RESTAURANT' || businessType === 'restaurant') {
+      const existingFloorCount = (db.prepare('SELECT COUNT(*) as cnt FROM restaurant_floors WHERE store_id = ?').get(storeId) as any)?.cnt || 0;
+      if (existingFloorCount === 0) {
+        const defaultFloors = [
+          {
+            id: `flr_main_${storeId.slice(-6)}`,
+            name: 'Main Dining Hall',
+            sortOrder: 0,
+            tables: [
+              { num: 'Table 01', cap: 4 },
+              { num: 'Table 02', cap: 4 },
+              { num: 'Table 03', cap: 2 },
+              { num: 'Table 04', cap: 6 },
+              { num: 'Table 05', cap: 4 },
+              { num: 'Table 06', cap: 8 }
+            ]
+          },
+          {
+            id: `flr_family_${storeId.slice(-6)}`,
+            name: 'Family & VIP Hall',
+            sortOrder: 1,
+            tables: [
+              { num: 'Family 01', cap: 6 },
+              { num: 'Family 02', cap: 8 },
+              { num: 'VIP 01', cap: 10 }
+            ]
+          }
+        ];
+
+        for (const fl of defaultFloors) {
+          db.prepare(`
+            INSERT OR IGNORE INTO restaurant_floors (id, store_id, name, sort_order, is_active, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 1, ?, ?)
+          `).run(fl.id, storeId, fl.name, fl.sortOrder, now, now);
+
+          for (let ti = 0; ti < fl.tables.length; ti++) {
+            const tb = fl.tables[ti];
+            const tbId = `tbl_${fl.sortOrder + 1}_${ti + 1}_${storeId.slice(-6)}`;
+            db.prepare(`
+              INSERT OR IGNORE INTO restaurant_tables (
+                id, store_id, floor_id, number, capacity, status, active_order_id, guest_count, waiter_name, seated_at, is_active, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, 'AVAILABLE', NULL, NULL, NULL, NULL, 1, ?, ?)
+            `).run(tbId, storeId, fl.id, tb.num, tb.cap, now, now);
+          }
+        }
+      }
     }
 
     // 5. Create Administrator Account scoped to license
