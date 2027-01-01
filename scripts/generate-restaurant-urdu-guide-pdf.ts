@@ -7,8 +7,6 @@ const SHOTS_DIR = path.join(ROOT_DIR, 'docs', '_guide_assets', 'screenshots');
 const LOGO_PATH = path.join(ROOT_DIR, 'apps', 'desktop-pos', 'build', 'icon.png');
 const OUT_HTML = path.join(ROOT_DIR, 'docs', '_guide_assets', 'restaurant_urdu_guide.html');
 const OUT_PDF = path.join(ROOT_DIR, 'docs', 'BillMate_POS_Restaurant_Urdu_User_Guide.pdf');
-const PREVIEW_DIR = path.join(ROOT_DIR, 'docs', '_guide_assets', 'pdf_page_previews');
-fs.mkdirSync(PREVIEW_DIR, { recursive: true });
 
 const BROWSER_CANDIDATES = [
   'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
@@ -39,157 +37,296 @@ const CHECK_DARK_SVG = `<svg class="chk" viewBox="0 0 24 24" fill="none"><circle
 
 interface FeatureSpread {
   pageNum: number;
-  badge?: string;
-  badgeColor?: 'indigo' | 'emerald' | 'amber' | 'cyan';
+  badge: string;
+  badgeColor: 'indigo' | 'emerald' | 'amber' | 'cyan' | 'rose';
   titleUr: string;
   subtitleUr: string;
   bulletsUr: string[];
-  clickHintUr?: string;
+  clickHintUr: string;
   primaryShot: string;
   secondaryShot?: string;
 }
 
-const FEATURE_PAGES: FeatureSpread[] = [
-  {
-    pageNum: 3,
-    badge: 'مرحلہ 1 • اسٹاف لاگ اِن (PIN Sign-In)',
-    badgeColor: 'indigo',
-    titleUr: 'اپنی آئی ڈی منتخب کریں اور PIN درج کریں',
-    subtitleUr: 'ہر ملازم کا اپنا رول ہوتا ہے — لاگ اِن کرتے ہی سسٹم خودکار درست اسکرین کھول دیتا ہے۔',
-    bulletsUr: [
-      '<span class="ltr">OPERATOR PROFILE</span> ڈراپ ڈاؤن پر کلک کر کے اپنا نام منتخب کریں (کیشیئر، ویٹر یا شیف)',
-      'اسکرین پر موجود ہندسوں یا کی بورڈ سے اپنا 4 ہندسوں کا سیکیورٹی <span class="ltr">PIN</span> ٹائپ کریں',
-      'نیچے نیلے بٹن <span class="ltr">Sign In</span> پر کلک کریں',
-      'کیشیئر سیدھا بلنگ کاؤنٹر پر، ویٹر ٹیبل فلور پر اور شیف کچن اسکرین (<span class="ltr">KDS</span>) پر پہنچ جاتا ہے'
-    ],
-    clickHintUr: 'کہاں کلک کریں: Operator Profile ← 4-Digit PIN ← Sign In بٹن',
-    primaryShot: '01_pin_login_roles.png'
-  },
+const ALL_SPREADS: FeatureSpread[] = [
+  // ===========================================================================
+  // PART 1: STAFF ROLES & LOGIN + FULL ADMIN BACK-OFFICE CONSOLE (FIRST!)
+  // ===========================================================================
   {
     pageNum: 4,
-    badge: 'ٹیک اوے (Takeaway) • مرحلہ 1',
+    badge: 'حصہ اول: اسٹاف اکاؤنٹس اور لاگ اِن • صفحہ 1',
     badgeColor: 'indigo',
-    titleUr: 'ٹیک اوے آرڈر: براہِ راست کیشیئر آئی ڈی سے',
-    subtitleUr: 'پارسل یا ٹیک اوے گاہک کے لیے کسی ٹیبل یا ویٹر کی ضرورت نہیں — کیشیئر خود بل بناتا ہے۔',
+    titleUr: 'ٹرمینل سائن اِن: ہر ملازم اپنی آئی ڈی اور PIN سے داخل ہو',
+    subtitleUr: 'ریسٹورنٹ کے ہر ملازم کا الگ پروفائل اور 4 ہندسوں کا PIN ہوتا ہے جو اسے خودکار متعلقہ اسکرین پر لے جاتا ہے۔',
     bulletsUr: [
-      'کیشیئر اپنی آئی ڈی سے لاگ اِن کرے تو دائیں جانب <span class="ltr">Current Sale</span> کے نیچے <span class="ltr">TAKEAWAY</span> بٹن پہلے سے منتخب ہوتا ہے',
-      'بائیں جانب مینو کارڈز پر کلک کریں یا بارکوڈ اسکین کریں — کھانے فوری بل میں شامل ہو جائیں گے',
-      'مقدار کم یا زیادہ کرنے کے لیے آئٹم کے سامنے <span class="ltr">+</span> یا <span class="ltr">-</span> پر کلک کریں',
-      'آرڈر مکمل ہونے پر نیچے دائیں کونے میں بڑے نیلے بٹن <span class="ltr">PAY</span> پر کلک کریں'
+      '<span class="ltr">OPERATOR PROFILE</span> ڈراپ ڈاؤن پر کلک کر کے اپنا اکاؤنٹ منتخب کریں (<span class="ltr">Admin</span>، <span class="ltr">Manager</span>، <span class="ltr">Cashier</span>، <span class="ltr">Waiter</span> یا <span class="ltr">Chef</span>)',
+      'نمبر پیڈ یا کی بورڈ سے اپنا 4 ہندسوں کا خفیہ <span class="ltr">PIN</span> درج کریں اور <span class="ltr">Sign In</span> پر کلک کریں',
+      'ایڈمن یا مینیجر لاگ اِن کرے تو <span class="ltr">Admin Console</span> کھلتا ہے؛ ویٹر لاگ اِن کرے تو صرف <span class="ltr">Floor &amp; Table KOT</span> کھلتا ہے',
+      'شیف لاگ اِن کرے تو سیدھا <span class="ltr">Kitchen Display (KDS)</span> کھلتا ہے، اور کیشیئر سیدھا <span class="ltr">Billing Register</span> پر پہنچتا ہے'
     ],
-    clickHintUr: 'کہاں کلک کریں: TAKEAWAY بٹن ← کھانے کے کارڈز (+) ← نیچے دائیں PAY بٹن',
-    primaryShot: '02_takeaway_cashier_register.png'
+    clickHintUr: 'کہاں کلک کریں: Operator Profile منتخب کریں ← 4 ہندسوں کا PIN دبائیں ← Sign In بٹن',
+    primaryShot: '01_pin_login_all_roles.png'
   },
   {
     pageNum: 5,
-    badge: 'ٹیک اوے (Takeaway) • مرحلہ 2',
-    badgeColor: 'emerald',
-    titleUr: 'نقد یا کارڈ وصولی اور ٹیک اوے رسید پرنٹ',
-    subtitleUr: 'گاہک سے ملنے والی رقم درج کریں؛ سسٹم بقایا رقم (Change) خودکار نکال کر رسید پرنٹ کر دے گا۔',
+    badge: 'ایڈمن کنسول (Admin Hub) • ڈیش بورڈ',
+    badgeColor: 'indigo',
+    titleUr: 'ایڈمن کنسول: پورے ریسٹورنٹ کی سیلز اور منافع ایک نظر میں',
+    subtitleUr: 'مالک (Admin / Owner) لاگ اِن کرتے ہی آج کی کل فروخت، خالص منافع، سب سے زیادہ بکنے والے کھانے اور حالیہ بل دیکھتا ہے۔',
     bulletsUr: [
-      'ادائیگی کا طریقہ منتخب کریں: <span class="ltr">Cash (PKR)</span>، <span class="ltr">1Link / Card</span>، <span class="ltr">JazzCash</span>، <span class="ltr">Easypaisa</span> یا <span class="ltr">Raast</span>',
-      'گاہک نے جتنے روپے دیے وہ درج کریں (یا <span class="ltr">2,000 / 5,000</span> کے کوئیک بٹن دبائیں) — سبز باکس میں واپس کرنے والا بقایا صاف نظر آئے گا',
-      '<span class="ltr">Complete Sale</span> پر کلک کریں؛ رسید پر واضح طور پر <span class="ltr">TAKEAWAY</span> اور کیشیئر کا نام چھپے گا',
-      '<span class="ltr">Print Receipt</span> سے پرنٹ نکالیں اور اگلے گاہک کے لیے <span class="ltr">Next Transaction</span> دبائیں'
+      'اوپر چار کارڈز میں <span class="ltr">TOTAL SALES</span>، کل بلز (<span class="ltr">TRANSACTIONS</span>)، اوسط بل اور خالص منافع (<span class="ltr">NET PROFIT</span>) نظر آتا ہے',
+      '<span class="ltr">Sales Performance</span> گراف میں <span class="ltr">1D / 7D / 30D</span> پر کلک کر کے مصروف اوقات کا موازنہ کریں اور <span class="ltr">Top Products</span> میں مقبول ڈشز دیکھیں',
+      'اوپر برانچ سلیکٹر اور <span class="ltr">+ Add Outlet</span> سے ایک سے زیادہ برانچز کا حساب الگ الگ دیکھیں',
+      'اگر ایڈمن خود بل کاٹنا چاہے تو بائیں کونے میں نیلے بٹن <span class="ltr">+ New Transaction</span> پر کلک کر کے کیشیئر رجسٹر کھول سکتا ہے'
     ],
-    clickHintUr: 'کہاں کلک کریں: رقم منتخب کریں ← Complete Sale ← Print Receipt',
-    primaryShot: '03_takeaway_payment_modal.png',
-    secondaryShot: '04_takeaway_receipt.png'
+    clickHintUr: 'ایڈمن کہاں کلک کرے: بائیں مینو میں Overview ← گراف فلٹرز (1D/7D/30D) ← + New Transaction',
+    primaryShot: '02_admin_overview_dashboard.png'
   },
   {
     pageNum: 6,
-    badge: 'ڈائن اِن (Dine-In) • مرحلہ 1 (ویٹر)',
-    badgeColor: 'cyan',
-    titleUr: 'ویٹر کا ٹیبل منتخب کرنا اور کھانے شامل کرنا',
-    subtitleUr: 'مہمان جس میز پر بیٹھیں، ویٹر اپنی اسکرین پر اسی ٹیبل پر کلک کر کے آرڈر لیتا ہے۔',
+    badge: 'ایڈمن کنسول • اسٹاف اکاؤنٹس اور رولز کی اقسام',
+    badgeColor: 'indigo',
+    titleUr: 'مختلف اسٹاف اکاؤنٹس بنانا اور کسٹم اختیارات (RBAC)',
+    subtitleUr: 'ایڈمن ہر ملازم کو صرف اتنا اختیار دیتا ہے جتنا اس کے کام کے لیے ضروری ہے تاکہ حساب کتاب محفوظ رہے۔',
     bulletsUr: [
-      'سب سے اوپر ہال منتخب کریں (<span class="ltr">Main Dining Hall</span> یا <span class="ltr">Family &amp; Rooftop VIP</span>) اور خالی سبز <span class="ltr">AVAILABLE</span> ٹیبل (مثلاً <span class="ltr">Table 04</span>) پر کلک کریں',
-      'دائیں پینل میں مہمانوں کی تعداد درج کریں اور کیٹیگری یا سرچ سے کھانوں کے بٹن (<span class="ltr">+ Item</span>) پر کلک کریں',
-      'اگر گاہک کوئی خاص فرمائش کرے (جیسے کم مرچ یا دیسی گھی) تو ہر کھانے کے نیچے نوٹ لکھ دیں',
-      'آرڈر چیک کر کے نیچے نیلے بٹن <span class="ltr">Send to Kitchen</span> پر کلک کریں'
+      'بائیں مینو میں <span class="ltr">Staff Accounts</span> پر کلک کریں اور نیا اکاؤنٹ بنانے کے لیے <span class="ltr">+ Add Staff Member</span> دبائیں',
+      'نام، یوزر نیم اور 4 ہندسوں کا <span class="ltr">PIN</span> لکھیں اور <span class="ltr">STAFF ROLE</span> میں سے رول چنیں: <span class="ltr">Admin</span>، <span class="ltr">Manager</span>، <span class="ltr">Cashier</span>، <span class="ltr">Waiter</span>، <span class="ltr">Chef / Kitchen</span>',
+      'اگر کوئی خاص رول بنانا ہو (مثلاً فلور سپروائزر یا باریستا) تو <span class="ltr">+ Custom Role</span> پر کلک کر کے اپنی مرضی کی پرمیشنز ٹک کریں',
+      'کسی ملازم کا پن بھول جائے تو اس کے نام کے آگے <span class="ltr">Reset PIN</span> پر کلک کر کے فوری نیا پن لگائیں'
     ],
-    clickHintUr: 'کہاں کلک کریں: Table کارڈ ← دائیں جانب (+ Menu Items) ← Send to Kitchen',
-    primaryShot: '05_waiter_table_order_punch.png'
+    clickHintUr: 'ایڈمن کہاں کلک کرے: Staff Accounts ← + Add Staff Member یا + Custom Role ← Create Account',
+    primaryShot: '03_admin_staff_accounts_list.png',
+    secondaryShot: '04_admin_add_staff_roles_modal.png'
   },
   {
     pageNum: 7,
-    badge: 'ڈائن اِن (Dine-In) • مرحلہ 2 (کچن اور شیف)',
-    badgeColor: 'amber',
-    titleUr: 'کچن آرڈر ٹکٹ (KOT) اور شیف کی کچن اسکرین',
-    subtitleUr: 'ویٹر کے کلک کرتے ہی آرڈر فوری طور پر کچن میں شیف کی اسکرین پر گھنٹی کے ساتھ نمودار ہو جاتا ہے۔',
+    badge: 'ایڈمن کنسول • کسٹم رولز اور ڈائننگ ہالز و ٹیبلز کی سیٹنگ',
+    badgeColor: 'cyan',
+    titleUr: 'ڈائننگ ہالز (Floors) اور میزوں (Tables) کی ترتیب',
+    subtitleUr: 'ریسٹورنٹ میں جتنے ہال، فیملی روم یا روف ٹاپ اور میزیں ہیں، ایڈمن انہیں یہاں سے شامل یا تبدیل کرتا ہے۔',
     bulletsUr: [
-      'ویٹر کے پاس <span class="ltr">KOT</span> پرچی کھلتی ہے جسے چاہے تو <span class="ltr">Print KOT</span> سے پرنٹ کرے یا <span class="ltr">Done</span> دبا دے',
-      'شیف کی <span class="ltr">Kitchen Display System (KDS)</span> اسکرین پر ٹیبل نمبر، ویٹر کا نام، کھانے کی مقدار اور خصوصی ہدایات سرخ کارڈ میں نظر آتی ہیں',
-      'کھانا پکانا شروع کرتے وقت شیف نارنجی بٹن <span class="ltr">Start Cooking</span> پر کلک کرتا ہے',
-      'ٹیبل پر بیٹھے مہمان اگر بعد میں مزید روٹی یا ڈرنک منگوائیں تو شیف کو <span class="ltr">+NEW</span> کے نشان کے ساتھ نظر آتا ہے'
+      'بائیں مینو میں <span class="ltr">Restaurant Floor</span> پر کلک کریں',
+      '<span class="ltr">Floors &amp; Dining Areas</span> ٹیب میں <span class="ltr">+ Add Floor Section</span> سے نئے ہال بنائیں (مثلاً مین ہال، فیملی ہال، آؤٹ ڈور لان)',
+      '<span class="ltr">Tables &amp; Seating</span> ٹیب میں <span class="ltr">+ Add Dining Table</span> پر کلک کر کے ٹیبل کا نام (<span class="ltr">Table 01</span>، <span class="ltr">Family VIP 01</span>) اور کرسیوں کی تعداد درج کریں',
+      'یہیں سے ایڈمن <span class="ltr">Live Kitchen Queue</span> اور <span class="ltr">KOT Audit History</span> میں کچن کے تمام پرانے اور چلتے ٹکٹ بھی چیک کر سکتا ہے'
     ],
-    clickHintUr: 'شیف کہاں کلک کرے: نئے KOT کارڈ پر Start Cooking بٹن دبائیں',
-    primaryShot: '07_chef_kds_new_order.png',
-    secondaryShot: '06_waiter_kot_dispatched.png'
+    clickHintUr: 'ایڈمن کہاں کلک کرے: Restaurant Floor ← Floors & Dining Areas / Tables & Seating ← + Add Dining Table',
+    primaryShot: '06_admin_restaurant_tables_setup.png',
+    secondaryShot: '05_admin_custom_role_permissions.png'
   },
   {
     pageNum: 8,
-    badge: 'ڈائن اِن (Dine-In) • مرحلہ 3 (شیف سے مخصوص ویٹر کو اطلاع)',
-    badgeColor: 'emerald',
-    titleUr: 'کھانا تیار ہونے پر صرف متعلقہ ویٹر کو الرٹ',
-    subtitleUr: 'شیف جیسے ہی کھانا تیار مارک کرتا ہے، صرف اسی ویٹر کو نوٹیفکیشن اور گھنٹی بجتی ہے جس نے آرڈر بھیجا تھا۔',
+    badge: 'ایڈمن کنسول • مینو کیٹیگریز، کھانے اور ایکسل امپورٹ',
+    badgeColor: 'indigo',
+    titleUr: 'ریسٹورنٹ مینو، قیمتیں، بارکوڈ اسٹیکرز اور بلک امپورٹ',
+    subtitleUr: 'کڑاہی، باربی کیو، بریانی، تندور اور مشروبات سمیت تمام کھانے اور ان کی لاگت و فروخت کی قیمت یہاں درج کریں۔',
     bulletsUr: [
-      'کھانا پک جانے پر شیف سبز بٹن <span class="ltr">Mark Cooked — Notify Bilal (Waiter)</span> پر کلک کرتا ہے',
-      'دوسرے ویٹرز کو پریشان کیے بغیر، صرف آرڈر بھیجنے والے ویٹر کی اسکرین کے اوپر سبز الرٹ بینر آ جاتا ہے اور ٹیبل سبز بارڈر سے چمکتا ہے',
-      'ویٹر کچن سے کھانا اٹھا کر میز پر پیش کرتا ہے اور الرٹ بینر یا دائیں پینل میں <span class="ltr">Mark Food Served</span> پر کلک کرتا ہے',
-      '<span class="ltr">Mark Food Served</span> دباتے ہی وہ ٹکٹ شیف کی کچن اسکرین سے ہٹ جاتا ہے اور ٹیبل پر <span class="ltr">FOOD SERVED</span> لکھا آ جاتا ہے'
+      'بائیں مینو میں <span class="ltr">Products &amp; Catalog</span> پر کلک کریں اور نیا کھانا شامل کرنے کے لیے <span class="ltr">+ Add Product</span> دبائیں',
+      'کھانے کا انگریزی/اردو نام، کیٹیگری (<span class="ltr">+ New Category</span>)، لاگت (<span class="ltr">Cost Price</span>)، فروخت قیمت (<span class="ltr">Selling Price</span>) اور اسٹاک لکھ کر <span class="ltr">Save Product</span> دبائیں',
+      'پیک شدہ بوتلوں، سلاد یا بیکری آئٹمز کے لیے <span class="ltr">Auto-Generate</span> سے بارکوڈ بنائیں اور <span class="ltr">Print Stickers</span> سے لیبل پرنٹ کریں',
+      'سینکڑوں مینو آئٹمز ایک ساتھ ڈالنے کے لیے <span class="ltr">Import Excel/CSV</span> بٹن استعمال کریں'
     ],
-    clickHintUr: 'شیف: Mark Cooked Notify Waiter ← ویٹر: کھانا پیش کر کے Mark Food Served پر کلک کرے',
-    primaryShot: '09_waiter_specific_ready_alert.png',
-    secondaryShot: '08_chef_kds_mark_cooked_notify_waiter.png'
+    clickHintUr: 'ایڈمن کہاں کلک کرے: Products & Catalog ← + Add Product ← تفصیل درج کریں ← Save Product',
+    primaryShot: '08_admin_products_menu_catalog.png',
+    secondaryShot: '09_admin_add_menu_product_modal.png'
   },
   {
     pageNum: 9,
-    badge: 'ڈائن اِن (Dine-In) • مرحلہ 4 (ویٹر بل جنریٹ کرے)',
-    badgeColor: 'cyan',
-    titleUr: 'کھانا پیش ہونے کے بعد ویٹر کا ٹیبل بل بنانا',
-    subtitleUr: 'مہمان کھانا مکمل کر لیں تو ویٹر ایک کلک سے میز کا کچا بل (Guest Check) نکالتا ہے اور کیشیئر کو اطلاع بھیجتا ہے۔',
+    badge: 'ایڈمن کنسول • کچن اسٹاک، انوینٹری اور سپلائرز (Vendors & POs)',
+    badgeColor: 'amber',
+    titleUr: 'انوینٹری کنٹرول، سپلائرز کا کھاتہ اور خریداری (GRN)',
+    subtitleUr: 'گوشت، چاول، مصالحہ جات اور کولڈ ڈرنکس کے سپلائرز، پرچیز آرڈرز اور اسٹاک کی کمی بیشی کا مکمل حساب۔',
     bulletsUr: [
-      'ویٹر اس ٹیبل پر کلک کر کے دائیں جانب نیچے <span class="ltr">Generate Table Bill</span> بٹن پر کلک کرتا ہے',
-      'اسکرین پر ٹیبل کا مکمل بل (<span class="ltr">Table Bill / Guest Check</span>) بمعہ ٹیکس اور سروس چارجز کھل جاتا ہے جسے <span class="ltr">Print Table Bill</span> سے پرنٹ کر کے گاہک کی میز پر رکھا جا سکتا ہے',
-      'اس کلک کے ساتھ ہی ٹیبل کا اسٹیٹس <span class="ltr">BILL GENERATED</span> ہو جاتا ہے',
-      'اور کیشیئر کے مین بلنگ کاؤنٹر پر خودکار طور پر اس ٹیبل کے بل کی نوٹیفکیشن پٹی آ جاتی ہے'
+      'بائیں مینو میں <span class="ltr">Inventory &amp; Stock</span> کھولیں: ضائع یا کم ہونے والا اسٹاک <span class="ltr">Stock Adjustment</span> سے درست کریں اور <span class="ltr">Audit Stock Ledger</span> میں ہر تبدیلی کا ریکارڈ دیکھیں',
+      'اگر دو ٹرمینلز آف لائن ہونے کی وجہ سے اسٹاک میں فرق آئے تو <span class="ltr">Sync Conflicts &amp; Buffer</span> ٹیب میں ایڈمن اسے چیک کر کے حل کرتا ہے',
+      'بائیں مینو میں <span class="ltr">Vendors &amp; POs</span> پر کلک کر کے <span class="ltr">Suppliers &amp; Vendors</span> میں سپلائرز رجسٹر کریں',
+      '<span class="ltr">+ Create Purchase Order</span> سے آرڈر بنائیں اور مال آنے پر <span class="ltr">Receive GRN Stock</span> کلک کریں — اسٹاک خودکار جمع ہو جائے گا'
     ],
-    clickHintUr: 'ویٹر کہاں کلک کرے: ٹیبل منتخب کریں ← Generate Table Bill ← Print Table Bill',
-    primaryShot: '10_waiter_food_served_stage.png',
-    secondaryShot: '11_waiter_generate_table_bill.png'
+    clickHintUr: 'ایڈمن کہاں کلک کرے: Inventory & Stock (اسٹاک ایڈجسٹمنٹ) • Vendors & POs ← Receive GRN Stock',
+    primaryShot: '10_admin_inventory_stock_control.png',
+    secondaryShot: '11_admin_purchasing_vendors_pos.png'
   },
   {
     pageNum: 10,
-    badge: 'ڈائن اِن (Dine-In) • مرحلہ 5 (کیشیئر بل وصولی)',
+    badge: 'ایڈمن کنسول • کارپوریٹ کھاتہ اور نفع و نقصان رپورٹس (P&L)',
     badgeColor: 'emerald',
-    titleUr: 'کیشیئر کاؤنٹر پر ٹیبل کے بل کی ادائیگی',
-    subtitleUr: 'کیشیئر کو ٹیبل ڈھونڈنے کی ضرورت نہیں — اوپر نیلی پٹی میں ایک کلک سے پورا ٹیبل بل کھل جاتا ہے۔',
+    titleUr: 'کسٹمر کھاتہ (Udhaar) اور تفصیلی مالیاتی رپورٹس',
+    subtitleUr: 'کمپنیوں یا مستقل گاہکوں کے ادھار کھاتے سنبھالیں اور روزانہ یا ماہانہ آمدنی و منافع کی رپورٹس نکالیں۔',
     bulletsUr: [
-      'کیشیئر رجسٹر پر دائیں جانب اوپر <span class="ltr">WAITER GENERATED TABLE BILL</span> کے نیچے <span class="ltr">Pay Table 04</span> بٹن پر کلک کریں',
-      'ٹیبل کے تمام کھانے، ویٹر کا نام اور بل کی رقم خودکار لوڈ ہو کر پیمنٹ ونڈو کھل جائے گی',
-      'وصول شدہ نقد رقم یا کارڈ منتخب کریں اور <span class="ltr">Complete Sale</span> پر کلک کریں',
-      'پرنٹ ہونے والی پکی رسید پر <span class="ltr">DINE IN • TABLE 04</span>، ویٹر کا نام اور کیشیئر کا نام درج ہوتا ہے، اور ٹیبل نئے مہمانوں کے لیے خودکار <span class="ltr">AVAILABLE</span> ہو جاتا ہے'
+      '<span class="ltr">Customers &amp; Khata</span> میں مستقل یا کارپوریٹ گاہکوں کا نام، فون، شناختی کارڈ اور کریڈٹ لمٹ محفوظ کریں اور قسط/ادھار وصولی درج کریں',
+      '<span class="ltr">Reports &amp; P&amp;L</span> پر کلک کر کے کل آمدنی (<span class="ltr">Gross Revenue</span>)، دی گئی رعایت، ٹیکس، اسٹاک کی مالیت اور خالص منافع دیکھیں',
+      'نیچے <span class="ltr">Tender Method Breakdown</span> میں چیک کریں کہ آج نقد (<span class="ltr">Cash</span>)، کارڈ (<span class="ltr">1Link</span>) اور موبائل والٹس سے کتنی رقم آئی',
+      'اکاؤنٹنٹ کو بھیجنے کے لیے اوپر دائیں جانب <span class="ltr">Export CSV</span> بٹن دبا کر رپورٹ ایکسل فائل میں محفوظ کریں'
     ],
-    clickHintUr: 'کیشیئر کہاں کلک کرے: Pay Table XX بٹن ← رقم درج کریں ← Complete Sale',
-    primaryShot: '12_cashier_table_bill_notification.png',
-    secondaryShot: '14_dinein_final_receipt.png'
+    clickHintUr: 'ایڈمن کہاں کلک کرے: Customers & Khata (گاہک کھاتہ) • Reports & P&L ← Export CSV',
+    primaryShot: '13_admin_reports_pnl.png',
+    secondaryShot: '12_admin_customers_khata.png'
   },
   {
     pageNum: 11,
-    badge: 'سیلز ہسٹری اور ریکارڈ • مرحلہ 6',
+    badge: 'ایڈمن کنسول • ٹیکس، سروس چارجز اور ریسٹورنٹ بل ڈیزائنر',
     badgeColor: 'indigo',
-    titleUr: 'کیشیئر ہسٹری میں ٹیبل نمبر، ویٹر اور ٹیک اوے کا مکمل ریکارڈ',
-    subtitleUr: 'ہر بل کے سامنے صاف لکھا ہوتا ہے کہ یہ کس ٹیبل کا ڈائن اِن بل تھا یا ڈائریکٹ ٹیک اوے۔',
+    titleUr: 'کسٹم جی ایس ٹی ٹیکس، سروس چارجز اور رسید کا ڈیزائن',
+    subtitleUr: 'اپنے ریسٹورنٹ کا لوگو، ٹیکس ریٹ، ڈائن اِن سروس چارج یا پارسل پیکنگ فیس اور بل کا سائز اپنی مرضی سے سیٹ کریں۔',
     bulletsUr: [
-      'بائیں مینو میں <span class="ltr">History</span> (یا ایڈمن ہب میں <span class="ltr">Sales History</span>) پر کلک کریں',
-      'ڈائن اِن بلوں کے آگے سبز بیج <span class="ltr">DINE-IN • Table 04</span> اور نیچے ویٹر اور کیشیئر دونوں کا نام نظر آتا ہے',
-      'ٹیک اوے بلوں کے آگے نیلا بیج <span class="ltr">TAKEAWAY</span> اور کیشیئر کا نام درج ہوتا ہے',
-      'اوپر سرچ باکس میں صرف ٹیبل نمبر (جیسے <span class="ltr">Table 04</span>) یا ویٹر کا نام لکھ کر کسی بھی میز کے تمام بل فوری تلاش اور دوبارہ پرنٹ (<span class="ltr">Reprint</span>) کیے جا سکتے ہیں'
+      '<span class="ltr">Store Settings</span> ← <span class="ltr">Taxes &amp; POS Charges</span> میں جی ایس ٹی ٹیکس (مثلاً <span class="ltr">5%</span> یا <span class="ltr">16%</span>) اور خودکار چارجز (جیسے سروس چارج یا پیکنگ چارج) سیٹ کریں',
+      '<span class="ltr">Bill / Receipt Designer</span> ٹیب کھول کر اپنا لوگو اپلوڈ کریں، پیپر سائز (<span class="ltr">80mm / 58mm / Custom</span>) اور فونٹ اسٹائل منتخب کریں',
+      'ریسٹورنٹ کے خصوصی آپشنز جیسے <span class="ltr">Dine-In / Takeaway Banner</span>، ٹیبل نمبر اور ویٹر کا نام آن/آف کریں اور دائیں جانب لائیو پریویو دیکھیں',
+      '<span class="ltr">Save Format for Business</span> دباتے ہی تمام کاؤنٹرز پر یہی خوبصورت بل فارمیٹ لاگو ہو جائے گا'
     ],
-    clickHintUr: 'کہاں کلک کریں: بائیں مینو میں History ← سرچ میں Table 04 لکھیں ← Details یا Reprint',
-    primaryShot: '15_cashier_sales_history_with_table.png',
-    secondaryShot: '17_daylight_sales_detail.png'
+    clickHintUr: 'ایڈمن کہاں کلک کرے: Store Settings ← Taxes & POS Charges ← Bill / Receipt Designer ← Save Format',
+    primaryShot: '15_admin_settings_receipt_designer.png',
+    secondaryShot: '14_admin_settings_tax_pos_charges.png'
+  },
+  {
+    pageNum: 12,
+    badge: 'ایڈمن کنسول • انکرپٹڈ بیک اپ، پرنٹر ہارڈویئر اور ٹیکنیکل سپورٹ',
+    badgeColor: 'cyan',
+    titleUr: 'محفوظ ڈیٹا بیک اپ، تھرمل پرنٹر سیٹنگ اور ایشو رپورٹنگ',
+    subtitleUr: 'ڈیٹا بیس کو پاس ورڈ کے ساتھ محفوظ رکھیں، پرنٹر/کیش ڈراور جوڑیں اور کسی بھی مسئلے پر براہِ راست سپورٹ حاصل کریں۔',
+    bulletsUr: [
+      '<span class="ltr">Store Settings</span> ← <span class="ltr">Data Backups</span> میں ایک کلک سے اسنیپ شاٹ بنائیں یا پاس ورڈ کے ساتھ انکرپٹڈ بیک اپ فائل ایکسپورٹ/ریسٹور کریں',
+      '<span class="ltr">Hardware</span> ٹیب میں اپنا نیٹ ورک، USB یا سیریل تھرمل پرنٹر اور کیش ڈراور کنیکٹ کر کے <span class="ltr">Test Print</span> چیک کریں',
+      'سافٹ ویئر کی نئی اپڈیٹس چیک کرنے کے لیے اوپر دائیں کونے میں <span class="ltr">About &amp; Updates</span> پر کلک کریں',
+      'اگر کبھی کوئی تیکنیکی مسئلہ پیش آئے تو <span class="ltr">Report Issue / Support</span> سے لاگز اور اسکرین شاٹ کے ساتھ لائسنس اتھارٹی کو رپورٹ بھیجیں'
+    ],
+    clickHintUr: 'ایڈمن کہاں کلک کرے: Store Settings (Data Backups) • Hardware (Test Print) • Report Issue / Support',
+    primaryShot: '16_admin_settings_encrypted_backups.png',
+    secondaryShot: '17_admin_hardware_printers.png'
+  },
+
+  // ===========================================================================
+  // PART 2: WAITER & CHEF (KITCHEN KDS) — COMPLETE DINE-IN TABLE WORKFLOW
+  // ===========================================================================
+  {
+    pageNum: 13,
+    badge: 'حصہ دوم: ویٹر فلور اسٹیشن • ڈائن اِن مرحلہ 1',
+    badgeColor: 'cyan',
+    titleUr: 'ویٹر کا ٹیبل منتخب کرنا اور مہمانوں کا آرڈر لینا',
+    subtitleUr: 'ویٹر اپنی PIN سے لاگ اِن کرتا ہے تو سیدھا ڈائننگ فلور کھلتا ہے جہاں ہر میز کی لائیو حالت نظر آتی ہے۔',
+    bulletsUr: [
+      'اوپر ہال منتخب کریں (<span class="ltr">Main Dining Hall</span> یا <span class="ltr">Family &amp; Rooftop VIP</span>) اور خالی سبز <span class="ltr">AVAILABLE</span> میز (مثلاً <span class="ltr">Table 04</span>) پر کلک کریں',
+      'دائیں پینل میں اوپر مہمانوں کی تعداد درج کریں اور کیٹیگری ٹیبز یا سرچ بار سے کھانوں کے بٹن (<span class="ltr">+ Dish Name</span>) پر کلک کریں',
+      'مقدار بڑھانے یا کم کرنے کے لیے <span class="ltr">+</span> یا <span class="ltr">-</span> دبائیں اور ہر ڈش کے نیچے گاہک کی فرمائش (جیسے <span class="ltr">Medium spicy, desi ghee</span>) لکھ دیں',
+      'آرڈر مکمل ہونے پر نیچے نیلے بٹن <span class="ltr">Send to Kitchen</span> پر کلک کریں'
+    ],
+    clickHintUr: 'ویٹر کہاں کلک کرے: سبز AVAILABLE ٹیبل کارڈ ← دائیں جانب (+ Menu Items) ← Send to Kitchen',
+    primaryShot: '19_waiter_table_order_punch.png'
+  },
+  {
+    pageNum: 14,
+    badge: 'ویٹر اور شیف (Chef KDS) • ڈائن اِن مرحلہ 2',
+    badgeColor: 'amber',
+    titleUr: 'کچن آرڈر ٹکٹ (KOT) کی ترسیل اور شیف کی کچن اسکرین',
+    subtitleUr: 'ویٹر کے کلک کرتے ہی آرڈر فوری طور پر کچن میں شیف کی اسکرین (KDS) پر گھنٹی کے ساتھ پہنچ جاتا ہے۔',
+    bulletsUr: [
+      'ویٹر کی اسکرین پر <span class="ltr">KITCHEN ORDER TICKET (KOT)</span> کھلتا ہے جسے <span class="ltr">Print KOT</span> سے کچن پرنٹر پر نکالا جا سکتا ہے یا <span class="ltr">Done</span> دبا کر بند کر دیں',
+      'کچن میں شیف کی <span class="ltr">Kitchen Display System (KDS)</span> پر نیا آرڈر سرخ بارڈر میں ٹیبل نمبر، ویٹر کے نام، ٹائمر اور نوٹس کے ساتھ آ جاتا ہے',
+      'کھانا بنانا شروع کرتے وقت شیف نارنجی بٹن <span class="ltr">Start Cooking</span> پر کلک کرتا ہے جس سے کارڈ پیلے رنگ (<span class="ltr">IN PREPARATION</span>) میں آ جاتا ہے',
+      'اگر مہمان کھانے کے دوران مزید نان یا ڈرنک منگوائیں تو ویٹر اسی ٹیبل میں آئٹم بڑھا کر <span class="ltr">Send Add-on KOT</span> دباتا ہے اور شیف کو <span class="ltr">+NEW</span> نظر آتا ہے'
+    ],
+    clickHintUr: 'شیف کہاں کلک کرے: کچن KDS اسکرین پر نئے سرخ کارڈ کے نیچے Start Cooking پر کلک کریں',
+    primaryShot: '21_chef_kds_received_ticket.png',
+    secondaryShot: '20_waiter_kot_slip_modal.png'
+  },
+  {
+    pageNum: 15,
+    badge: 'شیف سے مخصوص ویٹر کو الرٹ • ڈائن اِن مرحلہ 3',
+    badgeColor: 'emerald',
+    titleUr: 'کھانا تیار ہونے پر صرف آرڈر بھیجنے والے ویٹر کو الرٹ',
+    subtitleUr: 'شیف کے تیار مارک کرتے ہی صرف اسی ویٹر کی اسکرین پر گھنٹی اور سبز الرٹ آتا ہے جس نے اس ٹیبل کا آرڈر لیا تھا۔',
+    bulletsUr: [
+      'کھانا پک جانے پر شیف سبز بٹن <span class="ltr">Mark Cooked — Notify Bilal (Waiter)</span> پر کلک کرتا ہے',
+      'ہال میں موجود باقی ویٹرز کو تنگ کیے بغیر صرف متعلقہ ویٹر (بلال) کی اسکرین کے اوپر سبز پک اپ بینر آتا ہے اور اس کا <span class="ltr">Table 04</span> سبز بارڈر سے چمکتا ہے',
+      'ویٹر کچن سے گرما گرم کھانا اٹھا کر میز پر پیش کرتا ہے اور اوپر سبز الرٹ یا دائیں پینل میں <span class="ltr">Mark Food Served</span> پر کلک کرتا ہے',
+      '<span class="ltr">Mark Food Served</span> دباتے ہی وہ ٹکٹ شیف کی کچن اسکرین سے صاف ہو جاتا ہے تاکہ کچن میں صرف پکنے والے آرڈرز نظر آئیں'
+    ],
+    clickHintUr: 'شیف: Mark Cooked — Notify Waiter دبائے ← ویٹر: کھانا سرو کر کے Mark Food Served پر کلک کرے',
+    primaryShot: '23_waiter_targeted_ready_alert.png',
+    secondaryShot: '22_chef_kds_cooking_notify_waiter.png'
+  },
+  {
+    pageNum: 16,
+    badge: 'ویٹر فلور اسٹیشن • ڈائن اِن مرحلہ 4 (بل بنانا)',
+    badgeColor: 'cyan',
+    titleUr: 'کھانا پیش ہونے کے بعد ویٹر کا ٹیبل بل (Guest Check) بنانا',
+    subtitleUr: 'مہمان کھانا مکمل کر لیں تو ویٹر اپنی اسکرین سے ٹیبل کا بل جنریٹ کرتا ہے اور کیشیئر کاؤنٹر کو اطلاع بھیجتا ہے۔',
+    bulletsUr: [
+      'کھانا سرو ہونے کے بعد ٹیبل کارڈ پر <span class="ltr">FOOD SERVED</span> لکھا نظر آتا ہے؛ مہمان بل مانگیں تو ویٹر اس ٹیبل پر کلک کرے',
+      'دائیں پینل کے نیچے <span class="ltr">Generate Table Bill</span> بٹن پر کلک کریں',
+      'اسکرین پر مکمل <span class="ltr">TABLE BILL (PROFORMA / UNPAID)</span> کھل جائے گا جس میں تمام کھانے، جی ایس ٹی ٹیکس اور سروس چارج شامل ہوتے ہیں — اسے <span class="ltr">Print Table Bill</span> سے پرنٹ کر کے میز پر پیش کریں',
+      'اسی لمحے ٹیبل کا اسٹیٹس <span class="ltr">BILL GENERATED</span> ہو جاتا ہے اور کیشیئر کی اسکرین پر خودکار پیمنٹ الرٹ پہنچ جاتا ہے'
+    ],
+    clickHintUr: 'ویٹر کہاں کلک کرے: ٹیبل کارڈ منتخب کریں ← Generate Table Bill ← Print Table Bill',
+    primaryShot: '24_waiter_food_served_stage.png',
+    secondaryShot: '25_waiter_guest_check_bill.png'
+  },
+
+  // ===========================================================================
+  // PART 3: CASHIER BILLING STATION — DINE-IN SETTLEMENT, TAKEAWAY, DELIVERY & HISTORY
+  // ===========================================================================
+  {
+    pageNum: 17,
+    badge: 'حصہ سوم: کیشیئر بلنگ اسٹیشن • ڈائن اِن بل کی ادائیگی',
+    badgeColor: 'emerald',
+    titleUr: 'کیشیئر کاؤنٹر پر ڈائن اِن ٹیبل کے بل کی وصولی اور رسید',
+    subtitleUr: 'ویٹر جیسے ہی بل جنریٹ کرتا ہے، کیشیئر کو اپنے رجسٹر پر اوپر نیلے بکس میں ٹیبل نمبر اور رقم نظر آ جاتی ہے۔',
+    bulletsUr: [
+      'کیشیئر اپنے رجسٹر کے دائیں حصے میں <span class="ltr">WAITER GENERATED TABLE BILL</span> کے اندر نیلے بٹن <span class="ltr">Pay Table 04</span> پر کلک کرے',
+      'ایک کلک سے اس میز کے تمام کھانے لوڈ ہو کر سیدھا پیمنٹ ونڈو کھل جائے گی؛ نقد، کارڈ (<span class="ltr">1Link</span>)، <span class="ltr">JazzCash</span> یا <span class="ltr">Raast</span> منتخب کریں',
+      'گاہک کی دی ہوئی رقم لکھیں (بقایا رقم سبز بکس میں خودکار نکل آئے گی) اور <span class="ltr">Complete Sale</span> پر کلک کریں',
+      'پکی رسید پر <span class="ltr">DINE IN • TABLE 04</span>، ویٹر کا نام اور کیشیئر کا نام چھپے گا اور میز نئے مہمانوں کے لیے فوری <span class="ltr">AVAILABLE</span> ہو جائے گی'
+    ],
+    clickHintUr: 'کیشیئر کہاں کلک کرے: Pay Table 04 بٹن ← وصول شدہ رقم درج کریں ← Complete Sale ← Print Receipt',
+    primaryShot: '26_cashier_dinein_bill_alert.png',
+    secondaryShot: '28_cashier_dinein_final_receipt.png'
+  },
+  {
+    pageNum: 18,
+    badge: 'کیشیئر بلنگ اسٹیشن • ڈائریکٹ ٹیک اوے (Takeaway)',
+    badgeColor: 'indigo',
+    titleUr: 'ٹیک اوے (پارسل): براہِ راست کیشیئر آئی ڈی سے فوری بلنگ',
+    subtitleUr: 'ٹیک اوے گاہک کے لیے کسی ٹیبل یا ویٹر کی ضرورت نہیں — کیشیئر اپنی آئی ڈی سے سیدھا آرڈر بنا کر بل کاٹتا ہے۔',
+    bulletsUr: [
+      'کیشیئر رجسٹر پر دائیں جانب <span class="ltr">Current Sale</span> کے نیچے <span class="ltr">TAKEAWAY</span> بٹن پر کلک کریں (جب کوئی ٹیبل نہ کھلا ہو تو یہ خودکار منتخب رہتا ہے)',
+      'بائیں طرف کیٹیگریز یا سرچ بار سے کھانوں کے کارڈز پر کلک کریں یا بارکوڈ اسکینر سے آئٹم اسکین کریں',
+      'پارسل پیکنگ چارج اور ٹیکس خودکار شامل ہو جائیں گے؛ نیچے بڑے نیلے بٹن <span class="ltr">PAY</span> پر کلک کریں',
+      'پیمنٹ ونڈو میں نقد رقم درج کریں، سبز بکس سے بقایا (<span class="ltr">Change</span>) دیکھیں، <span class="ltr">Complete Sale</span> دبائیں اور <span class="ltr">TAKEAWAY</span> رسید پرنٹ کریں'
+    ],
+    clickHintUr: 'کیشیئر کہاں کلک کرے: TAKEAWAY بٹن ← کھانے منتخب کریں (+) ← PAY ← Complete Sale',
+    primaryShot: '29_cashier_takeaway_register.png',
+    secondaryShot: '31_cashier_takeaway_receipt.png'
+  },
+  {
+    pageNum: 19,
+    badge: 'کیشیئر بلنگ اسٹیشن • ہوم ڈلیوری اور کیش ڈراور شفٹ (F10)',
+    badgeColor: 'amber',
+    titleUr: 'ہوم ڈلیوری آرڈرز اور کیشیئر شفٹ / کیش ڈراور کا حساب',
+    subtitleUr: 'فون پر آنے والے ہوم ڈلیوری آرڈرز پر گاہک کا فون و پتہ چھاپیں اور شفٹ کے اختتام پر گلے کا پورا حساب ملائیں۔',
+    bulletsUr: [
+      'ہوم ڈلیوری کے لیے دائیں جانب <span class="ltr">DELIVERY</span> بٹن پر کلک کریں، گاہک کا <span class="ltr">Phone #</span> اور <span class="ltr">Delivery Address</span> لکھیں اور <span class="ltr">PAY</span> دبا کر بل نکالیں (رسید پر مکمل پتہ چھپے گا)',
+      'اگر کسی گاہک کا بل عارضی طور پر روکنا ہو تو <span class="ltr">HOLD ORDER</span> دبائیں اور بعد میں نیچے پٹی سے واپس کھول لیں',
+      'کیش گلے کا حساب دیکھنے یا شفٹ بند کرنے کے لیے اوپر دائیں جانب <span class="ltr">Drawer (F10)</span> بٹن پر کلک کریں',
+      'یہاں سے اوپننگ فلوٹ، کیش اِن/کیش آؤٹ خرچہ درج کریں اور شفٹ ختم ہونے پر گلے کی نقدی گن کر شفٹ کلوز کریں'
+    ],
+    clickHintUr: 'کیشیئر کہاں کلک کرے: DELIVERY بٹن (فون و پتہ لکھیں) • اوپر Drawer (F10) بٹن (شفٹ اور کیش حساب)',
+    primaryShot: '32_cashier_delivery_register.png',
+    secondaryShot: '33_cashier_shift_drawer_modal.png'
+  },
+  {
+    pageNum: 20,
+    badge: 'کیشیئر اور ایڈمن • سیلز ہسٹری (ٹیبل نمبر کے ساتھ مکمل ریکارڈ)',
+    badgeColor: 'indigo',
+    titleUr: 'سیلز ہسٹری: ڈائن اِن ٹیبل نمبر، ویٹر، ٹیک اوے اور ڈلیوری کا ریکارڈ',
+    subtitleUr: 'کیشیئر یا ایڈمن کسی بھی وقت دیکھ سکتے ہیں کہ کون سا بل کس ٹیبل کا تھا، کس ویٹر نے سرو کیا اور کون سا ٹیک اوے تھا۔',
+    bulletsUr: [
+      'کیشیئر رجسٹر کے بائیں مینو میں <span class="ltr">History</span> (یا ایڈمن کنسول میں <span class="ltr">Sales History</span>) پر کلک کریں',
+      'ڈائن اِن بلوں کے آگے سبز بیج <span class="ltr">DINE-IN • Table 04</span> یا <span class="ltr">DINE-IN • Family VIP 01</span> اور نیچے ویٹر اور کیشیئر دونوں کا نام درج ہوتا ہے',
+      'ٹیک اوے کے آگے نیلا بیج <span class="ltr">TAKEAWAY</span> اور ہوم ڈلیوری کے آگے پیلا بیج <span class="ltr">DELIVERY</span> صاف نظر آتا ہے',
+      'سرچ بار میں ٹیبل نمبر (مثلاً <span class="ltr">Table 04</span>)، ویٹر کا نام یا انوائس نمبر لکھ کر بل تلاش کریں، <span class="ltr">Details</span> دیکھیں، <span class="ltr">Reprint</span> نکالیں یا ریفنڈ کریں'
+    ],
+    clickHintUr: 'کہاں کلک کریں: بائیں مینو میں History ← سرچ باکس میں Table 04 لکھیں ← Details یا Reprint',
+    primaryShot: '34_cashier_sales_history_all_modes.png',
+    secondaryShot: '35_sales_history_dinein_detail.png'
   }
 ];
 
@@ -198,7 +335,8 @@ function renderBadge(text: string, color: string = 'indigo'): string {
     indigo: { bg: '#e0e7ff', text: '#3730a3', border: '#c7d2fe' },
     emerald: { bg: '#d1fae5', text: '#065f46', border: '#a7f3d0' },
     amber: { bg: '#fef3c7', text: '#92400e', border: '#fde68a' },
-    cyan: { bg: '#cffafe', text: '#155e75', border: '#a5f3fc' }
+    cyan: { bg: '#cffafe', text: '#155e75', border: '#a5f3fc' },
+    rose: { bg: '#ffe4e6', text: '#9f1239', border: '#fecdd3' }
   };
   const c = map[color] || map.indigo;
   return `<div class="pill-badge ur" style="background:${c.bg};color:${c.text};border:1px solid ${c.border};">${text}</div>`;
@@ -206,21 +344,72 @@ function renderBadge(text: string, color: string = 'indigo'): string {
 
 function buildGuideHtml(): string {
   const logo = logoUri();
-  const coverShot = imgUri('09_waiter_specific_ready_alert.png');
+  const coverShot = imgUri('02_admin_overview_dashboard.png');
 
   const overviewCards = [
-    { title: '1. اسٹاف PIN لاگ اِن', desc: 'کیشیئر، ویٹر، شیف اور ایڈمن کے الگ الگ محفوظ اکاؤنٹس اور خودکار اسکرین روٹنگ۔' },
-    { title: '2. ڈائریکٹ ٹیک اوے بلنگ', desc: 'بغیر ٹیبل منتخب کیے کیشیئر آئی ڈی سے سیدھا پارسل آرڈر، بقایا حساب اور فوری رسید۔' },
-    { title: '3. ڈلیوری آرڈر موڈ', desc: 'فون نمبر اور گھر کے پتے کے ساتھ ہوم ڈلیوری بلنگ اور رسید پر ڈلیوری باکس۔' },
-    { title: '4. لائیو ڈائننگ فلور اور ٹیبلز', desc: 'مین ہال اور فیملی/VIP فلورز پر خالی، مصروف اور بلنگ ٹیبلز کا رنگین نقشہ۔' },
-    { title: '5. ویٹر آرڈر اور کچن نوٹس', desc: 'کیٹیگری مینو سے کھانے کا انتخاب، مہمانوں کی تعداد اور فی ڈش کچن ہدایات۔' },
-    { title: '6. شیف کچن ڈسپلے (KDS)', desc: 'کچن میں لائیو آرڈر قطار، ٹائمر، Start Cooking اور اضافی آرڈر (+NEW) کی پہچان۔' },
-    { title: '7. مخصوص ویٹر کو الرٹ', desc: 'کھانا پکنے پر صرف اسی ویٹر کو گھنٹی اور سبز الرٹ جس نے اس میز کا آرڈر بھیجا تھا۔' },
-    { title: '8. کھانا پیش (Food Served)', desc: 'ایک کلک سے کھانا سرو مارک کریں تاکہ کچن اسکرین صاف رہے اور ٹیبل ڈائننگ میں رہے۔' },
-    { title: '9. ٹیبل بل (Guest Check)', desc: 'ویٹر کا میز پر پیش کرنے کے لیے کچا بل پرنٹ کرنا اور کیشیئر کو خودکار اطلاع۔' },
-    { title: '10. کیشیئر ون کلک سیٹلمنٹ', desc: 'کیشیئر اسکرین پر Pay Table بٹن سے فوری ادائیگی اور ٹیبل دوبارہ خالی (Available)۔' },
-    { title: '11. ٹیبل نمبر کے ساتھ سیلز ہسٹری', desc: 'کیشیئر اور ایڈمن ہسٹری میں ہر بل پر ٹیبل نمبر، ویٹر اور ٹیک اوے کی واضح شناخت۔' },
-    { title: '12. ملٹی ٹرمینل آف لائن سنک', desc: 'انٹرنیٹ بند ہونے پر بھی لوکل Wi-Fi/LAN پر ویٹر، شیف اور کیشیئر کمپیوٹرز کا فوری رابطہ۔' }
+    { title: '1. ایڈمن کنسول اور ڈیش بورڈ', desc: 'لائیو سیلز، منافع، گراف، ٹاپ ڈشز اور ملٹی برانچ آؤٹ لیٹس کی مکمل نگرانی۔' },
+    { title: '2. اسٹاف اکاؤنٹس اور کسٹم رولز', desc: 'ایڈمن، مینیجر، کیشیئر، ویٹر، شیف اور کسٹم رولز کے الگ PIN اور مخصوص اختیارات۔' },
+    { title: '3. ہالز، فلورز اور ٹیبل سیٹ اپ', desc: 'مین ہال، فیملی رومز اور VIP ٹیبلز کی تعداد اور کرسیوں کی آسان ترتیب۔' },
+    { title: '4. مینو، بارکوڈ اور ایکسل امپورٹ', desc: 'کھانوں کی کیٹیگریز، قیمتیں، بارکوڈ اسٹیکر پرنٹنگ اور ایکسل سے بلک امپورٹ۔' },
+    { title: '5. کچن اسٹاک اور سپلائرز (GRN)', desc: 'اسٹاک ایڈجسٹمنٹ، آڈٹ لیجر، سپلائرز کھاتہ اور پرچیز آرڈر سے اسٹاک وصولی۔' },
+    { title: '6. کسٹمر کھاتہ اور P&L رپورٹس', desc: 'کارپوریٹ ادھار کھاتہ، کیش بمقابلہ کارڈ رپورٹ، نفع و نقصان اور CSV ایکسپورٹ۔' },
+    { title: '7. ٹیکس، چارجز اور بل ڈیزائنر', desc: 'جی ایس ٹی ٹیکس، ڈائن اِن سروس چارج، پارسل فیس اور لوگو کے ساتھ کسٹم رسید ڈیزائن۔' },
+    { title: '8. انکرپٹڈ بیک اپ اور ہارڈویئر', desc: 'پاس ورڈ سے محفوظ بیک اپ، تھرمل پرنٹر ٹیسٹ، آٹو اپڈیٹس اور ٹیکنیکل سپورٹ۔' },
+    { title: '9. ویٹر ٹیبل آرڈر اور KOT', desc: 'میز پر کلک کر کے کھانے اور کچن نوٹس شامل کرنا اور ایک کلک سے کچن بھیجنا۔' },
+    { title: '10. شیف KDS اور مخصوص ویٹر الرٹ', desc: 'شیف کا کھانا پکانا اور تیار ہونے پر صرف آرڈر بھیجنے والے ویٹر کو گھنٹی اور سبز الرٹ۔' },
+    { title: '11. کھانا سرو اور ٹیبل بل جنریٹ', desc: 'ویٹر کا Mark Food Served کرنا، ٹیبل کا کچا بل پرنٹ کرنا اور کیشیئر کو نوٹیفکیشن۔' },
+    { title: '12. ٹیک اوے، ڈلیوری اور ٹیبل ہسٹری', desc: 'کیشیئر ID سے ڈائریکٹ ٹیک اوے/ڈلیوری، ٹیبل بل وصولی اور ٹیبل نمبر کے ساتھ سیلز ہسٹری۔' }
+  ];
+
+  const roleCards = [
+    {
+      roleEn: 'ADMIN / OWNER',
+      roleUr: '1. ایڈمن / مالک (Admin)',
+      color: '#e0e7ff',
+      textColor: '#3730a3',
+      screen: 'Admin Console + POS Register',
+      desc: 'ریسٹورنٹ پر مکمل اختیار: اسٹاف اکاؤنٹس، مینو قیمتیں، ہالز و ٹیبلز، انوینٹری، سپلائرز، ٹیکس، رسید ڈیزائن، بیک اپ، رپورٹس اور بلنگ۔'
+    },
+    {
+      roleEn: 'MANAGER',
+      roleUr: '2. فلور مینیجر (Manager)',
+      color: '#ede9fe',
+      textColor: '#5b21b6',
+      screen: 'Admin Console + Floor & Register',
+      desc: 'روزمرہ آپریشنز کی نگرانی: اسٹاک چیکنگ، شفٹ کنٹرول، کسٹمر کھاتہ، سیلز رپورٹس اور ضرورت پڑنے پر ٹیبل آرڈر یا بلنگ (ایڈمن اکاؤنٹ نہیں بنا سکتا)۔'
+    },
+    {
+      roleEn: 'WAITER',
+      roleUr: '3. ویٹر (Waiter)',
+      color: '#cffafe',
+      textColor: '#155e75',
+      screen: 'Dine-In Floor & KOT Station',
+      desc: 'صرف ڈائننگ فلور تک رسائی: خالی میز منتخب کرنا، کھانے کچن بھیجنا، اپنے تیار آرڈر کا الرٹ پانا، کھانا سرو کرنا اور میز کا کچا بل بنانا۔'
+    },
+    {
+      roleEn: 'CHEF / KITCHEN',
+      roleUr: '4. شیف / کچن اسٹاف (Chef & Kitchen)',
+      color: '#fef3c7',
+      textColor: '#92400e',
+      screen: 'Kitchen Display System (KDS)',
+      desc: 'صرف کچن اسکرین تک رسائی: نئے KOT ٹکٹ اور کچن نوٹس دیکھنا، Start Cooking دبانا اور کھانا تیار ہونے پر متعلقہ ویٹر کو الرٹ بھیجنا۔'
+    },
+    {
+      roleEn: 'CASHIER',
+      roleUr: '5. کیشیئر (Cashier)',
+      color: '#d1fae5',
+      textColor: '#065f46',
+      screen: 'Cashier Billing Register & History',
+      desc: 'کاؤنٹر بلنگ: اپنی آئی ڈی سے ڈائریکٹ ٹیک اوے اور ڈلیوری بل کاٹنا، ویٹر کے بھیجے ہوئے ٹیبل بل وصول کرنا، کیش گلہ (F10) اور سیلز ہسٹری۔'
+    },
+    {
+      roleEn: 'CUSTOM ROLE',
+      roleUr: '6. کسٹم رول (Custom Role)',
+      color: '#fce7f3',
+      textColor: '#9d174d',
+      screen: 'ایڈمن کے منتخب کردہ اختیارات کے مطابق',
+      desc: 'ایڈمن کسی بھی خاص عہدے (مثلاً ہیڈ ویٹر، باریستا یا شفٹ انچارج) کے لیے اپنی مرضی کے چیک باکس ٹک کر کے نیا رول بنا سکتا ہے۔'
+    }
   ];
 
   const overviewGridHtml = overviewCards
@@ -233,7 +422,21 @@ function buildGuideHtml(): string {
     )
     .join('');
 
-  const featurePagesHtml = FEATURE_PAGES.map((fp) => {
+  const rolesGridHtml = roleCards
+    .map(
+      (r) => `
+      <div class="role-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-direction:row-reverse;">
+          <span class="ur" style="font-size:20px;font-weight:900;color:#0f172a;">${r.roleUr}</span>
+          <span style="padding:4px 12px;border-radius:999px;font-size:12px;font-weight:800;background:${r.color};color:${r.textColor};">${r.roleEn}</span>
+        </div>
+        <div class="ur" style="font-size:13px;font-weight:700;color:#0284c7;">کھلنے والی اسکرین: <span class="ltr">${r.screen}</span></div>
+        <div class="ur" style="font-size:14.5px;font-weight:500;line-height:1.72;color:#334155;">${r.desc}</div>
+      </div>`
+    )
+    .join('');
+
+  const featurePagesHtml = ALL_SPREADS.map((fp) => {
     const pUri = imgUri(fp.primaryShot);
     const sUri = fp.secondaryShot ? imgUri(fp.secondaryShot) : null;
     const bulletsHtml = fp.bulletsUr
@@ -250,10 +453,10 @@ function buildGuideHtml(): string {
       ? `
         <div class="shots-dual">
           <div class="shot-frame primary-dual">
-            <img src="${pUri}" alt="Screen 1" />
+            <img src="${pUri}" alt="Primary Screen" />
           </div>
           <div class="shot-frame secondary-dual">
-            <img src="${sUri}" alt="Screen 2" />
+            <img src="${sUri}" alt="Secondary Screen" />
           </div>
         </div>`
       : `
@@ -266,29 +469,23 @@ function buildGuideHtml(): string {
     return `
       <section class="page light-page">
         <div class="spread-grid">
-          <!-- Right Column in RTL (Explanation & Where to Click) -->
           <div class="text-col">
-            ${fp.badge ? renderBadge(fp.badge, fp.badgeColor) : ''}
+            ${renderBadge(fp.badge, fp.badgeColor)}
             <h2 class="feat-title ur">${fp.titleUr}</h2>
             <p class="feat-sub ur">${fp.subtitleUr}</p>
             <ul class="bullet-list">
               ${bulletsHtml}
             </ul>
-            ${
-              fp.clickHintUr
-                ? `<div class="click-callout ur"><strong>کلک گائیڈ:</strong> ${fp.clickHintUr}</div>`
-                : ''
-            }
+            <div class="click-callout ur"><strong>کلک گائیڈ:</strong> ${fp.clickHintUr}</div>
           </div>
 
-          <!-- Left Column in RTL (Real Application Screenshots) -->
           <div class="visual-col">
             ${visualsHtml}
           </div>
         </div>
 
         <footer class="page-footer">
-          <span class="footer-brand">Billmate POS v1.0.3 — Restaurant User Guide</span>
+          <span class="footer-brand">Billmate POS v1.0.3 — Complete Restaurant Manual (Admin • Waiter • Chef • Cashier)</span>
           <span class="footer-page">${fp.pageNum}</span>
         </footer>
       </section>
@@ -299,7 +496,7 @@ function buildGuideHtml(): string {
 <html lang="ur">
 <head>
 <meta charset="UTF-8" />
-<title>Billmate POS — Restaurant Urdu User Guide</title>
+<title>Billmate POS — Complete Restaurant Urdu User Guide</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800;900&family=Noto+Sans+Arabic:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
@@ -361,7 +558,6 @@ function buildGuideHtml(): string {
     break-after: auto;
   }
 
-  /* DARK COVER & CLOSING PAGES (Matches Reference PDF Cover & Back Page) */
   .dark-page {
     background:
       radial-gradient(circle at 18% 82%, rgba(14, 165, 233, 0.24), transparent 46%),
@@ -370,18 +566,17 @@ function buildGuideHtml(): string {
     color: #f8fafc;
   }
 
-  /* LIGHT CONTENT PAGES (Matches Reference PDF Clean Alabaster #F4F7FA Spreads) */
   .light-page {
     background: #f4f7fa;
     color: #0f172a;
-    padding: 52px 68px 34px 68px;
+    padding: 48px 66px 32px 66px;
   }
 
   /* COVER LAYOUT */
   .cover-wrap {
     flex: 1;
     display: grid;
-    grid-template-columns: 1.05fr 1.15fr;
+    grid-template-columns: 1.06fr 1.14fr;
     align-items: center;
     gap: 44px;
     padding: 56px 76px 56px 64px;
@@ -412,7 +607,7 @@ function buildGuideHtml(): string {
     align-items: center;
     gap: 16px;
     flex-direction: row-reverse;
-    margin-bottom: 6px;
+    margin-bottom: 4px;
   }
   .cover-logo-row img {
     width: 68px;
@@ -428,56 +623,56 @@ function buildGuideHtml(): string {
     text-transform: uppercase;
   }
   .cover-title {
-    font-size: 56px;
+    font-size: 52px;
     font-weight: 900;
-    line-height: 1.32;
+    line-height: 1.34;
     color: #ffffff;
   }
   .cover-sub {
-    font-size: 22px;
+    font-size: 20.5px;
     font-weight: 500;
     line-height: 1.75;
     color: #cbd5e1;
-    max-width: 560px;
+    max-width: 590px;
   }
   .cover-pills {
     display: flex;
     flex-wrap: wrap;
     justify-content: flex-end;
     gap: 10px;
-    margin-top: 10px;
+    margin-top: 8px;
   }
   .cover-pill {
-    padding: 8px 16px;
+    padding: 7px 15px;
     border-radius: 999px;
     background: rgba(56, 189, 248, 0.13);
     border: 1px solid rgba(56, 189, 248, 0.35);
     color: #7dd3fc;
-    font-size: 14px;
+    font-size: 13.5px;
     font-weight: 700;
   }
   .cover-studio {
-    margin-top: 22px;
-    font-size: 16px;
+    margin-top: 18px;
+    font-size: 15.5px;
     font-weight: 700;
     color: #38bdf8;
   }
 
-  /* PAGE 2: 12-CARD OVERVIEW GRID */
+  /* PAGE 2 & 3 GRIDS */
   .ov-header {
     display: flex;
     justify-content: space-between;
     align-items: baseline;
     flex-direction: row-reverse;
-    margin-bottom: 24px;
+    margin-bottom: 22px;
   }
   .ov-heading {
-    font-size: 38px;
+    font-size: 36px;
     font-weight: 900;
     color: #0f172a;
   }
   .ov-sub {
-    font-size: 17px;
+    font-size: 16.5px;
     font-weight: 600;
     color: #475569;
   }
@@ -486,40 +681,58 @@ function buildGuideHtml(): string {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
     grid-template-rows: repeat(3, 1fr);
-    gap: 18px;
+    gap: 16px;
     direction: rtl;
   }
   .ov-card {
     background: #ffffff;
     border: 1px solid #e2e8f0;
-    border-radius: 18px;
-    padding: 22px 24px;
+    border-radius: 16px;
+    padding: 20px 22px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 8px;
     box-shadow: 0 4px 14px rgba(15, 23, 42, 0.03);
   }
   .ov-title {
-    font-size: 19px;
+    font-size: 18px;
     font-weight: 800;
     color: #0f172a;
   }
   .ov-desc {
-    font-size: 14.5px;
+    font-size: 14px;
     font-weight: 500;
     line-height: 1.7;
     color: #475569;
   }
 
-  /* FEATURE SPREADS (PAGES 3 - 11) */
+  .roles-grid {
+    flex: 1;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    grid-template-rows: repeat(2, 1fr);
+    gap: 20px;
+    direction: rtl;
+  }
+  .role-card {
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 18px;
+    padding: 24px 26px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    box-shadow: 0 8px 22px rgba(15, 23, 42, 0.04);
+  }
+
+  /* FEATURE SPREADS */
   .spread-grid {
     flex: 1;
     display: grid;
-    grid-template-columns: 1.36fr 0.94fr;
-    gap: 42px;
+    grid-template-columns: 1.35fr 0.95fr;
+    gap: 40px;
     align-items: center;
   }
-  /* Visuals on Left, Urdu Text on Right */
   .visual-col {
     order: 1;
     height: 810px;
@@ -533,63 +746,63 @@ function buildGuideHtml(): string {
     flex-direction: column;
     align-items: flex-end;
     justify-content: center;
-    gap: 14px;
+    gap: 13px;
   }
 
   .pill-badge {
     display: inline-block;
     padding: 5px 15px;
     border-radius: 999px;
-    font-size: 13.5px;
+    font-size: 13px;
     font-weight: 800;
   }
   .feat-title {
-    font-size: 36px;
+    font-size: 33px;
     font-weight: 900;
     line-height: 1.42;
     color: #0f172a;
   }
   .feat-sub {
-    font-size: 17px;
+    font-size: 16px;
     font-weight: 500;
-    line-height: 1.72;
+    line-height: 1.7;
     color: #475569;
-    margin-bottom: 4px;
+    margin-bottom: 2px;
   }
   .bullet-list {
     list-style: none;
     display: flex;
     flex-direction: column;
-    gap: 13px;
+    gap: 11px;
     width: 100%;
     direction: rtl;
   }
   .bullet-item {
     display: flex;
     align-items: flex-start;
-    gap: 12px;
-    font-size: 15.5px;
+    gap: 11px;
+    font-size: 14.8px;
     font-weight: 600;
-    line-height: 1.72;
+    line-height: 1.7;
     color: #1e293b;
   }
   .chk {
-    width: 22px;
-    height: 22px;
+    width: 21px;
+    height: 21px;
     flex-shrink: 0;
     margin-top: 5px;
   }
   .click-callout {
-    margin-top: 8px;
+    margin-top: 6px;
     width: 100%;
-    padding: 12px 16px;
+    padding: 11px 15px;
     border-radius: 12px;
     background: #e0f2fe;
     border: 1px solid #bae6fd;
     color: #0c4a6e;
-    font-size: 14px;
+    font-size: 13.5px;
     font-weight: 700;
-    line-height: 1.65;
+    line-height: 1.62;
   }
 
   /* SCREENSHOT FRAMES */
@@ -614,7 +827,7 @@ function buildGuideHtml(): string {
   }
   .single-large {
     width: 100%;
-    max-height: 540px;
+    max-height: 545px;
   }
   .shots-dual {
     width: 100%;
@@ -623,22 +836,22 @@ function buildGuideHtml(): string {
   }
   .primary-dual {
     position: absolute;
-    top: 12px;
+    top: 10px;
     left: 0;
     width: 79%;
     z-index: 1;
   }
   .secondary-dual {
     position: absolute;
-    bottom: 12px;
+    bottom: 10px;
     right: 0;
     width: 74%;
     z-index: 2;
     border: 3px solid #334155;
-    box-shadow: 0 26px 60px rgba(2, 6, 23, 0.42);
+    box-shadow: 0 26px 60px rgba(2, 6, 23, 0.44);
   }
 
-  /* PAGE 12: COMPARISON / WORKFLOW SUMMARY TABLE */
+  /* SUMMARY TABLE PAGE */
   .table-card {
     background: #ffffff;
     border-radius: 18px;
@@ -660,80 +873,79 @@ function buildGuideHtml(): string {
     color: #ffffff;
   }
   .wf-table th {
-    padding: 18px 22px;
-    font-size: 16px;
+    padding: 15px 20px;
+    font-size: 15px;
     font-weight: 800;
   }
   .wf-table td {
-    padding: 15px 22px;
-    font-size: 15px;
+    padding: 12.5px 20px;
+    font-size: 14px;
     font-weight: 600;
     border-bottom: 1px solid #e2e8f0;
     color: #1e293b;
-    line-height: 1.65;
+    line-height: 1.6;
   }
   .wf-table tbody tr:nth-child(even) {
     background: #f8fafc;
   }
   .role-tag {
     display: inline-block;
-    padding: 3px 11px;
+    padding: 3px 10px;
     border-radius: 999px;
-    font-size: 13px;
+    font-size: 12.5px;
     font-weight: 800;
   }
 
-  /* PAGE 13: CLOSING DARK PAGE */
+  /* CLOSING DARK PAGE */
   .closing-body {
     flex: 1;
     display: flex;
     flex-direction: column;
     justify-content: center;
-    padding: 70px 100px 40px 100px;
-    gap: 48px;
+    padding: 68px 96px 40px 96px;
+    gap: 44px;
   }
   .closing-cols {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 72px;
+    gap: 68px;
     direction: rtl;
   }
   .closing-h {
-    font-size: 40px;
+    font-size: 38px;
     font-weight: 900;
     color: #ffffff;
-    margin-bottom: 22px;
+    margin-bottom: 20px;
   }
   .closing-list {
     list-style: none;
     display: flex;
     flex-direction: column;
-    gap: 18px;
+    gap: 16px;
   }
   .closing-list li {
     display: flex;
     align-items: flex-start;
     gap: 14px;
-    font-size: 18px;
+    font-size: 17px;
     font-weight: 600;
     color: #e2e8f0;
     line-height: 1.7;
   }
   .closing-bar {
     border-top: 1px solid rgba(148, 163, 184, 0.25);
-    padding-top: 24px;
+    padding-top: 22px;
     display: flex;
     justify-content: space-between;
     align-items: center;
     flex-direction: row-reverse;
   }
 
-  /* FOOTER */
   .page-footer {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding-top: 10px;
+    padding-top: 8px;
     font-size: 13px;
     font-weight: 600;
     color: #64748b;
@@ -746,40 +958,40 @@ function buildGuideHtml(): string {
   <section class="page dark-page">
     <div class="cover-wrap">
       <div class="cover-shot-bleed">
-        <img src="${coverShot}" alt="Billmate POS Restaurant Floor & Alert" />
+        <img src="${coverShot}" alt="Billmate POS Admin Console" />
       </div>
       <div class="cover-text">
         <div class="cover-logo-row">
           <img src="${logo}" alt="Billmate POS" />
           <div style="text-align:right;">
-            <div class="cover-en-tag">BILLMATE POS v1.0.3 • RESTAURANT EDITION</div>
-            <div class="ur" style="font-size:18px;font-weight:800;color:#e2e8f0;">ریسٹورنٹ یوزر اینڈ ٹریننگ گائیڈ</div>
+            <div class="cover-en-tag">BILLMATE POS v1.0.3 • COMPLETE RESTAURANT EDITION</div>
+            <div class="ur" style="font-size:18px;font-weight:800;color:#e2e8f0;">مکمل ریسٹورنٹ ایڈمن، ویٹر، شیف اور کیشیئر گائیڈ</div>
           </div>
         </div>
 
-        <h1 class="cover-title ur">بل میٹ ریسٹورنٹ<br/>ڈائن اِن اور ٹیک اوے گائیڈ</h1>
+        <h1 class="cover-title ur">بل میٹ ریسٹورنٹ<br/>مکمل یوزر اینڈ ٹریننگ مینول</h1>
         <p class="cover-sub ur">
-          ٹیک اوے کی براہِ راست کیشیئر بلنگ اور ڈائن اِن میں ویٹر کے ٹیبل آرڈر سے شیف کچن ڈسپلے، مخصوص ویٹر نوٹیفکیشن، کھانا سرو کرنے اور ٹیبل نمبر کے ساتھ بل کی ادائیگی تک مکمل تصویری رہنمائی۔
+          سب سے پہلے ایڈمن کنسول، مختلف اسٹاف اکاؤنٹس، مینو، انوینٹری، سپلائرز، رپورٹس اور بل ڈیزائنر — اور اس کے بعد ویٹر کے ٹیبل آرڈر، شیف کچن ڈسپلے (KDS)، مخصوص ویٹر الرٹ، ڈائریکٹ ٹیک اوے، ڈلیوری اور ٹیبل ہسٹری کی مکمل تصویری رہنمائی۔
         </p>
 
         <div class="cover-pills">
-          <span class="cover-pill ur">ڈائریکٹ ٹیک اوے (کیشیئر ID)</span>
-          <span class="cover-pill ur">لائیو ٹیبل اور کچن KOT</span>
-          <span class="cover-pill ur">مخصوص ویٹر کک الرٹ</span>
-          <span class="cover-pill ur">ٹیبل نمبر سیلز ہسٹری</span>
+          <span class="cover-pill ur">1. ایڈمن اور اسٹاف رولز</span>
+          <span class="cover-pill ur">2. ویٹر فلور اور KOT</span>
+          <span class="cover-pill ur">3. شیف کچن ڈسپلے (KDS)</span>
+          <span class="cover-pill ur">4. کیشیئر ڈائن اِن، ٹیک اوے و ڈلیوری</span>
         </div>
 
-        <div class="cover-studio">Billmate Commercial POS Ecosystem • Complete Staff Manual</div>
+        <div class="cover-studio">Billmate Commercial POS Ecosystem • Complete A-to-Z Restaurant Manual</div>
       </div>
     </div>
   </section>
 
-  <!-- PAGE 2: 12-CARD COMPLETE OVERVIEW -->
+  <!-- PAGE 2: 12-CARD COMPLETE SYSTEM OVERVIEW -->
   <section class="page light-page">
     <div>
       <div class="ov-header">
-        <h2 class="ov-heading ur">ریسٹورنٹ کا مکمل نظام، ایک ہی سافٹ ویئر میں</h2>
-        <span class="ov-sub ur">ٹیک اوے کاؤنٹر، ڈائننگ ہال، کچن اور کیش ریکارڈ کا آسان خلاصہ</span>
+        <h2 class="ov-heading ur">ریسٹورنٹ کا ہر شعبہ، ایک ہی مکمل سافٹ ویئر میں</h2>
+        <span class="ov-sub ur">ایڈمن بیک آفس سے لے کر ڈائننگ ہال، کچن اور کیش کاؤنٹر تک تمام 12 ماڈیولز</span>
       </div>
     </div>
 
@@ -788,113 +1000,132 @@ function buildGuideHtml(): string {
     </div>
 
     <footer class="page-footer">
-      <span class="footer-brand">Billmate POS v1.0.3 — Restaurant User Guide</span>
+      <span class="footer-brand">Billmate POS v1.0.3 — Complete Restaurant Manual (Admin • Waiter • Chef • Cashier)</span>
       <span class="footer-page">2</span>
     </footer>
   </section>
 
-  <!-- PAGES 3 - 11: STEP-BY-STEP VISUAL GUIDE ("WHERE TO CLICK") -->
+  <!-- PAGE 3: ALL RESTAURANT STAFF ACCOUNT TYPES & ROLES EXPLAINED -->
+  <section class="page light-page">
+    <div>
+      <div class="ov-header">
+        <h2 class="ov-heading ur">ریسٹورنٹ کے مختلف اسٹاف اکاؤنٹس اور ان کے اختیارات</h2>
+        <span class="ov-sub ur">ہر ملازم کے عہدے کے مطابق الگ لاگ اِن اور الگ اسکرین</span>
+      </div>
+    </div>
+
+    <div class="roles-grid">
+      ${rolesGridHtml}
+    </div>
+
+    <footer class="page-footer">
+      <span class="footer-brand">Billmate POS v1.0.3 — Complete Restaurant Manual (Admin • Waiter • Chef • Cashier)</span>
+      <span class="footer-page">3</span>
+    </footer>
+  </section>
+
+  <!-- PAGES 4 - 20: STEP-BY-STEP VISUAL SPREADS (ADMIN -> WAITER -> CHEF -> CASHIER) -->
   ${featurePagesHtml}
 
-  <!-- PAGE 12: QUICK REFERENCE CHEAT-SHEET TABLE (TAKEAWAY VS DINE-IN STEPS) -->
+  <!-- PAGE 21: MASTER WORKFLOW CHEAT-SHEET TABLE -->
   <section class="page light-page">
-    <div class="ov-header" style="margin-bottom:18px;">
-      <h2 class="ov-heading ur">فوری خلاصہ: کس مرحلے پر کون کہاں کلک کرے؟</h2>
-      <span class="ov-sub ur">کیشیئر، ویٹر اور شیف کے لیے ایک نظر میں مکمل ورک فلو چارٹ</span>
+    <div class="ov-header" style="margin-bottom:16px;">
+      <h2 class="ov-heading ur">مکمل ورک فلو چارٹ: ایڈمن، ویٹر، شیف اور کیشیئر کہاں کلک کریں؟</h2>
+      <span class="ov-sub ur">سیٹ اپ سے لے کر ڈائن اِن، ٹیک اوے اور ہوم ڈلیوری بلنگ تک فوری خلاصہ</span>
     </div>
 
     <div class="table-card">
       <table class="wf-table ur">
         <thead>
           <tr>
-            <th>آرڈر کی قسم / مرحلہ</th>
-            <th>ذمہ دار اسٹاف</th>
-            <th>اسکرین / سیکشن</th>
+            <th>مرحلہ / کام</th>
+            <th>ذمہ دار اکاؤنٹ</th>
+            <th>اسکرین</th>
             <th>کہاں کلک کرنا ہے؟ (Where to Click)</th>
-            <th>سسٹم میں کیا نتیجہ نکلے گا؟</th>
+            <th>نتیجہ</th>
           </tr>
         </thead>
         <tbody>
           <tr>
-            <td><strong>ٹیک اوے (پارسل)</strong></td>
-            <td><span class="role-tag" style="background:#e0e7ff;color:#3730a3;">کیشیئر (Cashier)</span></td>
-            <td>مین بلنگ رجسٹر (<span class="ltr">Register</span>)</td>
-            <td><span class="ltr">TAKEAWAY</span> ← کھانے منتخب کریں ← <span class="ltr">PAY</span> ← <span class="ltr">Complete Sale</span></td>
-            <td>بغیر کسی ٹیبل کے سیدھا کیشیئر ID سے بل اور <span class="ltr">TAKEAWAY</span> رسید پرنٹ۔</td>
+            <td><strong>اسٹاف، مینو، ٹیبلز اور ٹیکس سیٹ اپ</strong></td>
+            <td><span class="role-tag" style="background:#e0e7ff;color:#3730a3;">ایڈمن (Admin)</span></td>
+            <td><span class="ltr">Admin Console</span></td>
+            <td><span class="ltr">Staff Accounts</span> • <span class="ltr">Restaurant Floor</span> • <span class="ltr">Products</span> • <span class="ltr">Store Settings</span></td>
+            <td>اسٹاف PINs، ہالز/میزیں، کھانوں کا مینو، ٹیکس اور رسید ڈیزائن تیار۔</td>
           </tr>
           <tr>
-            <td><strong>ڈائن اِن • 1. آرڈر لینا</strong></td>
+            <td><strong>اسٹاک، سپلائرز اور منافع رپورٹس</strong></td>
+            <td><span class="role-tag" style="background:#ede9fe;color:#5b21b6;">ایڈمن / مینیجر</span></td>
+            <td><span class="ltr">Admin Console</span></td>
+            <td><span class="ltr">Inventory &amp; Stock</span> • <span class="ltr">Vendors &amp; POs</span> • <span class="ltr">Reports &amp; P&amp;L</span></td>
+            <td>کچن انوینٹری، سپلائر GRN وصولی اور روزانہ نفع و نقصان کنٹرول میں۔</td>
+          </tr>
+          <tr>
+            <td><strong>ڈائن اِن • 1. ٹیبل آرڈر لینا</strong></td>
             <td><span class="role-tag" style="background:#cffafe;color:#155e75;">ویٹر (Waiter)</span></td>
-            <td>ڈائننگ فلور (<span class="ltr">Floor &amp; Tables</span>)</td>
-            <td>خالی ٹیبل کارڈ (مثلاً <span class="ltr">Table 04</span>) ← <span class="ltr">+ Menu Items</span> ← <span class="ltr">Send to Kitchen</span></td>
-            <td>ٹیبل <span class="ltr">OCCUPIED</span> ہو جائے گا اور KOT فوری شیف کی اسکرین پر پہنچ جائے گا۔</td>
+            <td><span class="ltr">Floor &amp; Tables</span></td>
+            <td>خالی میز (<span class="ltr">Table 04</span>) ← <span class="ltr">+ Menu Items</span> ← نوٹس ← <span class="ltr">Send to Kitchen</span></td>
+            <td>میز <span class="ltr">OCCUPIED</span> ہو جاتی ہے اور KOT فوری کچن میں شیف کو ملتا ہے۔</td>
           </tr>
           <tr>
-            <td><strong>ڈائن اِن • 2. کھانا پکانا</strong></td>
+            <td><strong>ڈائن اِن • 2. کھانا پکانا اور الرٹ</strong></td>
             <td><span class="role-tag" style="background:#fef3c7;color:#92400e;">شیف (Chef)</span></td>
-            <td>کچن ڈسپلے (<span class="ltr">Kitchen KDS</span>)</td>
+            <td><span class="ltr">Kitchen KDS</span></td>
             <td>پہلے <span class="ltr">Start Cooking</span> ← تیار ہونے پر <span class="ltr">Mark Cooked — Notify Waiter</span></td>
-            <td>صرف اسی ویٹر کو گھنٹی اور سبز الرٹ جائے گا جس نے یہ آرڈر بھیجا تھا۔</td>
+            <td>صرف آرڈر بھیجنے والے مخصوص ویٹر کو گھنٹی اور سبز پک اپ الرٹ ملتا ہے۔</td>
           </tr>
           <tr>
-            <td><strong>ڈائن اِن • 3. کھانا پیش کرنا</strong></td>
+            <td><strong>ڈائن اِن • 3. سرو اور ٹیبل بل</strong></td>
             <td><span class="role-tag" style="background:#cffafe;color:#155e75;">متعلقہ ویٹر</span></td>
-            <td>ڈائننگ فلور الرٹ بینر</td>
-            <td>سبز الرٹ پٹی یا ٹیبل پینل میں <span class="ltr">Mark Food Served</span> پر کلک کریں</td>
-            <td>ٹکٹ شیف کی کچن اسکرین سے ہٹ جائے گا اور ٹیبل پر <span class="ltr">FOOD SERVED</span> آ جائے گا۔</td>
+            <td><span class="ltr">Floor &amp; Tables</span></td>
+            <td>کھانا پیش کر کے <span class="ltr">Mark Food Served</span> ← آخر میں <span class="ltr">Generate Table Bill</span></td>
+            <td>کچن اسکرین صاف، مہمان کے لیے کچا بل پرنٹ اور کیشیئر کو پیمنٹ نوٹیفکیشن۔</td>
           </tr>
           <tr>
-            <td><strong>ڈائن اِن • 4. بل بنانا</strong></td>
-            <td><span class="role-tag" style="background:#cffafe;color:#155e75;">متعلقہ ویٹر</span></td>
-            <td>ڈائننگ فلور دائیں پینل</td>
-            <td>ٹیبل منتخب کریں ← <span class="ltr">Generate Table Bill</span> ← <span class="ltr">Print Table Bill</span></td>
-            <td>مہمان کے لیے کچا بل پرنٹ ہوگا اور کیشیئر کاؤنٹر پر ٹیبل بل الرٹ چلا جائے گا۔</td>
-          </tr>
-          <tr>
-            <td><strong>ڈائن اِن • 5. بل کی ادائیگی</strong></td>
+            <td><strong>ڈائن اِن • 4. بل کی وصولی</strong></td>
             <td><span class="role-tag" style="background:#d1fae5;color:#065f46;">کیشیئر (Cashier)</span></td>
-            <td>مین بلنگ رجسٹر (<span class="ltr">Register</span>)</td>
-            <td>نیلی پٹی میں <span class="ltr">Pay Table 04</span> ← نقد/کارڈ رقم ← <span class="ltr">Complete Sale</span></td>
-            <td>پکی رسید پر <span class="ltr">DINE IN • Table 04</span> چھپے گا اور ٹیبل خودکار خالی ہو جائے گا۔</td>
+            <td><span class="ltr">POS Register</span></td>
+            <td>اوپر نیلی پٹی میں <span class="ltr">Pay Table 04</span> ← رقم درج کریں ← <span class="ltr">Complete Sale</span></td>
+            <td>پکی رسید پر <span class="ltr">DINE IN • Table 04</span> چھپتا ہے اور میز خالی ہو جاتی ہے۔</td>
           </tr>
           <tr>
-            <td><strong>ڈائن اِن • 6. ریکارڈ چیک کرنا</strong></td>
-            <td><span class="role-tag" style="background:#e0e7ff;color:#3730a3;">کیشیئر / ایڈمن</span></td>
-            <td>سیلز ہسٹری (<span class="ltr">History</span>)</td>
-            <td>بائیں مینو میں <span class="ltr">History</span> ← سرچ میں <span class="ltr">Table 04</span> لکھیں ← <span class="ltr">Details / Reprint</span></td>
-            <td>ہر بل ٹیبل نمبر، ویٹر کے نام اور کیشیئر کے نام کے ساتھ محفوظ نظر آئے گا۔</td>
+            <td><strong>ڈائریکٹ ٹیک اوے اور ڈلیوری</strong></td>
+            <td><span class="role-tag" style="background:#d1fae5;color:#065f46;">کیشیئر (Cashier)</span></td>
+            <td><span class="ltr">POS Register</span></td>
+            <td><span class="ltr">TAKEAWAY</span> یا <span class="ltr">DELIVERY</span> ← کھانے چنیں ← <span class="ltr">PAY</span> ← <span class="ltr">Complete Sale</span></td>
+            <td>بغیر ٹیبل کے سیدھا کیشیئر ID سے بل اور <span class="ltr">History</span> میں مکمل ریکارڈ۔</td>
           </tr>
         </tbody>
       </table>
     </div>
 
     <footer class="page-footer">
-      <span class="footer-brand">Billmate POS v1.0.3 — Restaurant User Guide</span>
-      <span class="footer-page">12</span>
+      <span class="footer-brand">Billmate POS v1.0.3 — Complete Restaurant Manual (Admin • Waiter • Chef • Cashier)</span>
+      <span class="footer-page">21</span>
     </footer>
   </section>
 
-  <!-- PAGE 13: DARK CLOSING QUICK-START PAGE -->
+  <!-- PAGE 22: DARK CLOSING CHECKLIST & DEPLOYMENT PAGE -->
   <section class="page dark-page">
     <div class="closing-body">
       <div class="closing-cols">
         <div class="ur">
-          <h2 class="closing-h">سسٹم چلانے کے لیے کیا درکار ہے؟</h2>
+          <h2 class="closing-h">ریسٹورنٹ میں سسٹم لگانے کے لیے ضروری اشیاء</h2>
           <ul class="closing-list">
-            <li>${CHECK_DARK_SVG}<span>ونڈوز 10 یا ونڈوز 11 کمپیوٹر یا ٹچ پی او ایس ٹرمینل (کیشیئر، ویٹر اور کچن کے لیے ایک یا الگ الگ کمپیوٹرز)</span></li>
-            <li>${CHECK_DARK_SVG}<span>بل میٹ ریسٹورنٹ کمرشل لائسنس کی (<span class="ltr">License Key</span>)</span></li>
-            <li>${CHECK_DARK_SVG}<span>80mm یا 58mm تھرمل پرنٹر (کاؤنٹر رسید، ٹیبل گیسٹ چیک اور کچن KOT پرچی کے لیے)</span></li>
-            <li>${CHECK_DARK_SVG}<span>ملٹی ٹرمینل چلانے کے لیے دکان کا لوکل Wi-Fi یا LAN کیبل (انٹرنیٹ بند ہو تب بھی آپس میں سنک چلتا ہے)</span></li>
+            <li>${CHECK_DARK_SVG}<span>ونڈوز 10 یا ونڈوز 11 کمپیوٹر / ٹچ پی او ایس (آپ ایک ہی کمپیوٹر پر یا کیشیئر، ویٹر اور کچن کے الگ الگ ٹرمینلز پر چلا سکتے ہیں)</span></li>
+            <li>${CHECK_DARK_SVG}<span>بل میٹ کمرشل ریسٹورنٹ لائسنس کی (<span class="ltr">Restaurant License Key</span>)</span></li>
+            <li>${CHECK_DARK_SVG}<span>80mm یا 58mm تھرمل پرنٹر (کاؤنٹر رسید، ٹیبل گیسٹ چیک اور کچن KOT کے لیے) اور کیش ڈراور</span></li>
+            <li>${CHECK_DARK_SVG}<span>ملٹی ٹرمینل چلانے کے لیے لوکل Wi-Fi راؤٹر یا LAN کیبل (انٹرنیٹ بند ہونے پر بھی تمام ٹرمینلز آپس میں فوری سنک رہتے ہیں)</span></li>
           </ul>
         </div>
 
         <div class="ur">
-          <h2 class="closing-h">پہلے دن شروعات کیسے کریں؟</h2>
+          <h2 class="closing-h">ایڈمن کے لیے پہلے دن کی ترتیب (1 تا 4)</h2>
           <ul class="closing-list">
-            <li>${CHECK_DARK_SVG}<span>ایڈمن ہب میں <span class="ltr">Staff Accounts</span> کھول کر اپنے کیشیئر، ویٹرز اور شیف کے PIN اکاؤنٹس بنائیں</span></li>
-            <li>${CHECK_DARK_SVG}<span><span class="ltr">Products &amp; Catalog</span> میں اپنے ریسٹورنٹ کے کھانے، کیٹیگریز اور قیمتیں شامل کریں</span></li>
-            <li>${CHECK_DARK_SVG}<span><span class="ltr">Restaurant Floor</span> میں اپنے ہالز اور ٹیبل نمبرز (جیسے <span class="ltr">Table 01</span> تا <span class="ltr">Table 15</span>) ترتیب دیں</span></li>
-            <li>${CHECK_DARK_SVG}<span>ٹیک اوے کے لیے سیدھا کیشیئر رجسٹر استعمال کریں اور ڈائن اِن کے لیے اس گائیڈ کے مطابق ٹیبل آرڈر شروع کریں!</span></li>
+            <li>${CHECK_DARK_SVG}<span><strong>1. اسٹاف بنائیں:</strong> ایڈمن کنسول میں <span class="ltr">Staff Accounts</span> کھول کر مینیجر، کیشیئر، ویٹرز اور شیف کے PIN اکاؤنٹس بنائیں</span></li>
+            <li>${CHECK_DARK_SVG}<span><strong>2. ہالز اور میزیں:</strong> <span class="ltr">Restaurant Floor</span> میں اپنے ڈائننگ ہالز اور ٹیبل نمبرز سیٹ کریں</span></li>
+            <li>${CHECK_DARK_SVG}<span><strong>3. مینو اور بل ڈیزائن:</strong> <span class="ltr">Products &amp; Catalog</span> میں کھانے ڈالیں اور <span class="ltr">Store Settings</span> میں ٹیکس، سروس چارج اور لوگو سیٹ کریں</span></li>
+            <li>${CHECK_DARK_SVG}<span><strong>4. سروس شروع کریں:</strong> ویٹر ٹیبل آرڈر لیں، شیف KDS پر تیار مارک کریں اور کیشیئر ڈائن اِن و ٹیک اوے بلنگ چلائیں!</span></li>
           </ul>
         </div>
       </div>
@@ -903,10 +1134,10 @@ function buildGuideHtml(): string {
         <div style="display:flex;align-items:center;gap:14px;flex-direction:row-reverse;">
           <img src="${logo}" alt="Logo" style="width:44px;height:44px;border-radius:10px;" />
           <div class="ur" style="font-size:18px;font-weight:800;color:#38bdf8;">
-            بل میٹ پی او ایس (Billmate POS v1.0.3) — جدید ریسٹورنٹ بلنگ اینڈ کچن مینجمنٹ سسٹم
+            بل میٹ پی او ایس (Billmate POS v1.0.3) — مکمل ریسٹورنٹ ایڈمن، فلور، کچن اور بلنگ سسٹم
           </div>
         </div>
-        <div style="font-size:14px;color:#94a3b8;font-weight:700;">Page 13 of 13</div>
+        <div style="font-size:14px;color:#94a3b8;font-weight:700;">Page 22 of 22</div>
       </div>
     </div>
   </section>
@@ -973,8 +1204,8 @@ async function renderPdf() {
   console.log(`Wrote HTML guide (${Math.round(html.length / 1024)} KB): ${OUT_HTML}`);
 
   const browserExe = findBrowser();
-  const debugPort = 9355;
-  const userDataDir = path.join(ROOT_DIR, 'scratch', `_pdf_profile_${Date.now()}`);
+  const debugPort = 9357;
+  const userDataDir = path.join(ROOT_DIR, 'scratch', `_pdf_full_profile_${Date.now()}`);
   fs.mkdirSync(userDataDir, { recursive: true });
 
   const fileUrl = `file:///${OUT_HTML.replace(/\\/g, '/')}`;
@@ -999,14 +1230,13 @@ async function renderPdf() {
     await cdp.send('Page.enable');
     await cdp.send('Runtime.enable');
     await cdp.send('Page.navigate', { url: fileUrl });
-    await sleep(2500);
+    await sleep(2800);
 
-    // Wait for Google Fonts (Noto Sans Arabic & Inter) + all base64 images to finish loading
     await cdp.send('Runtime.evaluate', {
       expression: `Promise.all([document.fonts.ready, ...Array.from(document.images).map(img => img.complete ? Promise.resolve() : new Promise(r => { img.onload = r; img.onerror = r; }))])`,
       awaitPromise: true
     });
-    await sleep(800);
+    await sleep(900);
 
     const pdfRes = await cdp.send('Page.printToPDF', {
       landscape: false,
@@ -1022,7 +1252,7 @@ async function renderPdf() {
 
     const pdfBuf = Buffer.from(pdfRes.data, 'base64');
     fs.writeFileSync(OUT_PDF, pdfBuf);
-    console.log(`Generated PDF (${(pdfBuf.length / (1024 * 1024)).toFixed(2)} MB): ${OUT_PDF}`);
+    console.log(`Generated Complete 22-Page PDF (${(pdfBuf.length / (1024 * 1024)).toFixed(2)} MB): ${OUT_PDF}`);
   } finally {
     cdp.close();
     try { proc.kill(); } catch { /* ignore */ }

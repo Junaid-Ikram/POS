@@ -37,7 +37,6 @@ async function startStaticAndMockServer(): Promise<{ server: http.Server; baseUr
     const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
     const pathname = reqUrl.pathname;
 
-    // Mock Authority endpoints so validateLicenseOnline always returns ACTIVE immediately
     if (pathname === '/api/v1/licensing/validate') {
       res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
       res.end(JSON.stringify({ success: true, data: { status: 'ACTIVE' } }));
@@ -170,6 +169,8 @@ function buildSeedStorageScript(baseUrl: string, theme: 'dark' | 'light' = 'dark
         'purchasing',
         'reports',
         'multi_counter',
+        'multi_branch',
+        'customer_credit',
         'restaurant',
         'restaurant:floor_tables',
         'restaurant:kot_kitchen',
@@ -193,13 +194,14 @@ function buildSeedStorageScript(baseUrl: string, theme: 'dark' | 'light' = 'dark
     city: 'Lahore',
     currency: 'PKR',
     taxRegistrationNumber: 'STRN-8841209-7',
-    shiftMode: 'DISABLED',
+    shiftMode: 'SINGLE_DAILY',
     defaultTaxRateId: 'tax_gst_restaurant',
-    defaultTaxName: 'GST (5%)',
+    defaultTaxName: 'Restaurant GST (5%)',
     defaultTaxRateBasisPoints: 500,
     taxInclusivePricing: false,
     posCharges: [
-      { id: 'chg_service', name: 'Service Charge (Dine-In)', type: 'FIXED', value: 5000, enabled: true, scope: 'DINE_IN' }
+      { id: 'chg_service', name: 'Service Charge (Dine-In)', type: 'FIXED', value: 5000, enabled: true, orderModes: ['DINE_IN'] },
+      { id: 'chg_packing', name: 'Parcel Packing Box', type: 'FIXED', value: 3000, enabled: true, orderModes: ['TAKEAWAY', 'DELIVERY'] }
     ],
     receiptHeader: 'ZAUQ-E-LAHORE RESTAURANT',
     receiptFooter: 'Shukriya! Dobara Tashreef Layein • Software by Billmate POS',
@@ -208,14 +210,37 @@ function buildSeedStorageScript(baseUrl: string, theme: 'dark' | 'light' = 'dark
 
   const users = [
     {
+      id: 'usr_admin_owner',
+      licenseId: licId,
+      storeId,
+      username: 'junaid',
+      fullName: 'Junaid Ikram (Admin / Owner)',
+      role: 'ADMIN',
+      phone: '0300-8411223',
+      defaultPin: '0000',
+      permissionsJson: JSON.stringify(['*'])
+    },
+    {
+      id: 'usr_manager_tariq',
+      licenseId: licId,
+      storeId,
+      username: 'kamran',
+      fullName: 'Kamran Malik (Floor Manager)',
+      role: 'MANAGER',
+      phone: '0321-4455667',
+      defaultPin: '5555',
+      permissionsJson: JSON.stringify(['pos:*', 'inventory:*', 'reports:*', 'shift:*', 'customer:*', 'restaurant:floor_tables', 'restaurant:take_orders'])
+    },
+    {
       id: 'usr_cashier_hamza',
       licenseId: licId,
       storeId,
       username: 'hamza',
       fullName: 'Hamza (Cashier)',
       role: 'CASHIER',
+      phone: '0333-7788990',
       defaultPin: '1111',
-      permissionsJson: JSON.stringify(['pos:checkout', 'pos:apply_discount', 'pos:reprint_receipt', 'restaurant:floor_tables', 'shift:open_close'])
+      permissionsJson: JSON.stringify(['pos:checkout', 'pos:apply_discount', 'pos:reprint_receipt', 'restaurant:floor_tables', 'shift:open_close', 'customer:view_khata', 'customer:record_payment'])
     },
     {
       id: 'usr_waiter_bilal',
@@ -224,6 +249,7 @@ function buildSeedStorageScript(baseUrl: string, theme: 'dark' | 'light' = 'dark
       username: 'bilal',
       fullName: 'Bilal (Waiter)',
       role: 'WAITER',
+      phone: '0301-2233445',
       defaultPin: '2222',
       permissionsJson: JSON.stringify(['restaurant:floor_tables', 'restaurant:take_orders'])
     },
@@ -234,6 +260,7 @@ function buildSeedStorageScript(baseUrl: string, theme: 'dark' | 'light' = 'dark
       username: 'usman',
       fullName: 'Usman (Waiter)',
       role: 'WAITER',
+      phone: '0302-9988776',
       defaultPin: '3333',
       permissionsJson: JSON.stringify(['restaurant:floor_tables', 'restaurant:take_orders'])
     },
@@ -244,18 +271,9 @@ function buildSeedStorageScript(baseUrl: string, theme: 'dark' | 'light' = 'dark
       username: 'chef',
       fullName: 'Ustad Tariq (Head Chef)',
       role: 'CHEF',
+      phone: '0345-6677889',
       defaultPin: '4444',
       permissionsJson: JSON.stringify(['restaurant:kds_view', 'restaurant:prep_status'])
-    },
-    {
-      id: 'usr_admin_owner',
-      licenseId: licId,
-      storeId,
-      username: 'admin',
-      fullName: 'Junaid Ikram (Owner)',
-      role: 'ADMIN',
-      defaultPin: '0000',
-      permissionsJson: JSON.stringify(['*'])
     }
   ];
 
@@ -268,14 +286,14 @@ function buildSeedStorageScript(baseUrl: string, theme: 'dark' | 'light' = 'dark
   ];
 
   const products = [
-    { id: 'prd_mutton_karahi', sku: 'REST-MK-01', barcode: '8964001001', name: 'Special Mutton Karahi (Full)', categoryId: 'cat_karahi', categoryName: 'Karahi & Handi', unit: 'PIECE', costPriceCents: 190000, sellingPriceCents: 320000, currentStock: 25, taxRateBasisPoints: 500 },
-    { id: 'prd_chicken_handi', sku: 'REST-CH-02', barcode: '8964001002', name: 'Chicken Makhni Handi', categoryId: 'cat_karahi', categoryName: 'Karahi & Handi', unit: 'PIECE', costPriceCents: 105000, sellingPriceCents: 185000, currentStock: 30, taxRateBasisPoints: 500 },
-    { id: 'prd_seekh_kabab', sku: 'REST-BBQ-01', barcode: '8964001003', name: 'Reshmi Seekh Kabab (Platter)', categoryId: 'cat_bbq', categoryName: 'Charcoal BBQ', unit: 'PIECE', costPriceCents: 65000, sellingPriceCents: 125000, currentStock: 40, taxRateBasisPoints: 500 },
-    { id: 'prd_malai_boti', sku: 'REST-BBQ-02', barcode: '8964001004', name: 'Chicken Malai Boti (12 Pcs)', categoryId: 'cat_bbq', categoryName: 'Charcoal BBQ', unit: 'PIECE', costPriceCents: 60000, sellingPriceCents: 115000, currentStock: 35, taxRateBasisPoints: 500 },
-    { id: 'prd_sindhi_biryani', sku: 'REST-RIC-01', barcode: '8964001005', name: 'Special Mutton Biryani', categoryId: 'cat_rice', categoryName: 'Biryani & Pulao', unit: 'PIECE', costPriceCents: 45000, sellingPriceCents: 85000, currentStock: 50, taxRateBasisPoints: 500 },
-    { id: 'prd_garlic_naan', sku: 'REST-BRD-01', barcode: '8964001006', name: 'Garlic Roghni Naan', categoryId: 'cat_bread', categoryName: 'Tandoor & Naan', unit: 'PIECE', costPriceCents: 4000, sellingPriceCents: 12000, currentStock: 200, taxRateBasisPoints: 500 },
-    { id: 'prd_mint_margarita', sku: 'REST-DRK-01', barcode: '8964001007', name: 'Fresh Mint Margarita', categoryId: 'cat_drinks', categoryName: 'Drinks & Lassi', unit: 'PIECE', costPriceCents: 12000, sellingPriceCents: 35000, currentStock: 90, taxRateBasisPoints: 500 },
-    { id: 'prd_sweet_lassi', sku: 'REST-DRK-02', barcode: '8964001008', name: 'Punjabi Sweet Lassi Jug', categoryId: 'cat_drinks', categoryName: 'Drinks & Lassi', unit: 'PIECE', costPriceCents: 25000, sellingPriceCents: 65000, currentStock: 40, taxRateBasisPoints: 500 }
+    { id: 'prd_mutton_karahi', sku: 'REST-MK-01', barcode: '8964001001112', name: 'Special Mutton Karahi (Full)', categoryId: 'cat_karahi', categoryName: 'Karahi & Handi', unit: 'PIECE', costPriceCents: 190000, sellingPriceCents: 320000, currentStock: 25, lowStockThreshold: 8, taxRateBasisPoints: 500 },
+    { id: 'prd_chicken_handi', sku: 'REST-CH-02', barcode: '8964001002119', name: 'Chicken Makhni Handi', categoryId: 'cat_karahi', categoryName: 'Karahi & Handi', unit: 'PIECE', costPriceCents: 105000, sellingPriceCents: 185000, currentStock: 30, lowStockThreshold: 8, taxRateBasisPoints: 500 },
+    { id: 'prd_seekh_kabab', sku: 'REST-BBQ-01', barcode: '8964001003116', name: 'Reshmi Seekh Kabab (Platter)', categoryId: 'cat_bbq', categoryName: 'Charcoal BBQ', unit: 'PIECE', costPriceCents: 65000, sellingPriceCents: 125000, currentStock: 40, lowStockThreshold: 10, taxRateBasisPoints: 500 },
+    { id: 'prd_malai_boti', sku: 'REST-BBQ-02', barcode: '8964001004113', name: 'Chicken Malai Boti (12 Pcs)', categoryId: 'cat_bbq', categoryName: 'Charcoal BBQ', unit: 'PIECE', costPriceCents: 60000, sellingPriceCents: 115000, currentStock: 35, lowStockThreshold: 10, taxRateBasisPoints: 500 },
+    { id: 'prd_sindhi_biryani', sku: 'REST-RIC-01', barcode: '8964001005110', name: 'Special Mutton Biryani', categoryId: 'cat_rice', categoryName: 'Biryani & Pulao', unit: 'PIECE', costPriceCents: 45000, sellingPriceCents: 85000, currentStock: 50, lowStockThreshold: 12, taxRateBasisPoints: 500 },
+    { id: 'prd_garlic_naan', sku: 'REST-BRD-01', barcode: '8964001006117', name: 'Garlic Roghni Naan', categoryId: 'cat_bread', categoryName: 'Tandoor & Naan', unit: 'PIECE', costPriceCents: 4000, sellingPriceCents: 12000, currentStock: 200, lowStockThreshold: 30, taxRateBasisPoints: 500 },
+    { id: 'prd_mint_margarita', sku: 'REST-DRK-01', barcode: '8964001007114', name: 'Fresh Mint Margarita', categoryId: 'cat_drinks', categoryName: 'Drinks & Lassi', unit: 'PIECE', costPriceCents: 12000, sellingPriceCents: 35000, currentStock: 90, lowStockThreshold: 15, taxRateBasisPoints: 500 },
+    { id: 'prd_sweet_lassi', sku: 'REST-DRK-02', barcode: '8964001008111', name: 'Punjabi Sweet Lassi Jug', categoryId: 'cat_drinks', categoryName: 'Drinks & Lassi', unit: 'PIECE', costPriceCents: 25000, sellingPriceCents: 65000, currentStock: 40, lowStockThreshold: 10, taxRateBasisPoints: 500 }
   ];
 
   const floors = [
@@ -314,6 +332,123 @@ function buildSeedStorageScript(baseUrl: string, theme: 'dark' | 'light' = 'dark
     }
   ];
 
+  const vendors = [
+    { id: 'vend_meat', name: 'Al-Madina Fresh Mutton & Poultry', contactPerson: 'Haji Rafaqat', phone: '0300-4123987', city: 'Lahore', balancePayableCents: 4500000 },
+    { id: 'vend_spice', name: 'Punjab Basmati & Spice Traders', contactPerson: 'Sheikh Naveed', phone: '0321-8844210', city: 'Lahore', balancePayableCents: 1800000 },
+    { id: 'vend_bev', name: 'Lahore Beverages & Dairy Supply', contactPerson: 'Asif Mehmood', phone: '0333-4499110', city: 'Lahore', balancePayableCents: 0 }
+  ];
+
+  const purchaseOrders = [
+    {
+      id: 'po_101',
+      poNumber: 'PO-841920',
+      vendorId: 'vend_meat',
+      vendorName: 'Al-Madina Fresh Mutton & Poultry',
+      status: 'RECEIVED',
+      expectedDate: now.slice(0, 10),
+      totalCents: 6850000,
+      items: [{ productId: 'prd_mutton_karahi', name: 'Fresh Mutton & Chicken Stock Lot', quantity: 35, unitCostCents: 195714 }],
+      createdAt: new Date(Date.now() - 5 * 3600000).toISOString()
+    },
+    {
+      id: 'po_102',
+      poNumber: 'PO-841955',
+      vendorId: 'vend_spice',
+      vendorName: 'Punjab Basmati & Spice Traders',
+      status: 'ORDERED',
+      expectedDate: now.slice(0, 10),
+      totalCents: 2250000,
+      items: [{ productId: 'prd_sindhi_biryani', name: 'Super Kernel Basmati & Masala Bags', quantity: 50, unitCostCents: 45000 }],
+      createdAt: new Date(Date.now() - 2 * 3600000).toISOString()
+    }
+  ];
+
+  const customers = [
+    { id: 'cust_corp_1', name: 'TechLogix Corporate Account', phone: '0300-8455110', cnic: '35202-4411223-1', address: 'MM Alam Tower, Gulberg III', creditLimitCents: 15000000, currentBalanceCents: 3450000, loyaltyPoints: 680 },
+    { id: 'cust_vip_2', name: 'Dr. Salman Farooq (VIP Family)', phone: '0321-4400998', cnic: '35202-8877665-3', address: 'DHA Phase 5, Lahore', creditLimitCents: 5000000, currentBalanceCents: 850000, loyaltyPoints: 310 }
+  ];
+
+  const movements = [
+    { id: 'mov_1', product_name: 'Special Mutton Karahi (Full)', productId: 'prd_mutton_karahi', type: 'PURCHASE', quantity: 25, balance_after: 25, reason: 'Morning kitchen prep & GRN #PO-841920', created_at: new Date(Date.now() - 4 * 3600000).toISOString() },
+    { id: 'mov_2', product_name: 'Chicken Makhni Handi', productId: 'prd_chicken_handi', type: 'PURCHASE', quantity: 30, balance_after: 30, reason: 'Morning kitchen batch stock', created_at: new Date(Date.now() - 4 * 3600000).toISOString() },
+    { id: 'mov_3', product_name: 'Garlic Roghni Naan', productId: 'prd_garlic_naan', type: 'ADJUSTMENT', quantity: 200, balance_after: 200, reason: 'Tandoor dough tray count', created_at: new Date(Date.now() - 3 * 3600000).toISOString() }
+  ];
+
+  // Seed initial historical sales so Admin Overview charts & Reports look rich and realistic immediately!
+  const seededSales = [
+    {
+      id: 'sale_hist_1',
+      invoiceNumber: 'INV-22041102',
+      storeId,
+      registerId: 'REG-01',
+      userId: 'usr_cashier_hamza',
+      userName: 'Hamza (Cashier)',
+      customerName: 'TechLogix Corporate Account',
+      status: 'COMPLETED',
+      orderMode: 'DINE_IN',
+      tableId: 'tbl_vip_01',
+      tableNumber: 'Family VIP 01',
+      waiterId: 'usr_waiter_usman',
+      waiterName: 'Usman (Waiter)',
+      subtotalCents: 1120000,
+      discountCents: 0,
+      taxCents: 56000,
+      posChargesCents: 5000,
+      totalCents: 1181000,
+      paidCents: 1200000,
+      changeCents: 19000,
+      itemsCount: 9,
+      createdAt: new Date(Date.now() - 3 * 3600000).toISOString(),
+      items: [
+        { productId: 'prd_mutton_karahi', name: 'Special Mutton Karahi (Full)', sku: 'REST-MK-01', quantity: 2, unitCostCents: 190000, unitPriceCents: 320000, netAmountCents: 640000 },
+        { productId: 'prd_seekh_kabab', name: 'Reshmi Seekh Kabab (Platter)', sku: 'REST-BBQ-01', quantity: 3, unitCostCents: 65000, unitPriceCents: 125000, netAmountCents: 375000 },
+        { productId: 'prd_mint_margarita', name: 'Fresh Mint Margarita', sku: 'REST-DRK-01', quantity: 3, unitCostCents: 12000, unitPriceCents: 35000, netAmountCents: 105000 }
+      ],
+      payments: [{ method: 'CARD_1LINK', amountCents: 1181000 }]
+    },
+    {
+      id: 'sale_hist_2',
+      invoiceNumber: 'INV-22048890',
+      storeId,
+      registerId: 'REG-01',
+      userId: 'usr_cashier_hamza',
+      userName: 'Hamza (Cashier)',
+      customerName: 'Walk-in Customer',
+      status: 'COMPLETED',
+      orderMode: 'DELIVERY',
+      subtotalCents: 435000,
+      discountCents: 0,
+      taxCents: 21750,
+      posChargesCents: 3000,
+      totalCents: 459750,
+      paidCents: 500000,
+      changeCents: 40250,
+      itemsCount: 4,
+      notes: 'Delivery: 0300-4455991 House 24-B Gulberg III',
+      createdAt: new Date(Date.now() - 1.5 * 3600000).toISOString(),
+      items: [
+        { productId: 'prd_chicken_handi', name: 'Chicken Makhni Handi', sku: 'REST-CH-02', quantity: 2, unitCostCents: 105000, unitPriceCents: 185000, netAmountCents: 370000 },
+        { productId: 'prd_sweet_lassi', name: 'Punjabi Sweet Lassi Jug', sku: 'REST-DRK-02', quantity: 1, unitCostCents: 25000, unitPriceCents: 65000, netAmountCents: 65000 }
+      ],
+      payments: [{ method: 'CASH', amountCents: 500000, changeCents: 40250 }]
+    }
+  ];
+
+  const backups = [
+    {
+      id: 'billmate-pos-v1.0.3-auto-daily.bmtsnap',
+      fileName: 'billmate-pos-v1.0.3-auto-daily.bmtsnap',
+      filePath: '%APPDATA%\\Billmate POS\\vaults\\lic_rest_guide_2027\\backups',
+      sizeBytes: 384512,
+      createdAt: new Date(Date.now() - 3600000).toISOString(),
+      appVersion: '1.0.3',
+      reason: 'scheduled-daily',
+      encrypted: true,
+      licenseId: licId,
+      sha256: '9f86d081884c7d659a2feaa0c55ad015'
+    }
+  ];
+
   const taxRates = [
     { id: 'tax_exempt', name: 'Zero Tax (0%)', rateBasisPoints: 0, taxType: 'EXEMPT' },
     { id: 'tax_gst_restaurant', name: 'Restaurant GST (5%)', rateBasisPoints: 500, taxType: 'TAX_EXCLUSIVE' }
@@ -326,15 +461,15 @@ function buildSeedStorageScript(baseUrl: string, theme: 'dark' | 'light' = 'dark
     userId: 'usr_cashier_hamza',
     status: 'OPEN',
     openingFloatCents: 1000000,
-    expectedCashCents: 1000000,
-    totalSalesCents: 0,
-    totalCashSalesCents: 0,
-    totalCardSalesCents: 0,
+    expectedCashCents: 1459750,
+    totalSalesCents: 1640750,
+    totalCashSalesCents: 459750,
+    totalCardSalesCents: 1181000,
     totalDigitalSalesCents: 0,
     totalUdhaarSalesCents: 0,
     totalCashInCents: 0,
     totalCashOutCents: 0,
-    openedAt: now
+    openedAt: new Date(Date.now() - 5 * 3600000).toISOString()
   };
 
   return `
@@ -352,6 +487,12 @@ function buildSeedStorageScript(baseUrl: string, theme: 'dark' | 'light' = 'dark
       localStorage.setItem('billmate_pos_restaurant_floors', ${JSON.stringify(JSON.stringify(floors))});
       localStorage.setItem('billmate_pos_restaurant_tables', ${JSON.stringify(JSON.stringify(tables))});
       localStorage.setItem('billmate_pos_kot_orders', ${JSON.stringify(JSON.stringify(kotOrders))});
+      localStorage.setItem('billmate_pos_vendors', ${JSON.stringify(JSON.stringify(vendors))});
+      localStorage.setItem('billmate_pos_purchase_orders', ${JSON.stringify(JSON.stringify(purchaseOrders))});
+      localStorage.setItem('billmate_pos_customers', ${JSON.stringify(JSON.stringify(customers))});
+      localStorage.setItem('billmate_pos_inventory_movements_${licId}_${storeId}', ${JSON.stringify(JSON.stringify(movements))});
+      localStorage.setItem('billmate_pos_sales_${licId}_${storeId}', ${JSON.stringify(JSON.stringify(seededSales))});
+      localStorage.setItem('billmate_browser_backups_${licId}', ${JSON.stringify(JSON.stringify(backups))});
       localStorage.setItem('billmate_pos_active_shift_${licId}_${storeId}', ${JSON.stringify(JSON.stringify(activeShift))});
       document.documentElement.setAttribute('data-theme', ${JSON.stringify(theme)});
       return true;
@@ -359,12 +500,19 @@ function buildSeedStorageScript(baseUrl: string, theme: 'dark' | 'light' = 'dark
   `;
 }
 
-// Helper scripts to interact with React DOM cleanly
 const DOM_HELPERS = `
   window.__guideClickText = (selector, textSubstr) => {
     const els = Array.from(document.querySelectorAll(selector));
     const target = els.find((el) => (el.textContent || '').trim().includes(textSubstr));
     if (!target) throw new Error('Could not find ' + selector + ' containing: ' + textSubstr);
+    target.click();
+    return true;
+  };
+  window.__guideClickExactNav = (labelStr) => {
+    const btns = Array.from(document.querySelectorAll('nav button, button'));
+    const target = btns.find((b) => (b.textContent || '').trim() === labelStr) ||
+                   btns.find((b) => (b.textContent || '').trim().includes(labelStr));
+    if (!target) throw new Error('Nav button not found: ' + labelStr);
     target.click();
     return true;
   };
@@ -400,8 +548,8 @@ const DOM_HELPERS = `
 async function main() {
   const { server, baseUrl } = await startStaticAndMockServer();
   const browserExe = findBrowser();
-  const debugPort = 9344;
-  const userDataDir = path.join(ROOT_DIR, 'scratch', `_cdp_profile_${Date.now()}`);
+  const debugPort = 9346;
+  const userDataDir = path.join(ROOT_DIR, 'scratch', `_cdp_full_profile_${Date.now()}`);
   fs.mkdirSync(userDataDir, { recursive: true });
 
   const browserProc: ChildProcess = spawn(
@@ -436,114 +584,153 @@ async function main() {
 
     await cdp.send('Page.navigate', { url: baseUrl });
     await sleep(1000);
-    // Seed storage & reload into PIN Login Screen
     await cdp.evalJs(buildSeedStorageScript(baseUrl, 'dark'));
     await cdp.send('Page.reload', { ignoreCache: true });
-    await sleep(1400);
+    await sleep(1300);
     await cdp.evalJs(DOM_HELPERS);
 
-    // 1. PIN Login Screen (showing Restaurant roles dropdown / operator selection)
+    // =========================================================================
+    // 1. PIN LOGIN SCREEN (Showing All Restaurant Roles: Admin, Manager, Cashier, Waiter, Chef)
+    // =========================================================================
     await cdp.evalJs(`
       (() => {
         const sel = document.querySelector('select');
         if (sel) {
           const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set;
-          setter.call(sel, 'usr_waiter_bilal');
+          setter.call(sel, 'usr_admin_owner');
           sel.dispatchEvent(new Event('change', { bubbles: true }));
         }
         const btns = Array.from(document.querySelectorAll('button'));
-        for (const d of ['2', '2']) {
+        for (const d of ['0', '0']) {
           const b = btns.find((x) => (x.textContent || '').trim() === d);
           if (b) b.click();
         }
       })()
     `);
     await sleep(350);
-    await cdp.screenshot('01_pin_login_roles.png');
+    await cdp.screenshot('01_pin_login_all_roles.png');
 
     // =========================================================================
-    // PART A: TAKEAWAY DIRECT VIA CASHIER ID
+    // SECTION 1: ADMIN / OWNER BACK-OFFICE SCREENS (FIRST, AS REQUESTED!)
     // =========================================================================
     await cdp.send('Page.reload', { ignoreCache: true });
     await sleep(900);
     await cdp.evalJs(DOM_HELPERS);
-    await cdp.evalJs(`window.__guideSelectOperatorAndLogin('usr_cashier_hamza', '1111')`);
-    await sleep(900);
+    await cdp.evalJs(`window.__guideSelectOperatorAndLogin('usr_admin_owner', '0000')`);
+    await sleep(1100);
     await cdp.evalJs(DOM_HELPERS);
 
-    // Ensure TAKEAWAY is selected and add items to Cashier Register cart
-    await cdp.evalJs(`
-      (() => {
-        window.__guideClickText('button', 'TAKEAWAY');
-      })()
-    `);
-    await sleep(200);
-    await cdp.evalJs(`
-      (() => {
-        const cards = Array.from(document.querySelectorAll('div')).filter((d) =>
-          (d.textContent || '').includes('Reshmi Seekh Kabab') && (d.textContent || '').includes('in stock')
-        );
-        if (cards.length > 0) cards[cards.length - 1].click();
-      })()
-    `);
-    await sleep(200);
-    await cdp.evalJs(`
-      (() => {
-        const cards = Array.from(document.querySelectorAll('div')).filter((d) =>
-          (d.textContent || '').includes('Garlic Roghni Naan') && (d.textContent || '').includes('in stock')
-        );
-        if (cards.length > 0) { cards[cards.length - 1].click(); cards[cards.length - 1].click(); }
-        const drinkCards = Array.from(document.querySelectorAll('div')).filter((d) =>
-          (d.textContent || '').includes('Fresh Mint Margarita') && (d.textContent || '').includes('in stock')
-        );
-        if (drinkCards.length > 0) drinkCards[drinkCards.length - 1].click();
-      })()
-    `);
-    await sleep(450);
-    await cdp.screenshot('02_takeaway_cashier_register.png');
+    // A1. Admin Hub Overview Dashboard (KPIs, Sales Velocity Graph, Top Dishes, Recent Transactions)
+    await cdp.screenshot('02_admin_overview_dashboard.png');
 
-    // Open Payment Modal for Takeaway, enter Rs 3000 cash to show change calculation, and complete sale!
-    await cdp.evalJs(`window.__guideClickText('button', 'PAY')`);
-    await sleep(500);
+    // A2. Staff Accounts & Different Restaurant Staff Roles (Admin, Manager, Cashier, Waiter, Chef + Add Staff Modal + Custom Role Modal)
+    await cdp.evalJs(`window.__guideClickExactNav('Staff Accounts')`);
+    await sleep(550);
+    await cdp.screenshot('03_admin_staff_accounts_list.png');
+
+    await cdp.evalJs(`window.__guideClickText('button', 'Add Staff Member')`);
+    await sleep(400);
+    await cdp.screenshot('04_admin_add_staff_roles_modal.png');
+    await cdp.evalJs(`window.__guideClickText('button', 'Cancel')`);
+    await sleep(250);
+
+    await cdp.evalJs(`window.__guideClickText('button', '+ Custom Role')`);
+    await sleep(400);
+    await cdp.screenshot('05_admin_custom_role_permissions.png');
     await cdp.evalJs(`
       (() => {
-        const quickBtn = Array.from(document.querySelectorAll('button')).find((b) => (b.textContent || '').includes('3,000') || (b.textContent || '').includes('2,000'));
-        if (quickBtn) quickBtn.click();
+        const cancelBtn = Array.from(document.querySelectorAll('.modal-overlay button')).find((b) => (b.textContent || '').includes('Cancel'));
+        if (cancelBtn) cancelBtn.click();
+        else {
+          const closeBtn = document.querySelector('.modal-header button');
+          if (closeBtn) closeBtn.click();
+        }
       })()
     `);
+    await sleep(250);
+
+    // A3. Admin Restaurant Floor & Table Setup (Tables, Floors, Live Kitchen Queue, KOT Audit History)
+    await cdp.evalJs(`window.__guideClickExactNav('Restaurant Floor')`);
+    await sleep(550);
+    await cdp.screenshot('06_admin_restaurant_tables_setup.png');
+
+    await cdp.evalJs(`window.__guideClickText('button', 'Floors & Dining Areas')`);
     await sleep(350);
-    await cdp.screenshot('03_takeaway_payment_modal.png');
+    await cdp.screenshot('07_admin_restaurant_floors_setup.png');
 
-    // Complete the Takeaway Sale so it sits in Sales History alongside Dine-In!
-    await cdp.evalJs(`window.__guideClickText('button', 'Complete Sale')`);
-    await sleep(700);
-    await cdp.screenshot('04_takeaway_receipt.png');
+    // A4. Admin Products & Menu Catalog (Add Dish, Barcode Stickers, Excel Import)
+    await cdp.evalJs(`window.__guideClickExactNav('Products & Catalog')`);
+    await sleep(600);
+    await cdp.screenshot('08_admin_products_menu_catalog.png');
 
-    // Close receipt modal & sign out cashier
+    await cdp.evalJs(`window.__guideClickText('button', 'Add Product')`);
+    await sleep(450);
+    await cdp.screenshot('09_admin_add_menu_product_modal.png');
     await cdp.evalJs(`
       (() => {
-        const nextBtn = Array.from(document.querySelectorAll('button')).find((b) => (b.textContent || '').includes('Next Transaction'));
-        if (nextBtn) nextBtn.click();
+        const cancelBtn = Array.from(document.querySelectorAll('.modal-overlay button')).find((b) => (b.textContent || '').trim() === 'Cancel');
+        if (cancelBtn) cancelBtn.click();
       })()
     `);
-    await sleep(300);
-    await cdp.evalJs(`
-      (() => {
-        const lockBtn = Array.from(document.querySelectorAll('button')).find((b) => (b.textContent || '').includes('Lock Station'));
-        if (lockBtn) lockBtn.click();
-      })()
-    `);
-    await sleep(700);
+    await sleep(250);
+
+    // A5. Admin Inventory & Kitchen Stock Control (Stock Adjustments, GRN Restock, Conflict Audit, Stock Ledger)
+    await cdp.evalJs(`window.__guideClickExactNav('Inventory & Stock')`);
+    await sleep(550);
+    await cdp.screenshot('10_admin_inventory_stock_control.png');
+
+    // A6. Admin Vendors & Purchase Orders (Meat/Spice/Beverage Suppliers & PO Receiving)
+    await cdp.evalJs(`window.__guideClickExactNav('Vendors & POs')`);
+    await sleep(550);
+    await cdp.screenshot('11_admin_purchasing_vendors_pos.png');
+
+    // A7. Admin Customers & Corporate Khata / Udhaar Ledger
+    await cdp.evalJs(`window.__guideClickExactNav('Customers & Khata')`);
+    await sleep(550);
+    await cdp.screenshot('12_admin_customers_khata.png');
+
+    // A8. Admin Reports & Profit/Loss Analytics
+    await cdp.evalJs(`window.__guideClickExactNav('Reports & P&L')`);
+    await sleep(650);
+    await cdp.screenshot('13_admin_reports_pnl.png');
+
+    // A9. Admin Store Settings: Custom GST Tax & Dine-In/Parcel Charges + Restaurant Receipt Designer + Encrypted Backups
+    await cdp.evalJs(`window.__guideClickExactNav('Store Settings')`);
+    await sleep(550);
+    await cdp.evalJs(`window.__guideClickText('button', 'Taxes & POS Charges')`);
+    await sleep(400);
+    await cdp.screenshot('14_admin_settings_tax_pos_charges.png');
+
+    await cdp.evalJs(`window.__guideClickText('button', 'Bill / Receipt Designer')`);
+    await sleep(450);
+    await cdp.screenshot('15_admin_settings_receipt_designer.png');
+
+    await cdp.evalJs(`window.__guideClickText('button', 'Data Backups')`);
+    await sleep(400);
+    await cdp.screenshot('16_admin_settings_encrypted_backups.png');
+
+    // A10. Admin Hardware (Thermal Printer, Cash Drawer) & Technical Support / Issue Reporting
+    await cdp.evalJs(`window.__guideClickExactNav('Hardware')`);
+    await sleep(450);
+    await cdp.screenshot('17_admin_hardware_printers.png');
+
+    await cdp.evalJs(`window.__guideClickExactNav('Report Issue / Support')`);
+    await sleep(450);
+    await cdp.screenshot('18_admin_support_diagnostics.png');
+
+    // Reload to PIN Login Screen cleanly before Section 2 (Waiter)
+    await cdp.send('Page.reload', { ignoreCache: true });
+    await sleep(950);
 
     // =========================================================================
-    // PART B: DINE-IN STEP 1 — WAITER SELECTS TABLE 04 & ADDS FOOD ITEMS -> SEND TO KITCHEN
+    // SECTION 2: WAITER STATION -> CHEF KITCHEN (KDS) -> WAITER SERVE & BILL (DINE-IN)
     // =========================================================================
     await cdp.evalJs(DOM_HELPERS);
     await cdp.evalJs(`window.__guideSelectOperatorAndLogin('usr_waiter_bilal', '2222')`);
     await sleep(900);
     await cdp.evalJs(DOM_HELPERS);
 
-    // Click Table 04
+    // Waiter clicks Table 04 & punches full family meal
     await cdp.evalJs(`
       (() => {
         const tblCards = Array.from(document.querySelectorAll('div')).filter((d) =>
@@ -554,7 +741,6 @@ async function main() {
     `);
     await sleep(350);
 
-    // Add Mutton Karahi, Malai Boti, 4x Garlic Naan, Sweet Lassi + kitchen notes (one item per React tick)
     for (const [itemName, count] of [
       ['Special Mutton Karahi', 1],
       ['Chicken Malai Boti', 1],
@@ -566,39 +752,33 @@ async function main() {
         await sleep(90);
       }
     }
-    await sleep(250);
+    await sleep(200);
     await cdp.evalJs(`
       (() => {
         window.__guideSetInputValue('Item kitchen note', 'Medium spicy, desi ghee');
         window.__guideSetInputValue('Order note for Chef', 'Family guests on Table 04 — serve BBQ & Karahi hot together');
       })()
     `);
-    await sleep(400);
-    await cdp.screenshot('05_waiter_table_order_punch.png');
+    await sleep(350);
+    await cdp.screenshot('19_waiter_table_order_punch.png');
 
-    // Click "Send to Kitchen" -> Capture KOT Slip Preview!
+    // Waiter sends KOT to Kitchen
     await cdp.evalJs(`window.__guideClickText('button', 'Send to Kitchen')`);
     await sleep(500);
-    await cdp.screenshot('06_waiter_kot_dispatched.png');
-
-    // Close KOT modal & Sign out Waiter
+    await cdp.screenshot('20_waiter_kot_slip_modal.png');
     await cdp.evalJs(`window.__guideClickText('button', 'Done')`);
     await sleep(300);
     await cdp.evalJs(`window.__guideClickText('button', 'Lock / Sign Out')`);
-    await sleep(700);
+    await sleep(750);
 
-    // =========================================================================
-    // PART B: DINE-IN STEP 2 — CHEF KITCHEN DISPLAY (KDS) -> START COOKING & MARK COOKED
-    // =========================================================================
+    // Chef / Kitchen Staff logs in to Kitchen Display System (KDS)
     await cdp.evalJs(DOM_HELPERS);
     await cdp.evalJs(`window.__guideSelectOperatorAndLogin('usr_chef_ustad', '4444')`);
     await sleep(900);
     await cdp.evalJs(DOM_HELPERS);
+    await cdp.screenshot('21_chef_kds_received_ticket.png');
 
-    // Capture KDS showing New Order received for Table 04 (with Start Cooking button) alongside Table 02 Cooking!
-    await cdp.screenshot('07_chef_kds_new_order.png');
-
-    // Chef clicks "Start Cooking" on Table 04 so it shows "Mark Cooked — Notify Bilal (Waiter)"!
+    // Chef clicks Start Cooking -> shows "Mark Cooked — Notify Bilal (Waiter)"
     await cdp.evalJs(`
       (() => {
         const startBtns = Array.from(document.querySelectorAll('button')).filter((b) => (b.textContent || '').includes('Start Cooking'));
@@ -606,9 +786,9 @@ async function main() {
       })()
     `);
     await sleep(450);
-    await cdp.screenshot('08_chef_kds_mark_cooked_notify_waiter.png');
+    await cdp.screenshot('22_chef_kds_cooking_notify_waiter.png');
 
-    // Chef clicks "Mark Cooked — Notify Bilal (Waiter)" -> transitions Table 04 KOT to READY_FOR_PICKUP!
+    // Chef marks Table 04 Cooked -> triggers targeted notification specifically for Bilal (Waiter)
     await cdp.evalJs(`
       (() => {
         const readyBtn = Array.from(document.querySelectorAll('button')).find((b) => (b.textContent || '').includes('Notify Bilal'));
@@ -616,20 +796,15 @@ async function main() {
       })()
     `);
     await sleep(400);
-
-    // Sign out Chef
     await cdp.evalJs(`window.__guideClickText('button', 'Lock / Exit')`);
-    await sleep(700);
+    await sleep(750);
 
-    // =========================================================================
-    // PART B: DINE-IN STEP 3 — SPECIFIC WAITER RECEIVES READY ALERT & MARKS FOOD SERVED
-    // =========================================================================
+    // Waiter Bilal logs back in -> sees targeted green Ready Alert Banner & pulsing Table 04!
     await cdp.evalJs(DOM_HELPERS);
     await cdp.evalJs(`window.__guideSelectOperatorAndLogin('usr_waiter_bilal', '2222')`);
     await sleep(900);
     await cdp.evalJs(DOM_HELPERS);
 
-    // Click Table 04 so right drawer ALSO opens alongside the top Emerald Targeted Waiter Notification Banner!
     await cdp.evalJs(`
       (() => {
         const tblCards = Array.from(document.querySelectorAll('div')).filter((d) =>
@@ -638,10 +813,10 @@ async function main() {
         if (tblCards.length > 0) tblCards[tblCards.length - 1].click();
       })()
     `);
-    await sleep(450);
-    await cdp.screenshot('09_waiter_specific_ready_alert.png');
+    await sleep(400);
+    await cdp.screenshot('23_waiter_targeted_ready_alert.png');
 
-    // Waiter clicks "Mark Food Served"
+    // Waiter serves food -> clicks "Mark Food Served"
     await cdp.evalJs(`
       (() => {
         const serveBtns = Array.from(document.querySelectorAll('button')).filter((b) => (b.textContent || '').includes('Mark Food Served'));
@@ -649,90 +824,133 @@ async function main() {
       })()
     `);
     await sleep(500);
-    await cdp.screenshot('10_waiter_food_served_stage.png');
+    await cdp.screenshot('24_waiter_food_served_stage.png');
 
-    // =========================================================================
-    // PART B: DINE-IN STEP 4 — WAITER GENERATES TABLE BILL (GUEST CHECK + NOTIFY CASHIER)
-    // =========================================================================
+    // Waiter clicks "Generate Table Bill" -> opens Guest Check & notifies Cashier!
     await cdp.evalJs(`window.__guideClickText('button', 'Generate Table Bill')`);
     await sleep(550);
-    await cdp.screenshot('11_waiter_generate_table_bill.png');
-
-    // Close Guest Check modal & sign out Waiter
+    await cdp.screenshot('25_waiter_guest_check_bill.png');
     await cdp.evalJs(`window.__guideClickText('button', 'Close')`);
     await sleep(300);
     await cdp.evalJs(`window.__guideClickText('button', 'Lock / Sign Out')`);
-    await sleep(700);
+    await sleep(750);
 
     // =========================================================================
-    // PART B: DINE-IN STEP 5 — CASHIER SEES TABLE 04 AWAITING PAYMENT, SETTLES BILL & VIEWS SALES HISTORY
+    // SECTION 3: CASHIER STATION — DINE-IN TABLE SETTLEMENT, DIRECT TAKEAWAY, DELIVERY & HISTORY
     // =========================================================================
     await cdp.evalJs(DOM_HELPERS);
     await cdp.evalJs(`window.__guideSelectOperatorAndLogin('usr_cashier_hamza', '1111')`);
     await sleep(900);
     await cdp.evalJs(DOM_HELPERS);
 
-    // Capture Cashier Register showing cyan "Waiter Generated Table Bill (1 Awaiting Payment): Pay Table 04" alert bar!
-    await cdp.screenshot('12_cashier_table_bill_notification.png');
+    // C1. Cashier sees "WAITER GENERATED TABLE BILL (1 AWAITING PAYMENT): Pay Table 04"
+    await cdp.screenshot('26_cashier_dinein_bill_alert.png');
 
-    // Cashier clicks "Pay Table 04" -> loads Table 04 items & opens Payment Modal
+    // C2. Cashier clicks "Pay Table 04", selects Rs. 10,000 cash (or 6,000) and settles Dine-In Table 04!
     await cdp.evalJs(`window.__guideClickText('button', 'Pay Table 04')`);
     await sleep(500);
-    // Select Rs. 6,000 tender to show clean change calculation
     await cdp.evalJs(`
       (() => {
-        const quickBtn = Array.from(document.querySelectorAll('button')).find((b) => (b.textContent || '').includes('10,000') || (b.textContent || '').includes('6,000'));
+        const quickBtn = Array.from(document.querySelectorAll('button')).find((b) => (b.textContent || '').trim() === '10,000' || (b.textContent || '').trim() === '5,000');
         if (quickBtn) quickBtn.click();
       })()
     `);
     await sleep(350);
-    await cdp.screenshot('13_cashier_settle_table_payment.png');
+    await cdp.screenshot('27_cashier_dinein_payment_modal.png');
 
-    // Complete Dine-In Payment -> Capture Final Receipt showing "DINE IN • Table 04" + Waiter Bilal + Cashier Hamza!
-    await cdp.evalJs(`
-      (() => {
-        const completeBtn = Array.from(document.querySelectorAll('button')).find((b) =>
-          (b.textContent || '').includes('Complete Payment') || (b.textContent || '').includes('Complete Sale') || (b.textContent || '').includes('Confirm Payment')
-        );
-        if (completeBtn) completeBtn.click();
-      })()
-    `);
-    await sleep(650);
-    await cdp.screenshot('14_dinein_final_receipt.png');
+    await cdp.evalJs(`window.__guideClickText('button', 'Complete Sale')`);
+    await sleep(700);
+    await cdp.screenshot('28_cashier_dinein_final_receipt.png');
 
-    // Close receipt & open History on Cashier Station -> Shows BOTH DINE-IN • Table 04 (Waiter: Bilal) and TAKEAWAY (Cashier: Hamza)!
-    await cdp.evalJs(`
-      (() => {
-        const nextBtn = Array.from(document.querySelectorAll('button')).find((b) => (b.textContent || '').includes('Next Transaction'));
-        if (nextBtn) nextBtn.click();
-      })()
-    `);
+    await cdp.evalJs(`window.__guideClickText('button', 'Next Transaction')`);
     await sleep(350);
-    await cdp.evalJs(`window.__guideClickText('button', 'History')`);
-    await sleep(650);
-    await cdp.screenshot('15_cashier_sales_history_with_table.png');
 
-    // Also open Details on the Dine-In Table 04 transaction for a second stacked screenshot!
+    // C3. Direct Takeaway Order via Cashier ID (No Table Required!)
+    await cdp.evalJs(`window.__guideClickText('button', 'TAKEAWAY')`);
+    await sleep(200);
     await cdp.evalJs(`
       (() => {
-        const detailBtns = Array.from(document.querySelectorAll('button')).filter((b) => (b.textContent || '').includes('Details'));
-        if (detailBtns.length > 0) detailBtns[0].click();
+        const clickProd = (substr) => {
+          const cards = Array.from(document.querySelectorAll('div')).filter((d) =>
+            (d.textContent || '').includes(substr) && (d.textContent || '').includes('in stock')
+          );
+          if (cards.length > 0) cards[cards.length - 1].click();
+        };
+        clickProd('Reshmi Seekh Kabab');
+        clickProd('Garlic Roghni Naan');
+        clickProd('Garlic Roghni Naan');
+        clickProd('Fresh Mint Margarita');
       })()
     `);
-    await sleep(450);
-    await cdp.screenshot('16_sales_history_table_detail_modal.png');
+    await sleep(400);
+    await cdp.screenshot('29_cashier_takeaway_register.png');
 
-    // Also capture Pure Daylight theme of Floor View for theme showcase / clarity!
+    await cdp.evalJs(`window.__guideClickText('button', 'PAY')`);
+    await sleep(450);
     await cdp.evalJs(`
       (() => {
-        localStorage.setItem('billmate_theme', 'light');
-        document.documentElement.setAttribute('data-theme', 'light');
+        const quickBtn = Array.from(document.querySelectorAll('button')).find((b) => (b.textContent || '').trim() === '2,000' || (b.textContent || '').trim() === '3,000');
+        if (quickBtn) quickBtn.click();
       })()
     `);
     await sleep(300);
-    await cdp.screenshot('17_daylight_sales_detail.png');
+    await cdp.screenshot('30_cashier_takeaway_payment.png');
 
-    console.log('ALL 17 REAL SCREENSHOTS CAPTURED SUCCESSFULLY!');
+    await cdp.evalJs(`window.__guideClickText('button', 'Complete Sale')`);
+    await sleep(700);
+    await cdp.screenshot('31_cashier_takeaway_receipt.png');
+
+    await cdp.evalJs(`window.__guideClickText('button', 'Next Transaction')`);
+    await sleep(350);
+
+    // C4. Delivery Order Mode on Cashier Register (Phone # + Delivery Address)
+    await cdp.evalJs(`window.__guideClickText('button', 'DELIVERY')`);
+    await sleep(250);
+    await cdp.evalJs(`
+      (() => {
+        window.__guideSetInputValue('Phone #', '0321-4589900');
+        window.__guideSetInputValue('Delivery Address', 'House 18-C, Block H, Gulberg II, Lahore');
+        const cards = Array.from(document.querySelectorAll('div')).filter((d) =>
+          (d.textContent || '').includes('Special Mutton Biryani') && (d.textContent || '').includes('in stock')
+        );
+        if (cards.length > 0) { cards[cards.length - 1].click(); cards[cards.length - 1].click(); }
+      })()
+    `);
+    await sleep(400);
+    await cdp.screenshot('32_cashier_delivery_register.png');
+
+    // C5. Cashier Shift Drawer Modal (F10 — Opening Float, Cash-In/Out, Close Shift)
+    await cdp.evalJs(`window.__guideClickText('button', 'Drawer')`);
+    await sleep(450);
+    await cdp.screenshot('33_cashier_shift_drawer_modal.png');
+    await cdp.evalJs(`
+      (() => {
+        const closeBtn = document.querySelector('.modal-header button');
+        if (closeBtn) closeBtn.click();
+      })()
+    `);
+    await sleep(250);
+
+    // C6. Cashier Sales History showing ALL order types: TAKEAWAY, DINE-IN • Table 04, DINE-IN • Family VIP 01, DELIVERY!
+    await cdp.evalJs(`window.__guideClickText('button', 'History')`);
+    await sleep(650);
+    await cdp.screenshot('34_cashier_sales_history_all_modes.png');
+
+    // Open Details on Dine-In Table 04 row (row index 1 since Takeaway was most recent)
+    await cdp.evalJs(`
+      (() => {
+        const rows = Array.from(document.querySelectorAll('tbody tr'));
+        const dineRow = rows.find((r) => (r.textContent || '').includes('Table 04')) || rows[0];
+        if (dineRow) {
+          const detBtn = Array.from(dineRow.querySelectorAll('button')).find((b) => (b.textContent || '').includes('Details'));
+          if (detBtn) detBtn.click();
+        }
+      })()
+    `);
+    await sleep(450);
+    await cdp.screenshot('35_sales_history_dinein_detail.png');
+
+    console.log('ALL 35 COMPREHENSIVE RESTAURANT SCREENSHOTS CAPTURED SUCCESSFULLY!');
   } finally {
     cdp.close();
     try { browserProc.kill(); } catch { /* ignore */ }
