@@ -111,6 +111,7 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
   const isBoutiqueLicensed = EntitlementService.isFeatureLicensed(licensePayload, 'boutique');
   const isRestaurantLicensed = EntitlementService.isFeatureLicensed(licensePayload, 'restaurant');
   const isTradeLicensed = EntitlementService.isFeatureLicensed(licensePayload, 'trade_electronics');
+  const canViewCostPrice = EntitlementService.canViewCostPrice(user);
   const isGeneralRetail =
     !isPharmacyLicensed &&
     !isGroceryLicensed &&
@@ -1145,9 +1146,9 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
               <th>Product</th>
               <th>SKU / Barcode</th>
               <th>Unit / Scale</th>
-              <th style={{ textAlign: 'right' }}>Cost Price</th>
+              {canViewCostPrice && <th style={{ textAlign: 'right' }}>Cost Price</th>}
               <th style={{ textAlign: 'right' }}>Selling Price</th>
-              <th style={{ textAlign: 'right' }}>Gross Margin</th>
+              {canViewCostPrice && <th style={{ textAlign: 'right' }}>Gross Margin</th>}
               <th style={{ textAlign: 'center' }}>Stock Level</th>
               <th style={{ textAlign: 'right' }}>Actions</th>
             </tr>
@@ -1155,13 +1156,13 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
           <tbody>
             {isLoading ? (
               <tr>
-                <td colSpan={9} style={{ textAlign: 'center', padding: '48px 20px', color: 'var(--text-muted)' }}>
+                <td colSpan={canViewCostPrice ? 9 : 7} style={{ textAlign: 'center', padding: '48px 20px', color: 'var(--text-muted)' }}>
                   Loading catalog products...
                 </td>
               </tr>
             ) : products.length === 0 ? (
               <tr>
-                <td colSpan={9} style={{ textAlign: 'center', padding: '48px 20px', color: 'var(--text-muted)' }}>
+                <td colSpan={canViewCostPrice ? 9 : 7} style={{ textAlign: 'center', padding: '48px 20px', color: 'var(--text-muted)' }}>
                   No products found. Scan a product's barcode above or click "+ Add New Product" to start building your catalog.
                 </td>
               </tr>
@@ -1345,18 +1346,22 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
                         {formatProductUnitBadge(p)}
                       </span>
                     </td>
-                    <td className="mono" style={{ textAlign: 'right', whiteSpace: 'nowrap', color: 'var(--text-secondary)', fontWeight: 600 }}>
-                      {Money.formatPKR(p.costPriceCents)}
-                    </td>
+                    {canViewCostPrice && (
+                      <td className="mono" style={{ textAlign: 'right', whiteSpace: 'nowrap', color: 'var(--text-secondary)', fontWeight: 600 }}>
+                        {Money.formatPKR(p.costPriceCents)}
+                      </td>
+                    )}
                     <td className="mono" style={{ textAlign: 'right', whiteSpace: 'nowrap', fontWeight: 700, color: 'var(--price-text)' }}>
                       {Money.formatPKR(p.sellingPriceCents)}
                       {p.isWeighingScale ? <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}> /kg</span> : ''}
                     </td>
-                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                      <span className="mono" style={{ color: Number(margin) > 20 ? 'var(--accent-emerald)' : 'var(--accent-amber)', fontWeight: 700, fontSize: '12px' }}>
-                        {margin}%
-                      </span>
-                    </td>
+                    {canViewCostPrice && (
+                      <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        <span className="mono" style={{ color: Number(margin) > 20 ? 'var(--accent-emerald)' : 'var(--accent-amber)', fontWeight: 700, fontSize: '12px' }}>
+                          {margin}%
+                        </span>
+                      </td>
+                    )}
                     <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
                       <span className={`badge ${p.currentStock <= 0 ? 'badge-danger' : isLow ? 'badge-warning' : 'badge-success'}`}>
                         {p.currentStock <= 0

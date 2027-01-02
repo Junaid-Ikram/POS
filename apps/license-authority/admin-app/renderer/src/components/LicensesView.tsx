@@ -30,6 +30,7 @@ export const LicensesView: React.FC<LicensesViewProps> = ({
   const [copiedKeyId, setCopiedKeyId] = useState<string | null>(null);
   const [editingLic, setEditingLic] = useState<any | null>(null);
   const [editPlan, setEditPlan] = useState('professional');
+  const [editBusinessType, setEditBusinessType] = useState('');
   const [editMaxDevices, setEditMaxDevices] = useState(2);
   const [editMaxBranches, setEditMaxBranches] = useState(1);
   const [editMaxUsers, setEditMaxUsers] = useState(5);
@@ -56,6 +57,8 @@ export const LicensesView: React.FC<LicensesViewProps> = ({
     setEditingLic(lic);
     setEditError(null);
     setEditPlan(lic.plan || 'professional');
+    const boundBiz = businesses.find((b) => b.id === lic.businessId);
+    setEditBusinessType(boundBiz?.vertical || '');
     setEditMaxDevices(lic.maxDevices || 2);
     setEditMaxBranches(lic.maxBranches || 1);
     setEditMaxUsers(lic.maxUsers || 5);
@@ -72,6 +75,7 @@ export const LicensesView: React.FC<LicensesViewProps> = ({
     try {
       await AuthorityApiClient.updateLicense(editingLic.id, {
         plan: editPlan,
+        businessType: editBusinessType || undefined,
         maxDevices: Number(editMaxDevices),
         maxBranches: Number(editMaxBranches),
         maxUsers: Number(editMaxUsers),
@@ -423,6 +427,27 @@ export const LicensesView: React.FC<LicensesViewProps> = ({
                   <label className="form-label">Grace (Days)</label>
                   <input type="number" min="1" className="form-input mono" value={editGraceDays} onChange={(e) => setEditGraceDays(Number(e.target.value))} />
                 </div>
+              </div>
+
+              <div className="form-group" style={{ marginBottom: '12px' }}>
+                <label className="form-label">Assigned Business Type (Authority-Controlled — Zero Data Loss)</label>
+                <select className="form-select" value={editBusinessType} onChange={(e) => setEditBusinessType(e.target.value)}>
+                  <option value="">-- Keep Current Type --</option>
+                  <option value="computer_laptop">Computer & Laptop Shops</option>
+                  <option value="electronics_appliances">Electronic & Home Appliances</option>
+                  <option value="electrical_sanitary">Electrical & Sanitary Supplies</option>
+                  <option value="solar_inverter">Solar Solutions & Inverters</option>
+                  <option value="grocery">Grocery & Supermarket</option>
+                  <option value="restaurant">Restaurant & Cafe</option>
+                  <option value="pharmacy">Pharmacy & Medical</option>
+                  <option value="boutique">Boutique & Apparel</option>
+                  <option value="general_retail">General Retail</option>
+                </select>
+                {editBusinessType === 'trade_electronics' && (
+                  <div style={{ marginTop: '5px', fontSize: '11px', color: '#f59e0b' }}>
+                    Legacy Electronic Store — pick one of the 4 independent types above to reassign cleanly without losing any store data.
+                  </div>
+                )}
               </div>
 
               <div className="form-group" style={{ marginBottom: '16px' }}>

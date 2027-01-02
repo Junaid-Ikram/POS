@@ -78,11 +78,19 @@ describe('Trade, Electronics, Solar, Computers & Sanitary Vertical E2E', () => {
     assert.equal(EntitlementService.isFeatureLicensed(payload, 'restaurant'), false);
     assert.equal(EntitlementService.isFeatureLicensed(payload, 'boutique'), false);
 
-    // Inventory-first routing: every role in trade_electronics lands on ADMIN_HUB (never forced thermal register)
-    for (const role of ['ADMIN', 'MANAGER', 'SALES_EXEC', 'STOREKEEPER', 'RECOVERY_OFFICER']) {
+    // Inventory-first routing: every role in trade_electronics lands on ADMIN_HUB with its dedicated split tab
+    const roleExpectedTab: Record<string, string> = {
+      ADMIN: 'TRADE_INVOICING',
+      MANAGER: 'TRADE_INVOICING',
+      SALES_EXEC: 'TRADE_INVOICING',
+      CASHIER: 'TRADE_SEAL_VERIFIER',
+      STOREKEEPER: 'TRADE_STOCK_IN',
+      RECOVERY_OFFICER: 'TRADE_DEFAULTERS'
+    };
+    for (const [role, expectedTab] of Object.entries(roleExpectedTab)) {
       const dest = EntitlementService.resolvePostLoginDestination(payload, { role, permissions: [] });
       assert.equal(dest.route, 'ADMIN_HUB', `Role ${role} must route to ADMIN_HUB`);
-      assert.equal(EntitlementService.canUserAccessAdminTab(payload, { role, permissions: [] }, 'TRADE_HUB'), true);
+      assert.equal(EntitlementService.canUserAccessAdminTab(payload, { role, permissions: [] }, expectedTab), true);
     }
   });
 

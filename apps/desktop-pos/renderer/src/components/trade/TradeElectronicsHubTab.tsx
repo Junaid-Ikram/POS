@@ -27,6 +27,12 @@ import {
   X
 } from 'lucide-react';
 import { POSBridge } from '../../api/pos-bridge.ts';
+import {
+  BUSINESS_TYPE_DISPLAY_LABELS,
+  EntitlementService,
+  resolveBusinessTypeFromFeatures
+} from '../../services/entitlement.ts';
+import { useBarcodeScannerGun } from '../../hooks/useBarcodeScannerGun.ts';
 import { Money } from '../../../../../../packages/domain/src/money.ts';
 import {
   DEFAULT_DEFAULTER_SETTINGS,
@@ -43,13 +49,16 @@ import {
   type PrintableCommercialDocData
 } from './PaperInvoicePreviewModal.tsx';
 
-type TradeSubTab =
+export type TradeSection =
   | 'INVOICING'
-  | 'STOCK_IN_OUT'
-  | 'SERIALS_WARRANTY'
+  | 'STOCK_IN'
+  | 'STOCK_OUT'
   | 'INSTALLMENTS'
-  | 'DEFAULTERS_WHATSAPP'
-  | 'DESIGNER_VERIFIER';
+  | 'DEFAULTERS'
+  | 'WHATSAPP'
+  | 'INVOICE_DESIGNER'
+  | 'SEAL_VERIFIER'
+  | 'SETTINGS';
 
 interface DraftInvoiceItem {
   key: string;
@@ -99,10 +108,25 @@ export const TradeElectronicsHubTab: React.FC<{
   user: any;
   storeId?: string;
   licensePayload?: any;
-}> = ({ user, storeId }) => {
+  activeSection?: TradeSection;
+}> = ({ user, storeId, licensePayload, activeSection = 'INVOICING' }) => {
   const activeStoreId = storeId || user?.storeId;
-  const [subTab, setSubTab] = useState<TradeSubTab>('INVOICING');
+  const roleUp = String(user?.role || '').toUpperCase();
+  const isSalesmanOnly = roleUp === 'SALES_EXEC';
+  const canFinalizePayment = !isSalesmanOnly;
+  const canViewCostPrice = EntitlementService.canViewCostPrice(user);
+  const lockedBusinessType = resolveBusinessTypeFromFeatures(
+    licensePayload?.features || [],
+    licensePayload?.business_type
+  );
+  const lockedBusinessTypeLabel = BUSINESS_TYPE_DISPLAY_LABELS[lockedBusinessType] || lockedBusinessType;
+
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [draftSalesQueue, setDraftSalesQueue] = useState<any[]>([]);
+  const [activeDraftToFinalize, setActiveDraftToFinalize] = useState<any | null>(null);
+  const [unitScanQuery, setUnitScanQuery] = useState('');
+  const [stockInitialStatus, setStockInitialStatus] = useState<'IN_STOCK' | 'ON_DISPLAY'>('IN_STOCK');
+  const [autoGenerateUnitBarcodes, setAutoGenerateUnitBarcodes] = useState(true);
 
   // Master data
   const [products, setProducts] = useState<any[]>([]);
@@ -240,10 +264,12 @@ export const TradeElectronicsHubTab: React.FC<{
       POSBridge.customers.listAll('', activeStoreId).catch(() => []),
       POSBridge.trade.listContracts({ storeId: activeStoreId, status: contractFilter, search: contractSearch }).catch(() => []),
       POSBridge.trade.listDocuments({ storeId: activeStoreId }).catch(() => []),
-      POSBridge.trade.listSerials({ storeId: activeStoreId, status: serialStatusFilter, search: serialSearch }).catch(() => []),
+      POSBridge.trade.listSerials({ storeId: activeStoreId, status: serialStatusFilter, search: serialSearch, hideCostPrice: !canViewCostPrice }).catch(() => []),
       POSBridge.inventory.getMovementLedger(undefined, 40, activeStoreId).catch(() => []),
       POSBridge.trade.getDefaultersQueue(activeStoreId).catch(() => ({ summary: {}, defaulters: [], overdueList: [], whatsappQueue: [] }))
     ]);
+    const drafts = await POSBridge.trade.listDraftSales({ storeId: activeStoreId, status: 'ALL' }).catch(() => []);
+    setDraftSalesQueue(Array.isArray(drafts) ? drafts : []);
     if (cfg) setTradeConfig(cfg);
     setProducts(prods || []);
     if (prods && prods.length > 0 && !stockProductId) {
@@ -307,6 +333,160 @@ export const TradeElectronicsHubTab: React.FC<{
       perInstallmentCents
     };
   }, [draftItems, txDiscountRupees, docMode, paymentMode, emiDownPaymentRupees, emiMarkupPct, emiTenureCount]);
+
+  const handleScanUnitIntoCart = async (rawCode: string) => {
+    const code = String(rawCode || '').trim();
+    if (!code) return;
+    setUnitScanQuery('');
+    const unit = await POSBridge.trade.lookupUnit(code, activeStoreId, { hideCostPrice: !canViewCostPrice });
+    if (!unit) {
+      showToast('error', `No serialized unit found for "${code}".`);
+      return;
+    }
+    if (unit.alreadySold || unit.status === 'SOLD') {
+      showToast(
+        'error',
+        `DOUBLE-SELL BLOCKED: "${unit.productName}" (S/N: ${unit.serialNumber}) was ALREADY SOLD${unit.soldAt ? ` on ${new Date(unit.soldAt).toLocaleDateString('en-PK')}` : ''}${unit.customerName ? ` to ${unit.customerName}` : ''}.`
+      );
+      return;
+    }
+    if (unit.status === 'RESERVED') {
+      showToast('error', `Unit ${unit.unitCode || unit.serialNumber} is already RESERVED in another pending draft sale.`);
+      return;
+    }
+    if (isSalesmanOnly && unit.status !== 'ON_DISPLAY') {
+      showToast('error', `Unit ${unit.unitCode || unit.serialNumber} is currently "${unit.status}" (not On Display). Ask Admin/Storekeeper to put it On Display first.`);
+      return;
+    }
+    if (draftItems.some((it) => it.serialNumbersInput.includes(unit.serialNumber))) {
+      showToast('error', `Unit S/N "${unit.serialNumber}" is already in this bill.`);
+      return;
+    }
+    setDraftItems((prev) => [
+      ...prev,
+      {
+        key: `di_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        productId: unit.productId,
+        name: unit.productName,
+        sku: unit.sku || unit.unitCode || '',
+        unit: 'PIECE',
+        availableStock: 1,
+        quantity: 1,
+        unitPriceRupees: Money.toRupees(unit.sellingPriceCents || 0),
+        discountRupees: 0,
+        serialNumbersInput: unit.serialNumber,
+        warrantyDays: unit.warrantyDays || 365,
+        technicalNote: unit.unitCode ? `Unit ${unit.unitCode}` : ''
+      }
+    ]);
+    showToast('success', `Added ${unit.productName} (Code: ${unit.unitCode || unit.serialNumber}) to counter bill.`);
+  };
+
+  const handleLoadDraftForCashier = (draft: any) => {
+    setActiveDraftToFinalize(draft);
+    setDocMode('INVOICE');
+    setCustName(draft.customerName || '');
+    setCustPhone(draft.customerPhone || '');
+    setCustCnic(draft.customerCnic || '');
+    setCustAddress(draft.customerAddress || '');
+    setSelectedCustomerId(draft.customerId || '');
+    setInvoiceNotes(draft.notes || '');
+    setTxDiscountRupees(Money.toRupees(draft.discountCents || 0));
+    setDraftItems(
+      (draft.items || []).map((it: any, idx: number) => ({
+        key: `drf_${draft.id}_${idx}`,
+        productId: it.productId,
+        name: it.productName || it.name || 'Item',
+        sku: it.sku || '',
+        unit: it.unit || 'PIECE',
+        availableStock: 99,
+        quantity: Number(it.quantity || 1),
+        unitPriceRupees: Money.toRupees(it.unitPriceCents || 0),
+        discountRupees: Money.toRupees(it.discountCents || 0),
+        serialNumbersInput: Array.isArray(it.serialNumbers) ? it.serialNumbers.join(', ') : '',
+        warrantyDays: Number(it.warrantyDays || 0),
+        technicalNote: it.technicalNote || ''
+      }))
+    );
+    showToast('success', `Loaded Draft ${draft.draftNumber} from Salesman ${draft.salesmanName}. Collect payment and finalize invoice.`);
+  };
+
+  const handleCancelDraftSale = async (draft: any) => {
+    const res = await POSBridge.trade.cancelDraftSale(draft.id, activeStoreId);
+    if (res?.success) {
+      if (activeDraftToFinalize?.id === draft.id) {
+        setActiveDraftToFinalize(null);
+        setDraftItems([]);
+      }
+      showToast('success', `Draft ${draft.draftNumber} cancelled and reserved units returned to On Display.`);
+      await loadAllTradeData();
+    } else {
+      showToast('error', res?.error || 'Could not cancel draft.');
+    }
+  };
+
+  const handleSubmitSalesmanDraft = async () => {
+    if (draftItems.length === 0) {
+      showToast('error', 'Add at least one On-Display product or scan a unit barcode first.');
+      return;
+    }
+    setIsSubmittingDoc(true);
+    try {
+      const res = await POSBridge.trade.createDraftSale({
+        storeId: activeStoreId,
+        customerId: selectedCustomerId || undefined,
+        customerName: custName.trim() || 'Walk-in Customer',
+        customerPhone: custPhone.trim() || undefined,
+        customerCnic: custCnic.trim() || undefined,
+        customerAddress: custAddress.trim() || undefined,
+        salesmanId: user?.id,
+        salesmanName: user?.fullName || user?.username || 'Salesman',
+        discountCents: Money.toCents(txDiscountRupees || 0),
+        paymentIntent: paymentMode === 'INSTALLMENT_PLAN' ? 'INSTALLMENT' : paymentMode === 'CREDIT_KHATA' ? 'CREDIT' : 'CASH',
+        notes: invoiceNotes.trim() || undefined,
+        items: draftItems.map((it) => ({
+          productId: it.productId,
+          name: it.name,
+          sku: it.sku,
+          unit: it.unit,
+          quantity: Number(it.quantity || 1),
+          unitPriceCents: Money.toCents(it.unitPriceRupees),
+          discountCents: Money.toCents(it.discountRupees || 0),
+          serialNumbers: it.serialNumbersInput
+            .split(/[\n,;]+/)
+            .map((s) => s.trim())
+            .filter(Boolean),
+          warrantyDays: it.warrantyDays,
+          technicalNote: it.technicalNote.trim() || undefined
+        }))
+      });
+      if (!res?.success) {
+        showToast('error', res?.error || 'Could not create draft sale.');
+        return;
+      }
+      setDraftItems([]);
+      setTxDiscountRupees(0);
+      setInvoiceNotes('');
+      showToast('success', `Draft ${res.data.draftNumber} sent to Cashier Counter! Customer can now pay at the cashier desk.`);
+      await loadAllTradeData();
+    } finally {
+      setIsSubmittingDoc(false);
+    }
+  };
+
+  // Global scanner gun support on Seal Verifier & Counter Invoicing
+  useBarcodeScannerGun({
+    enabled: (activeSection === 'SEAL_VERIFIER' || activeSection === 'INVOICING') && !previewDoc && !collectingContract && !editingRecoveryContract,
+    onScan: async (scannedCode) => {
+      if (activeSection === 'SEAL_VERIFIER') {
+        setVerifyQuery(scannedCode);
+        const outcome = await POSBridge.trade.verifyInvoice(scannedCode, activeStoreId);
+        setVerifyResult(outcome);
+      } else if (activeSection === 'INVOICING') {
+        await handleScanUnitIntoCart(scannedCode);
+      }
+    }
+  });
 
   const handleAddProductToDraft = (prod: any) => {
     setDraftItems((prev) => {
@@ -421,6 +601,106 @@ export const TradeElectronicsHubTab: React.FC<{
       }
 
       // Commercial Invoice (Full Payment / Installment Contract / Credit Khata)
+      // Salesman creates a Draft Sale for the Cashier to collect payment and finalize
+      if (isSalesmanOnly && docMode === 'INVOICE') {
+        await handleSubmitSalesmanDraft();
+        return;
+      }
+
+      // Cashier finalizing a Salesman's pending Draft Sale
+      if (activeDraftToFinalize && docMode === 'INVOICE') {
+        const finRes = await POSBridge.trade.finalizeDraftSale({
+          draftId: activeDraftToFinalize.id,
+          storeId: activeStoreId,
+          cashierId: user?.id,
+          cashierName: user?.fullName || user?.username || 'Cashier',
+          paymentMode,
+          paymentMethod,
+          paymentReference: paymentRef.trim() || undefined,
+          paidNowCents: paymentMode === 'CREDIT_KHATA' ? Money.toCents(paidNowRupees || 0) : undefined,
+          discountCents: Money.toCents(txDiscountRupees || 0),
+          notes: invoiceNotes.trim() || undefined,
+          installmentPlan:
+            paymentMode === 'INSTALLMENT_PLAN'
+              ? {
+                  downPaymentCents: Money.toCents(emiDownPaymentRupees || 0),
+                  markupPct: Number(emiMarkupPct || 0),
+                  tenureCount: Number(emiTenureCount || 6),
+                  frequency: emiFrequency,
+                  firstDueDate: emiFirstDueDate,
+                  guarantor1: g1Name.trim()
+                    ? { name: g1Name.trim(), phone: g1Phone.trim(), cnic: g1Cnic.trim(), relation: g1Relation.trim() }
+                    : undefined,
+                  guarantor2: g2Name.trim()
+                    ? { name: g2Name.trim(), phone: g2Phone.trim(), cnic: g2Cnic.trim(), relation: '' }
+                    : undefined
+                }
+              : undefined
+        });
+
+        if (!finRes?.success) {
+          showToast('error', finRes?.error || 'Could not finalize draft sale.');
+          return;
+        }
+
+        const { sale, installmentContract, signatureSeal } = finRes.data;
+        const paidActual =
+          paymentMode === 'FULL_PAYMENT'
+            ? sale.totalCents
+            : paymentMode === 'INSTALLMENT_PLAN'
+              ? installmentContract?.downPaymentCents || 0
+              : Money.toCents(paidNowRupees || 0);
+        const dueActual = Math.max(0, sale.totalCents - paidActual);
+
+        setPreviewDoc({
+          docTitle:
+            paymentMode === 'INSTALLMENT_PLAN'
+              ? 'INSTALLMENT SALE AGREEMENT & TAX INVOICE'
+              : 'COMMERCIAL INVOICE',
+          docNumber: sale.invoiceNumber,
+          issuedAt: sale.createdAt,
+          projectTitle: projectTitle.trim() || undefined,
+          customerName: sale.customerName || custName.trim() || 'Walk-in Customer',
+          customerPhone: custPhone.trim() || undefined,
+          customerCnic: custCnic.trim() || undefined,
+          customerAddress: custAddress.trim() || undefined,
+          salesmanName: activeDraftToFinalize.salesmanName,
+          cashierName: user?.fullName || user?.username || 'Cashier',
+          items: (sale.items || []).map((si: any) => ({
+            name: si.productName || si.name,
+            sku: si.sku,
+            unit: si.unit || 'PIECE',
+            quantity: si.quantity,
+            unitPriceCents: si.unitPriceCents,
+            discountCents: si.discountCents,
+            totalCents: si.totalCents,
+            serialNumber: si.serialNumber,
+            warrantyDays: si.warrantyDays,
+            technicalSpecs: si.notes
+          })),
+          subtotalCents: sale.subtotalCents,
+          discountCents: sale.discountCents,
+          taxCents: sale.taxCents,
+          markupCents: installmentContract?.markupCents || 0,
+          totalCents: sale.totalCents,
+          paidCents: paidActual,
+          balanceDueCents: dueActual,
+          notes: sale.notes,
+          installmentContract,
+          signatureSeal
+        });
+
+        setActiveDraftToFinalize(null);
+        setDraftItems([]);
+        setTxDiscountRupees(0);
+        showToast(
+          'success',
+          `Finalized Draft ${activeDraftToFinalize.draftNumber} -> Signed Invoice ${sale.invoiceNumber} (Salesman: ${activeDraftToFinalize.salesmanName}, Cashier: ${user?.fullName || user?.username}).`
+        );
+        await loadAllTradeData();
+        return;
+      }
+
       const res = await POSBridge.trade.createInvoice({
         storeId: activeStoreId,
         userId: user?.id,
@@ -505,6 +785,7 @@ export const TradeElectronicsHubTab: React.FC<{
         customerPhone: custPhone.trim() || undefined,
         customerCnic: custCnic.trim() || undefined,
         customerAddress: custAddress.trim() || undefined,
+        cashierName: user?.fullName || user?.username || undefined,
         items: (sale.items || []).map((si: any) => ({
           name: si.productName || si.name,
           sku: si.sku,
@@ -598,7 +879,8 @@ export const TradeElectronicsHubTab: React.FC<{
       .map((s) => s.trim())
       .filter(Boolean);
 
-    if (stockDirection === 'STOCK_IN') {
+    const effectiveDirection = activeSection === 'STOCK_OUT' ? 'STOCK_OUT' : 'STOCK_IN';
+    if (effectiveDirection === 'STOCK_IN') {
       const res = await POSBridge.trade.stockIn({
         storeId: activeStoreId,
         userId: user?.id,
@@ -609,6 +891,8 @@ export const TradeElectronicsHubTab: React.FC<{
         supplierName: stockSupplier.trim() || undefined,
         purchaseRef: stockRefNo.trim() || undefined,
         serialNumbers: parsedSerials,
+        initialStatus: stockInitialStatus,
+        autoGenerateUnitBarcodes,
         warrantyDays: stockWarrantyDays,
         notes: stockNotes.trim() || undefined
       });
@@ -715,7 +999,6 @@ export const TradeElectronicsHubTab: React.FC<{
     setIsSavingConfig(true);
     try {
       const res = await POSBridge.trade.saveConfig(activeStoreId, {
-        tradeSubvertical: tradeConfig.tradeSubvertical,
         paperInvoiceConfig: tradeConfig.paperInvoiceConfig,
         defaulterSettings: tradeConfig.defaulterSettings,
         storePhone: tradeConfig.storePhone,
@@ -835,65 +1118,93 @@ export const TradeElectronicsHubTab: React.FC<{
       .slice(0, 30);
   }, [products, productSearch]);
 
+  const sectionTitleMap: Record<TradeSection, { title: string; subtitle: string }> = {
+    INVOICING: {
+      title: isSalesmanOnly
+        ? 'Salesman Counter — Create Draft Sale'
+        : roleUp === 'CASHIER'
+          ? 'Cashier Counter — Finalize Drafts & Issue Invoices'
+          : 'Counter & Commercial Invoicing',
+      subtitle: isSalesmanOnly
+        ? 'Scan On-Display unit barcodes and send Draft Sales to the Cashier desk for payment.'
+        : 'Collect payment for Salesman Draft Sales, issue Ed25519 signed A4 invoices, or generate quotations.'
+    },
+    STOCK_IN: {
+      title: 'Stock In (Supplier GRN)',
+      subtitle: 'Receive supplier stock, record manufacturer serial numbers, generate unique unit barcodes, and choose Backroom vs On Display.'
+    },
+    STOCK_OUT: {
+      title: 'Stock Out & Site Delivery Challans',
+      subtitle: 'Dispatch project materials, log site returns, process warranty RMA swaps, or write off damaged units.'
+    },
+    INSTALLMENTS: {
+      title: 'EMI Installment Contracts',
+      subtitle: 'Manage active installment plans, collect monthly qists, and issue signed payment receipts.'
+    },
+    DEFAULTERS: {
+      title: 'Defaulters & Overdue Watchlist',
+      subtitle: 'Track missed installments, overdue balances, guarantor contacts, and recovery follow-up notes.'
+    },
+    WHATSAPP: {
+      title: 'WhatsApp Web Reminders Queue',
+      subtitle: 'Send 1-click upcoming, due-today, and overdue installment reminders directly via WhatsApp Web.'
+    },
+    INVOICE_DESIGNER: {
+      title: 'A4 / A5 Paper Invoice Designer',
+      subtitle: 'Customize letterhead, logo, bank/Raast details, warranty terms, and paper layout for this business license.'
+    },
+    SEAL_VERIFIER: {
+      title: 'Invoice Seal Verification (Anti-Forgery)',
+      subtitle: 'Scan the QR code or 1D seal barcode on any paper invoice with a scanner gun — or type the 16-char code as a fallback.'
+    },
+    SETTINGS: {
+      title: 'Trade & Defaulter Settings',
+      subtitle: 'Configure defaulter escalation thresholds, late fees, and WhatsApp reminder templates.'
+    }
+  };
+
+  const pendingDrafts = draftSalesQueue.filter((d) => d.status === 'PENDING_CASHIER');
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: '14px' }}>
-      {/* Top Sub-Vertical Profile Banner & Navigation */}
+      {/* Clean Dedicated Page Header (No clustered sub-tabs; Business Type locked by Licensing Authority) */}
       <div
         style={{
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
-          gap: '10px',
+          gap: '12px',
           flexWrap: 'wrap',
-          padding: '10px 14px',
+          padding: '12px 16px',
           backgroundColor: 'var(--bg-card)',
           border: '1px solid var(--border-subtle)',
           borderRadius: '10px'
         }}
       >
-        <div className="subtab-nav" style={{ flexWrap: 'wrap' }}>
-          {[
-            { id: 'INVOICING', label: 'A4 Invoicing & Quotations', icon: <FileText size={14} /> },
-            { id: 'STOCK_IN_OUT', label: 'Stock In / Out & Challans', icon: <Layers size={14} /> },
-            { id: 'SERIALS_WARRANTY', label: `Serial / IMEI & Warranty (${serials.length})`, icon: <Barcode size={14} /> },
-            { id: 'INSTALLMENTS', label: `Installments (EMI) (${contracts.length})`, icon: <Calendar size={14} /> },
-            {
-              id: 'DEFAULTERS_WHATSAPP',
-              label: `Defaulters & WhatsApp (${(defaultersPayload.summary?.defaultersCount || 0) + (defaultersPayload.summary?.overdueContractsCount || 0)})`,
-              icon: <MessageSquare size={14} />
-            },
-            { id: 'DESIGNER_VERIFIER', label: 'Paper Designer & Anti-Forgery Seal', icon: <ShieldCheck size={14} /> }
-          ].map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              className={`btn-subtab ${subTab === t.id ? 'active' : ''}`}
-              onClick={() => setSubTab(t.id as TradeSubTab)}
-            >
-              {t.icon}
-              <span>{t.label}</span>
-            </button>
-          ))}
+        <div>
+          <h2 style={{ margin: 0, fontSize: '16.5px', fontWeight: 800, color: 'var(--text-primary)' }}>
+            {sectionTitleMap[activeSection].title}
+          </h2>
+          <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '2px' }}>
+            {sectionTitleMap[activeSection].subtitle}
+          </div>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <select
-            className="form-select"
-            style={{ height: '32px', padding: '4px 10px', fontSize: '11.5px', width: 'auto' }}
-            value={tradeConfig.tradeSubvertical}
-            onChange={async (e) => {
-              const nextSub = e.target.value as TradeSubverticalProfile;
-              setTradeConfig((prev) => ({ ...prev, tradeSubvertical: nextSub }));
-              await POSBridge.trade.saveConfig(activeStoreId, { tradeSubvertical: nextSub });
+          <span
+            style={{
+              padding: '5px 11px',
+              borderRadius: '8px',
+              fontSize: '11px',
+              fontWeight: 700,
+              backgroundColor: 'var(--accent-soft)',
+              color: 'var(--accent-indigo)',
+              border: '1px solid var(--border-accent)'
             }}
-            title="Active Dealer Sub-Profile"
+            title="Business type is assigned and locked by the Licensing Authority"
           >
-            {SUBVERTICAL_OPTIONS.map((opt) => (
-              <option key={opt.id} value={opt.id}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
+            {lockedBusinessTypeLabel}
+          </span>
           <button type="button" className="btn-secondary" style={{ padding: '6px 10px' }} onClick={loadAllTradeData} title="Refresh">
             <RefreshCw size={13} />
           </button>
@@ -927,20 +1238,128 @@ export const TradeElectronicsHubTab: React.FC<{
       )}
 
       {/* ========================================================================
-          TAB 1: A4 COMMERCIAL INVOICING (CASH OR INSTALLMENTS), QUOTATIONS & CHALLANS
+          SECTION 1: COUNTER & COMMERCIAL INVOICING (SALESMAN DRAFT -> CASHIER FINALIZE)
           ======================================================================== */}
-      {subTab === 'INVOICING' && (
-        <div style={{ display: 'grid', gridTemplateColumns: '1.35fr 1fr', gap: '16px', flex: 1, minHeight: 0, overflowY: 'auto' }}>
-          {/* Left: Document Type, Product Picker & Line Items */}
+      {activeSection === 'INVOICING' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', flex: 1, minHeight: 0, overflowY: 'auto' }}>
+          {/* Pending Salesman Drafts Queue (Visible to Cashier & Admin for 1-click checkout) */}
+          {canFinalizePayment && pendingDrafts.length > 0 && (
+            <div style={{ backgroundColor: 'var(--bg-card)', border: '1.5px solid rgba(99, 102, 241, 0.4)', borderRadius: '10px', padding: '14px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+                <div style={{ fontSize: '13px', fontWeight: 800, color: 'var(--accent-indigo)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <UserCheck size={16} />
+                  <span>Pending Salesman Draft Sales Ready for Cashier Checkout ({pendingDrafts.length})</span>
+                </div>
+                {activeDraftToFinalize && (
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    style={{ fontSize: '11px', padding: '4px 10px' }}
+                    onClick={() => {
+                      setActiveDraftToFinalize(null);
+                      setDraftItems([]);
+                    }}
+                  >
+                    Exit Draft ({activeDraftToFinalize.draftNumber})
+                  </button>
+                )}
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))', gap: '10px' }}>
+                {pendingDrafts.map((dr) => {
+                  const isLoaded = activeDraftToFinalize?.id === dr.id;
+                  return (
+                    <div
+                      key={dr.id}
+                      style={{
+                        padding: '10px 12px',
+                        borderRadius: '8px',
+                        backgroundColor: isLoaded ? 'var(--accent-soft)' : 'var(--bg-surface-elevated)',
+                        border: isLoaded ? '1.5px solid var(--accent-indigo)' : '1px solid var(--border-subtle)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '6px'
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <span className="mono" style={{ fontWeight: 800, fontSize: '12px' }}>{dr.draftNumber}</span>
+                        <span className="mono" style={{ fontWeight: 800, color: 'var(--price-text)', fontSize: '13px' }}>
+                          {Money.formatPKR(dr.totalCents || 0)}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: '12px', fontWeight: 700 }}>{dr.customerName}</div>
+                      <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                        Salesman: <strong>{dr.salesmanName}</strong> • {(dr.items || []).length} item(s) • {dr.paymentIntent}
+                      </div>
+                      <div style={{ display: 'flex', gap: '6px', marginTop: '4px' }}>
+                        <button
+                          type="button"
+                          className="btn-primary"
+                          style={{ flex: 1, fontSize: '11.5px', padding: '5px 10px' }}
+                          onClick={() => handleLoadDraftForCashier(dr)}
+                        >
+                          {isLoaded ? 'Loaded — Collect Payment Below' : 'Load & Collect Payment'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          style={{ fontSize: '11px', padding: '5px 8px', color: 'var(--accent-rose)' }}
+                          onClick={() => handleCancelDraftSale(dr)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Active Draft Banner when Cashier is finalizing a Salesman's Draft */}
+          {activeDraftToFinalize && (
+            <div style={{
+              padding: '10px 14px',
+              borderRadius: '8px',
+              backgroundColor: 'rgba(16, 185, 129, 0.12)',
+              border: '1px solid rgba(16, 185, 129, 0.35)',
+              color: 'var(--accent-emerald)',
+              fontSize: '12.5px',
+              fontWeight: 700,
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center'
+            }}>
+              <span>
+                Finalizing Draft {activeDraftToFinalize.draftNumber} created by Salesman {activeDraftToFinalize.salesmanName} — Cashier: {user?.fullName || user?.username}
+              </span>
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ fontSize: '11px', padding: '3px 9px' }}
+                onClick={() => {
+                  setActiveDraftToFinalize(null);
+                  setDraftItems([]);
+                }}
+              >
+                Clear
+              </button>
+            </div>
+          )}
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1.35fr 1fr', gap: '16px' }}>
+          {/* Left: Document Type, Unit Barcode Scan, Product Picker & Line Items */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-subtle)', borderRadius: '10px', padding: '14px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: '12px' }}>
                 <div style={{ display: 'flex', gap: '6px' }}>
-                  {[
-                    { id: 'INVOICE', label: 'A4 Commercial Invoice (Cash / Installments)' },
-                    { id: 'QUOTATION', label: 'Quotation / BOQ Estimate' },
-                    { id: 'DELIVERY_CHALLAN', label: 'Site Delivery Challan' }
-                  ].map((m) => (
+                  {(isSalesmanOnly
+                    ? [{ id: 'INVOICE', label: 'Draft Sale (Send to Cashier)' }]
+                    : [
+                        { id: 'INVOICE', label: 'A4 Commercial Invoice (Cash / Installments)' },
+                        { id: 'QUOTATION', label: 'Quotation / BOQ Estimate' },
+                        { id: 'DELIVERY_CHALLAN', label: 'Site Delivery Challan' }
+                      ]
+                  ).map((m) => (
                     <button
                       key={m.id}
                       type="button"
@@ -953,8 +1372,32 @@ export const TradeElectronicsHubTab: React.FC<{
                   ))}
                 </div>
                 <span className="mono" style={{ fontSize: '11px', color: 'var(--accent-emerald)', fontWeight: 700 }}>
-                  Ed25519 Signed {tradeConfig.paperInvoiceConfig.paperSize} Output
+                  {isSalesmanOnly ? 'On-Display Units Only • Cost Hidden' : `Ed25519 Signed ${tradeConfig.paperInvoiceConfig.paperSize} Output`}
                 </span>
+              </div>
+
+              {/* Scan Serialized Unit Barcode Directly Into Counter Bill */}
+              <div style={{ display: 'flex', gap: '8px', marginBottom: '10px' }}>
+                <div style={{ position: 'relative', flex: 1 }}>
+                  <Barcode size={14} color="var(--accent-indigo)" style={{ position: 'absolute', left: '11px', top: '50%', transform: 'translateY(-50%)' }} />
+                  <input
+                    type="text"
+                    className="form-input mono"
+                    style={{ paddingLeft: '34px', fontSize: '12px' }}
+                    placeholder="Scan Unit Barcode (27...) or Mfr Serial # to add unit (blocks sold & backroom items)..."
+                    value={unitScanQuery}
+                    onChange={(e) => setUnitScanQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleScanUnitIntoCart(unitScanQuery);
+                      }
+                    }}
+                  />
+                </div>
+                <button type="button" className="btn-secondary" onClick={() => handleScanUnitIntoCart(unitScanQuery)}>
+                  Add Scanned Unit
+                </button>
               </div>
 
               {/* Fast Product Search & Add */}
@@ -1413,24 +1856,31 @@ export const TradeElectronicsHubTab: React.FC<{
               <ShieldCheck size={16} />
               <span>
                 {isSubmittingDoc
-                  ? 'Signing with Ed25519...'
-                  : docMode === 'QUOTATION'
-                    ? 'Sign & Generate A4 Quotation'
-                    : docMode === 'DELIVERY_CHALLAN'
-                      ? 'Sign & Issue Site Delivery Challan'
-                      : paymentMode === 'INSTALLMENT_PLAN'
-                        ? 'Finalize Signed Installment Contract & A4 Invoice'
-                        : 'Finalize Signed A4 Commercial Invoice'}
+                  ? isSalesmanOnly
+                    ? 'Sending Draft to Cashier...'
+                    : 'Signing with Ed25519...'
+                  : isSalesmanOnly && docMode === 'INVOICE'
+                    ? 'Submit Draft Sale to Cashier Counter'
+                    : activeDraftToFinalize && docMode === 'INVOICE'
+                      ? `Collect Payment & Finalize Draft ${activeDraftToFinalize.draftNumber}`
+                      : docMode === 'QUOTATION'
+                        ? 'Sign & Generate A4 Quotation'
+                        : docMode === 'DELIVERY_CHALLAN'
+                          ? 'Sign & Issue Site Delivery Challan'
+                          : paymentMode === 'INSTALLMENT_PLAN'
+                            ? 'Finalize Signed Installment Contract & A4 Invoice'
+                            : 'Finalize Signed A4 Commercial Invoice'}
               </span>
             </button>
           </form>
+          </div>
         </div>
       )}
 
       {/* ========================================================================
-          TAB 2: GODOWN STOCK IN / STOCK OUT & SITE DISPATCH LEDGER
+          SECTION 2 & 3: DEDICATED STOCK IN (GRN) AND STOCK OUT / CHALLANS PAGES
           ======================================================================== */}
-      {subTab === 'STOCK_IN_OUT' && (
+      {(activeSection === 'STOCK_IN' || activeSection === 'STOCK_OUT') && (
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.25fr', gap: '16px', flex: 1, overflowY: 'auto' }}>
           <form
             onSubmit={handleStockInOutSubmit}
@@ -1444,23 +1894,9 @@ export const TradeElectronicsHubTab: React.FC<{
               gap: '12px'
             }}
           >
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-              <button
-                type="button"
-                className={stockDirection === 'STOCK_IN' ? 'btn-primary' : 'btn-secondary'}
-                onClick={() => setStockDirection('STOCK_IN')}
-              >
-                <ArrowDownCircle size={15} />
-                <span>Stock-In (Supplier GRN)</span>
-              </button>
-              <button
-                type="button"
-                className={stockDirection === 'STOCK_OUT' ? 'btn-primary' : 'btn-secondary'}
-                onClick={() => setStockDirection('STOCK_OUT')}
-              >
-                <ArrowUpCircle size={15} />
-                <span>Stock-Out / Site Dispatch / Return</span>
-              </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '14px', fontWeight: 800, color: 'var(--text-primary)' }}>
+              {activeSection === 'STOCK_IN' ? <ArrowDownCircle size={17} color="var(--accent-emerald)" /> : <ArrowUpCircle size={17} color="var(--accent-amber)" />}
+              <span>{activeSection === 'STOCK_IN' ? 'Record Supplier Stock-In (GRN)' : 'Record Stock-Out / Site Dispatch Challan'}</span>
             </div>
 
             <div>
@@ -1488,7 +1924,7 @@ export const TradeElectronicsHubTab: React.FC<{
               </select>
             </div>
 
-            {stockDirection === 'STOCK_IN' ? (
+            {activeSection === 'STOCK_IN' ? (
               <>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '8px' }}>
                   <div>
@@ -1507,7 +1943,7 @@ export const TradeElectronicsHubTab: React.FC<{
                 <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr 0.9fr', gap: '8px' }}>
                   <div>
                     <label className="form-label">Supplier / Distributor</label>
-                    <input type="text" className="form-input" placeholder="e.g. Jinko Solar / Pak Fan" value={stockSupplier} onChange={(e) => setStockSupplier(e.target.value)} />
+                    <input type="text" className="form-input" placeholder="e.g. Jinko Solar / Dell Distributor" value={stockSupplier} onChange={(e) => setStockSupplier(e.target.value)} />
                   </div>
                   <div>
                     <label className="form-label">Vendor Bill / Bilty #</label>
@@ -1517,6 +1953,23 @@ export const TradeElectronicsHubTab: React.FC<{
                     <label className="form-label">Warranty (Days)</label>
                     <input type="number" min="0" className="form-input mono" value={stockWarrantyDays} onChange={(e) => setStockWarrantyDays(Number(e.target.value) || 0)} />
                   </div>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', alignItems: 'end' }}>
+                  <div>
+                    <label className="form-label">Initial Unit Placement</label>
+                    <select className="form-select" value={stockInitialStatus} onChange={(e) => setStockInitialStatus(e.target.value as any)}>
+                      <option value="IN_STOCK">In Stock (Backroom — hidden from Salesmen)</option>
+                      <option value="ON_DISPLAY">On Display (Immediately ready for Salesmen)</option>
+                    </select>
+                  </div>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '7px', fontSize: '12px', fontWeight: 700, cursor: 'pointer', paddingBottom: '8px' }}>
+                    <input
+                      type="checkbox"
+                      checked={autoGenerateUnitBarcodes}
+                      onChange={(e) => setAutoGenerateUnitBarcodes(e.target.checked)}
+                    />
+                    <span>Auto-generate unique Unit Code &amp; Barcode per unit</span>
+                  </label>
                 </div>
               </>
             ) : (
@@ -1611,7 +2064,7 @@ export const TradeElectronicsHubTab: React.FC<{
       {/* ========================================================================
           TAB 3: SERIAL / IMEI & WARRANTY REGISTRY
           ======================================================================== */}
-      {subTab === 'SERIALS_WARRANTY' && (
+      {false && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', flex: 1, overflow: 'hidden' }}>
           <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
             <div style={{ position: 'relative', flex: 1 }}>
@@ -1680,7 +2133,7 @@ export const TradeElectronicsHubTab: React.FC<{
       {/* ========================================================================
           TAB 4: INSTALLMENT (EMI / QIST) CONTRACTS & PAYMENT COLLECTIONS
           ======================================================================== */}
-      {subTab === 'INSTALLMENTS' && (
+      {activeSection === 'INSTALLMENTS' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', flex: 1, overflow: 'hidden' }}>
           <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
             <div style={{ position: 'relative', flex: 1, minWidth: '240px' }}>
@@ -1842,63 +2295,78 @@ export const TradeElectronicsHubTab: React.FC<{
       {/* ========================================================================
           TAB 5: DEFAULTERS WATCHLIST, RULES & WHATSAPP WEB REMINDER QUEUE
           ======================================================================== */}
-      {subTab === 'DEFAULTERS_WHATSAPP' && (
+      {/* ========================================================================
+          SECTIONS 5, 6 & 7: SEPARATE DEFAULTERS, WHATSAPP REMINDERS & TRADE SETTINGS PAGES
+          ======================================================================== */}
+      {(activeSection === 'DEFAULTERS' || activeSection === 'WHATSAPP' || activeSection === 'SETTINGS') && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', flex: 1, overflowY: 'auto' }}>
-          {/* KPI Cards */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '12px' }}>
-            <div style={{ backgroundColor: 'var(--bg-card)', border: '1px solid rgba(239, 68, 68, 0.35)', borderRadius: '10px', padding: '14px' }}>
-              <div style={{ fontSize: '10.5px', fontWeight: 800, color: 'var(--accent-rose)', textTransform: 'uppercase' }}>Escalated Defaulters</div>
-              <div className="mono" style={{ fontSize: '24px', fontWeight: 900, color: 'var(--accent-rose)', marginTop: '4px' }}>
-                {defaultersPayload.summary?.defaultersCount || 0}
+          {/* KPI Cards (Shown on Defaulters & WhatsApp pages) */}
+          {activeSection !== 'SETTINGS' && (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '12px' }}>
+              <div style={{ backgroundColor: 'var(--bg-card)', border: '1px solid rgba(239, 68, 68, 0.35)', borderRadius: '10px', padding: '14px' }}>
+                <div style={{ fontSize: '10.5px', fontWeight: 800, color: 'var(--accent-rose)', textTransform: 'uppercase' }}>Escalated Defaulters</div>
+                <div className="mono" style={{ fontSize: '24px', fontWeight: 900, color: 'var(--accent-rose)', marginTop: '4px' }}>
+                  {defaultersPayload.summary?.defaultersCount || 0}
+                </div>
+                <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                  Threshold: &ge;{tradeConfig.defaulterSettings.defaulterThresholdDays}d overdue or &ge;{tradeConfig.defaulterSettings.defaulterMissedInstallmentsCount} missed
+                </div>
               </div>
-              <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                Threshold: &ge;{tradeConfig.defaulterSettings.defaulterThresholdDays}d overdue or &ge;{tradeConfig.defaulterSettings.defaulterMissedInstallmentsCount} missed
-              </div>
-            </div>
 
-            <div style={{ backgroundColor: 'var(--bg-card)', border: '1px solid rgba(245, 158, 11, 0.35)', borderRadius: '10px', padding: '14px' }}>
-              <div style={{ fontSize: '10.5px', fontWeight: 800, color: 'var(--accent-amber)', textTransform: 'uppercase' }}>Overdue Amount at Risk</div>
-              <div className="mono" style={{ fontSize: '22px', fontWeight: 900, color: 'var(--accent-amber)', marginTop: '4px' }}>
-                {Money.formatPKR(defaultersPayload.summary?.totalOverdueAtRiskCents || 0)}
+              <div style={{ backgroundColor: 'var(--bg-card)', border: '1px solid rgba(245, 158, 11, 0.35)', borderRadius: '10px', padding: '14px' }}>
+                <div style={{ fontSize: '10.5px', fontWeight: 800, color: 'var(--accent-amber)', textTransform: 'uppercase' }}>Overdue Amount at Risk</div>
+                <div className="mono" style={{ fontSize: '22px', fontWeight: 900, color: 'var(--accent-amber)', marginTop: '4px' }}>
+                  {Money.formatPKR(defaultersPayload.summary?.totalOverdueAtRiskCents || 0)}
+                </div>
+                <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                  Grace window: {tradeConfig.defaulterSettings.gracePeriodDays} day(s)
+                </div>
               </div>
-              <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                Grace window: {tradeConfig.defaulterSettings.gracePeriodDays} day(s)
-              </div>
-            </div>
 
-            <div style={{ backgroundColor: 'var(--bg-card)', border: '1px solid rgba(16, 185, 129, 0.35)', borderRadius: '10px', padding: '14px' }}>
-              <div style={{ fontSize: '10.5px', fontWeight: 800, color: 'var(--accent-emerald)', textTransform: 'uppercase' }}>WhatsApp Reminder Queue</div>
-              <div className="mono" style={{ fontSize: '24px', fontWeight: 900, color: 'var(--accent-emerald)', marginTop: '4px' }}>
-                {defaultersPayload.whatsappQueue?.length || 0}
+              <div style={{ backgroundColor: 'var(--bg-card)', border: '1px solid rgba(16, 185, 129, 0.35)', borderRadius: '10px', padding: '14px' }}>
+                <div style={{ fontSize: '10.5px', fontWeight: 800, color: 'var(--accent-emerald)', textTransform: 'uppercase' }}>WhatsApp Reminder Queue</div>
+                <div className="mono" style={{ fontSize: '24px', fontWeight: 900, color: 'var(--accent-emerald)', marginTop: '4px' }}>
+                  {defaultersPayload.whatsappQueue?.length || 0}
+                </div>
+                <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                  Upcoming ({tradeConfig.defaulterSettings.upcomingReminderDaysBefore}d), Due Today &amp; Overdue
+                </div>
               </div>
-              <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                Upcoming ({tradeConfig.defaulterSettings.upcomingReminderDaysBefore}d), Due Today &amp; Overdue
-              </div>
-            </div>
 
-            <div style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-subtle)', borderRadius: '10px', padding: '14px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-              <div>
+              <div style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-subtle)', borderRadius: '10px', padding: '14px' }}>
                 <div style={{ fontSize: '10.5px', fontWeight: 800, color: 'var(--text-muted)', textTransform: 'uppercase' }}>Total Financed Receivable</div>
                 <div className="mono" style={{ fontSize: '20px', fontWeight: 900, color: 'var(--price-text)', marginTop: '4px' }}>
                   {Money.formatPKR(defaultersPayload.summary?.totalOutstandingReceivableCents || 0)}
                 </div>
               </div>
-              <button
-                type="button"
-                className="btn-secondary"
-                style={{ fontSize: '11px', padding: '5px 10px', marginTop: '6px' }}
-                onClick={() => setShowDefaulterRulesPanel((v) => !v)}
-              >
-                <Sliders size={12} />
-                <span>{showDefaulterRulesPanel ? 'Hide Defaulter & WhatsApp Settings' : 'Defaulter & WhatsApp Settings'}</span>
-              </button>
             </div>
-          </div>
+          )}
 
-          {/* Configurable Defaulter Rules & WhatsApp Templates Panel */}
-          {showDefaulterRulesPanel && (
-            <div style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-accent)', borderRadius: '10px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              <div style={{ fontSize: '13px', fontWeight: 800 }}>Defaulter Escalation Rules &amp; WhatsApp Web Templates</div>
+          {/* Dedicated SETTINGS page: Locked Business Type + Defaulter Rules & WhatsApp Templates */}
+          {activeSection === 'SETTINGS' && (
+            <div style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-accent)', borderRadius: '10px', padding: '18px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <div style={{
+                padding: '12px 14px',
+                borderRadius: '8px',
+                backgroundColor: 'var(--bg-surface-elevated)',
+                border: '1px solid var(--border-subtle)',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '8px'
+              }}>
+                <div>
+                  <div style={{ fontSize: '10.5px', fontWeight: 800, color: 'var(--accent-indigo)', textTransform: 'uppercase' }}>
+                    Licensed Business Type (Locked by Licensing Authority)
+                  </div>
+                  <div style={{ fontSize: '14.5px', fontWeight: 800, marginTop: '2px' }}>{lockedBusinessTypeLabel}</div>
+                </div>
+                <span style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                  Contact the Licensing Authority to reassign business type without data loss.
+                </span>
+              </div>
+              <div style={{ fontSize: '13.5px', fontWeight: 800 }}>Defaulter Escalation Rules &amp; WhatsApp Web Templates</div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '10px' }}>
                 <div>
                   <label className="form-label">Grace Period (Days)</label>
@@ -2035,7 +2503,8 @@ export const TradeElectronicsHubTab: React.FC<{
             </div>
           )}
 
-          {/* 1-Click WhatsApp Web Reminder Dispatch Queue */}
+          {/* 1-Click WhatsApp Web Reminder Dispatch Queue (Dedicated WHATSAPP page) */}
+          {activeSection === 'WHATSAPP' && (
           <div style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-subtle)', borderRadius: '10px', padding: '14px' }}>
             <div style={{ fontSize: '13px', fontWeight: 800, marginBottom: '10px', display: 'flex', alignItems: 'center', gap: '8px' }}>
               <MessageSquare size={15} color="var(--accent-emerald)" />
@@ -2134,8 +2603,10 @@ export const TradeElectronicsHubTab: React.FC<{
               </table>
             </div>
           </div>
+          )}
 
-          {/* Defaulters Watchlist Table */}
+          {/* Defaulters Watchlist Table (Dedicated DEFAULTERS page) */}
+          {activeSection === 'DEFAULTERS' && (
           <div style={{ backgroundColor: 'var(--bg-card)', border: '1px solid rgba(239, 68, 68, 0.3)', borderRadius: '10px', padding: '14px' }}>
             <div style={{ fontSize: '13px', fontWeight: 800, color: 'var(--accent-rose)', marginBottom: '10px', display: 'flex', alignItems: 'center', gap: '8px' }}>
               <ShieldAlert size={16} />
@@ -2209,75 +2680,97 @@ export const TradeElectronicsHubTab: React.FC<{
               </table>
             </div>
           </div>
+          )}
         </div>
       )}
 
       {/* ========================================================================
-          TAB 6: A4 / A5 PAPER INVOICE DESIGNER & ANTI-FORGERY SIGNATURE VERIFIER
+          SECTION 8: DEDICATED INVOICE SEAL VERIFICATION PAGE (QR / 1D BARCODE GUN + FALLBACK)
           ======================================================================== */}
-      {subTab === 'DESIGNER_VERIFIER' && (
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.15fr', gap: '16px', flex: 1, overflowY: 'auto' }}>
-          {/* Left Column: Anti-Forgery Scanner + Paper Designer Controls */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-            {/* Offline Anti-Forgery Verifier */}
-            <div style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-accent)', borderRadius: '10px', padding: '16px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
-                <ShieldCheck size={18} color="var(--accent-emerald)" />
+      {activeSection === 'SEAL_VERIFIER' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', flex: 1, overflowY: 'auto', maxWidth: '860px' }}>
+          <div style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-accent)', borderRadius: '12px', padding: '20px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px', marginBottom: '12px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <ShieldCheck size={22} color="var(--accent-emerald)" />
                 <div>
-                  <div style={{ fontSize: '13.5px', fontWeight: 800 }}>Verify Signed Paper Invoice / Detect AI Forgery</div>
-                  <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                    Scan QR code with a 2D scanner gun, paste verification URL/token, or enter the 16-char Seal Code (`SIG-...`) or Invoice #
+                  <div style={{ fontSize: '15px', fontWeight: 800 }}>Scan Paper Invoice QR or 1D Seal Barcode</div>
+                  <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                    Point your USB/Bluetooth 1D or 2D scanner at the invoice seal — verification runs automatically. Typing the 16-character code or Invoice # works as a fallback.
                   </div>
                 </div>
               </div>
-
-              <form onSubmit={handleRunInvoiceVerification} style={{ display: 'flex', gap: '8px' }}>
-                <input
-                  type="text"
-                  className="form-input mono"
-                  placeholder="SIG-XXXX-XXXX-XXXX-XXXX, INV-..., or QR BMV1 token"
-                  value={verifyQuery}
-                  onChange={(e) => setVerifyQuery(e.target.value)}
-                  required
-                />
-                <button type="submit" className="btn-primary">Verify Seal</button>
-              </form>
-
-              {verifyResult && (
-                <div
-                  style={{
-                    marginTop: '12px',
-                    padding: '12px',
-                    borderRadius: '8px',
-                    backgroundColor: verifyResult.isAuthentic ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.12)',
-                    border: `1.5px solid ${verifyResult.isAuthentic ? 'var(--accent-emerald)' : 'var(--accent-rose)'}`
-                  }}
-                >
-                  <div style={{ fontWeight: 900, fontSize: '13px', color: verifyResult.isAuthentic ? 'var(--accent-emerald)' : 'var(--accent-rose)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    {verifyResult.isAuthentic ? <CheckCircle2 size={16} /> : <XCircle size={16} />}
-                    <span>
-                      {verifyResult.isAuthentic
-                        ? `AUTHENTIC ED25519 SIGNED DOCUMENT (${verifyResult.sealCode})`
-                        : 'FORGED, TAMPERED, OR UNRECOGNIZED DOCUMENT'}
-                    </span>
-                  </div>
-                  {verifyResult.isAuthentic && verifyResult.payload ? (
-                    <div style={{ fontSize: '11.5px', marginTop: '8px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
-                      <div><strong>Invoice #:</strong> <span className="mono">{verifyResult.payload.inv}</span></div>
-                      <div><strong>Customer:</strong> {verifyResult.payload.cn}</div>
-                      <div><strong>True Total:</strong> <span className="mono">{Money.formatPKR(verifyResult.payload.tot)}</span></div>
-                      <div><strong>True Paid / Due:</strong> <span className="mono">{Money.formatPKR(verifyResult.payload.pd)} / {Money.formatPKR(verifyResult.payload.due)}</span></div>
-                      <div style={{ gridColumn: '1 / -1', fontSize: '10.5px', color: 'var(--text-muted)' }}>
-                        Items: {(verifyResult.payload.it || []).map((i: any) => `${i.n} ×${i.q}${i.sn ? ` [S/N:${i.sn}]` : ''}`).join(', ')}
-                      </div>
-                    </div>
-                  ) : (
-                    <div style={{ fontSize: '12px', marginTop: '6px', color: 'var(--accent-rose)' }}>{verifyResult.reason}</div>
-                  )}
-                </div>
-              )}
+              <span style={{
+                padding: '4px 10px',
+                borderRadius: '999px',
+                fontSize: '11px',
+                fontWeight: 800,
+                backgroundColor: 'rgba(16, 185, 129, 0.14)',
+                color: 'var(--accent-emerald)',
+                border: '1px solid rgba(16, 185, 129, 0.35)'
+              }}>
+                Scanner Gun Ready
+              </span>
             </div>
 
+            <form onSubmit={handleRunInvoiceVerification} style={{ display: 'flex', gap: '10px' }}>
+              <input
+                type="text"
+                className="form-input mono"
+                style={{ flex: 1, fontSize: '13.5px' }}
+                placeholder="Scan QR / 1D barcode, or type SIG-XXXX-XXXX-XXXX-XXXX / INV-..."
+                value={verifyQuery}
+                onChange={(e) => setVerifyQuery(e.target.value)}
+                autoFocus
+                required
+              />
+              <button type="submit" className="btn-primary" style={{ padding: '0 22px' }}>Verify Seal</button>
+            </form>
+
+            {verifyResult && (
+              <div
+                style={{
+                  marginTop: '16px',
+                  padding: '16px',
+                  borderRadius: '10px',
+                  backgroundColor: verifyResult.isAuthentic ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.12)',
+                  border: `1.5px solid ${verifyResult.isAuthentic ? 'var(--accent-emerald)' : 'var(--accent-rose)'}`
+                }}
+              >
+                <div style={{ fontWeight: 900, fontSize: '14px', color: verifyResult.isAuthentic ? 'var(--accent-emerald)' : 'var(--accent-rose)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  {verifyResult.isAuthentic ? <CheckCircle2 size={18} /> : <XCircle size={18} />}
+                  <span>
+                    {verifyResult.isAuthentic
+                      ? `AUTHENTIC ED25519 SIGNED DOCUMENT (${verifyResult.sealCode})`
+                      : 'FORGED, TAMPERED, OR UNRECOGNIZED DOCUMENT'}
+                  </span>
+                </div>
+                {verifyResult.isAuthentic && verifyResult.payload ? (
+                  <div style={{ fontSize: '12.5px', marginTop: '10px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                    <div><strong>Invoice #:</strong> <span className="mono">{verifyResult.payload.inv}</span></div>
+                    <div><strong>Customer:</strong> {verifyResult.payload.cn}</div>
+                    <div><strong>True Total:</strong> <span className="mono">{Money.formatPKR(verifyResult.payload.tot)}</span></div>
+                    <div><strong>True Paid / Due:</strong> <span className="mono">{Money.formatPKR(verifyResult.payload.pd)} / {Money.formatPKR(verifyResult.payload.due)}</span></div>
+                    <div style={{ gridColumn: '1 / -1', fontSize: '11.5px', color: 'var(--text-secondary)', marginTop: '4px' }}>
+                      <strong>Signed Items:</strong> {(verifyResult.payload.it || []).map((i: any) => `${i.n} ×${i.q}${i.sn ? ` [S/N:${i.sn}]` : ''}`).join(', ')}
+                    </div>
+                  </div>
+                ) : (
+                  <div style={{ fontSize: '12.5px', marginTop: '8px', color: 'var(--accent-rose)' }}>{verifyResult.reason}</div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================
+          SECTION 9: DEDICATED A4 / A5 PAPER INVOICE DESIGNER PAGE
+          ======================================================================== */}
+      {activeSection === 'INVOICE_DESIGNER' && (
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.15fr', gap: '16px', flex: 1, overflowY: 'auto' }}>
+          {/* Left Column: Paper Designer Controls */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
             {/* Paper Invoice Studio Controls */}
             <div style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-subtle)', borderRadius: '10px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
               <div style={{ fontSize: '13.5px', fontWeight: 800 }}>A4 / A5 Paper Invoice Studio Designer</div>

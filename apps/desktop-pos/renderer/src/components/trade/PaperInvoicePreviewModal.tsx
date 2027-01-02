@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Printer, X, ShieldCheck, CheckCircle2, MessageSquare } from 'lucide-react';
 import { POSBridge } from '../../api/pos-bridge.ts';
 import { Money } from '../../../../../../packages/domain/src/money.ts';
+import { renderBarcodeSvgMarkup } from '../../../../../../packages/domain/src/barcode-svg.ts';
 import type { PaperInvoiceTemplateConfig } from '../../../../../../packages/shared-types/src/index.ts';
 
 export interface PrintableCommercialDocData {
@@ -15,6 +16,8 @@ export interface PrintableCommercialDocData {
   customerPhone?: string;
   customerCnic?: string;
   customerAddress?: string;
+  salesmanName?: string;
+  cashierName?: string;
   items: Array<{
     name: string;
     sku?: string;
@@ -456,6 +459,8 @@ export function buildSignedPaperInvoiceHtml(params: {
         <div class="party-lbl">Payment &amp; Reference</div>
         <div style="font-size:11px;margin-top:2px;">
           <div><strong>Mode:</strong> ${emi ? `Installment Contract (${escHtml(emi.tenureCount)} ${escHtml(emi.frequency)})` : doc.balanceDueCents > 0 ? 'Credit / Receivable' : 'Paid in Full'}</div>
+          ${doc.salesmanName ? `<div><strong>Salesman:</strong> ${escHtml(doc.salesmanName)}</div>` : ''}
+          ${doc.cashierName ? `<div><strong>Cashier:</strong> ${escHtml(doc.cashierName)}</div>` : ''}
           ${doc.projectTitle ? `<div><strong>Site / Project:</strong> ${escHtml(doc.projectTitle)}</div>` : ''}
           ${doc.notes ? `<div><strong>Remarks:</strong> ${escHtml(doc.notes)}</div>` : ''}
         </div>
@@ -540,12 +545,17 @@ export function buildSignedPaperInvoiceHtml(params: {
         <div class="qr-holder">${doc.signatureSeal.qrSvg}</div>
         <div style="flex:1;">
           <div class="seal-title">Ed25519 Anti-Forgery Cryptographic Invoice Seal (Tamper-Proof)</div>
-          <div class="seal-code mono">${escHtml(doc.signatureSeal.sealCode)}</div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:3px;">
+            <div class="seal-code mono">${escHtml(doc.signatureSeal.sealCode)}</div>
+            <div style="background:#ffffff;padding:2px 6px;border:1px solid #cbd5e1;border-radius:4px;">
+              ${renderBarcodeSvgMarkup(doc.signatureSeal.sealCode, { height: 30, fontSize: 8 })}
+            </div>
+          </div>
           <div class="seal-sub mono">
             Key: ${escHtml(doc.signatureSeal.keyId)} • SHA-256: ${escHtml(doc.signatureSeal.payloadSha256.slice(0, 32))}… • Chain: ${escHtml(doc.signatureSeal.chainHash)}
           </div>
           <div style="font-size:9px;color:#334155;margin-top:3px;">
-            ${escHtml(config.footerDisclaimerText)} Scan QR with any phone camera to verify authentic amounts, serials &amp; paid status.
+            ${escHtml(config.footerDisclaimerText)} Scan QR or 1D Seal Barcode with handheld scanner or phone to verify authentic amounts, serials &amp; paid status.
           </div>
         </div>
       </div>

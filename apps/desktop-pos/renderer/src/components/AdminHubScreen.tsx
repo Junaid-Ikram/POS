@@ -31,7 +31,18 @@ import {
   Cpu,
   Pill,
   AlertTriangle,
-  X
+  X,
+  FileText,
+  PackagePlus,
+  PackageMinus,
+  ScanBarcode,
+  Wrench,
+  CalendarClock,
+  AlertOctagon,
+  MessageSquare,
+  Palette,
+  ShieldCheck,
+  Sliders
 } from 'lucide-react';
 import { BillmateLogo } from './BillmateLogo.tsx';
 import { AreaChart } from './charts/AreaChart.tsx';
@@ -48,6 +59,8 @@ import { PurchasingManagementTab } from './store-management/PurchasingManagement
 import { PharmacyManagementTab } from './store-management/PharmacyManagementTab.tsx';
 import { BoutiqueManagementTab } from './store-management/BoutiqueManagementTab.tsx';
 import { TradeElectronicsHubTab } from './trade/TradeElectronicsHubTab.tsx';
+import { TradeUnitsTrackerView } from './trade/TradeUnitsTrackerView.tsx';
+import { TradeRepairsView } from './trade/TradeRepairsView.tsx';
 import { ThemeSwitcher } from './ThemeSwitcher.tsx';
 import { LeaseStatusHeaderBadge } from './LeaseStatusHeaderBadge.tsx';
 import { SupportAndDiagnosticsPanel } from './SupportAndDiagnosticsPanel.tsx';
@@ -72,18 +85,54 @@ export const AdminHubScreen: React.FC<AdminHubScreenProps> = ({
   onReprintReceipt
 }) => {
   const isTradeLicensed = EntitlementService.isFeatureLicensed(licensePayload, 'trade_electronics');
-  const defaultHubTab =
-    isTradeLicensed && EntitlementService.canUserAccessAdminTab(licensePayload, user, 'TRADE_HUB')
-      ? 'TRADE_HUB'
-      : EntitlementService.canUserAccessAdminTab(licensePayload, user, 'OVERVIEW')
-        ? 'OVERVIEW'
-        : EntitlementService.canUserAccessAdminTab(licensePayload, user, 'INVENTORY')
-          ? 'INVENTORY'
-          : 'PRODUCTS';
+  const canViewCostPrice = EntitlementService.canViewCostPrice(user);
+  const roleUp = String(user?.role || '').toUpperCase();
+  const defaultHubTab = (() => {
+    if (isTradeLicensed) {
+      if (roleUp === 'STOREKEEPER' && EntitlementService.canUserAccessAdminTab(licensePayload, user, 'TRADE_STOCK_IN')) {
+        return 'TRADE_STOCK_IN';
+      }
+      if (roleUp === 'RECOVERY_OFFICER' && EntitlementService.canUserAccessAdminTab(licensePayload, user, 'TRADE_DEFAULTERS')) {
+        return 'TRADE_DEFAULTERS';
+      }
+      if (EntitlementService.canUserAccessAdminTab(licensePayload, user, 'TRADE_INVOICING')) {
+        return 'TRADE_INVOICING';
+      }
+    }
+    return EntitlementService.canUserAccessAdminTab(licensePayload, user, 'OVERVIEW')
+      ? 'OVERVIEW'
+      : EntitlementService.canUserAccessAdminTab(licensePayload, user, 'INVENTORY')
+        ? 'INVENTORY'
+        : 'PRODUCTS';
+  })();
 
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [activeNavTab, setActiveNavTab] = useState<
-    'OVERVIEW' | 'TRADE_HUB' | 'SALES' | 'PRODUCTS' | 'BOUTIQUE' | 'INVENTORY' | 'PHARMACY' | 'RESTAURANT' | 'PURCHASING' | 'CUSTOMERS' | 'REPORTS' | 'SETTINGS' | 'STAFF' | 'HARDWARE' | 'SUPPORT'
+    | 'OVERVIEW'
+    | 'TRADE_INVOICING'
+    | 'TRADE_UNITS'
+    | 'TRADE_REPAIRS'
+    | 'TRADE_STOCK_IN'
+    | 'TRADE_STOCK_OUT'
+    | 'TRADE_INSTALLMENTS'
+    | 'TRADE_DEFAULTERS'
+    | 'TRADE_WHATSAPP'
+    | 'TRADE_INVOICE_DESIGNER'
+    | 'TRADE_SEAL_VERIFIER'
+    | 'TRADE_SETTINGS'
+    | 'SALES'
+    | 'PRODUCTS'
+    | 'BOUTIQUE'
+    | 'INVENTORY'
+    | 'PHARMACY'
+    | 'RESTAURANT'
+    | 'PURCHASING'
+    | 'CUSTOMERS'
+    | 'REPORTS'
+    | 'SETTINGS'
+    | 'STAFF'
+    | 'HARDWARE'
+    | 'SUPPORT'
   >(defaultHubTab);
 
   const [timeframe, setTimeframe] = useState<'1D' | '7D' | '30D'>('7D');
@@ -226,10 +275,20 @@ export const AdminHubScreen: React.FC<AdminHubScreenProps> = ({
   // Build dynamic navigation items strictly gated by BOTH License Entitlements AND User Role/Permissions
   const canOpenRegister = EntitlementService.hasPermission(user, 'pos:checkout');
   const canOpenTradeInvoicing =
-    isTradeLicensed && EntitlementService.canUserAccessAdminTab(licensePayload, user, 'TRADE_HUB');
+    isTradeLicensed && EntitlementService.canUserAccessAdminTab(licensePayload, user, 'TRADE_INVOICING');
   const candidateNavItems = [
     { id: 'OVERVIEW', label: 'Overview', icon: <LayoutGrid size={17} /> },
-    { id: 'TRADE_HUB', label: 'Invoicing, Stock & EMI', icon: <Laptop size={17} /> },
+    { id: 'TRADE_INVOICING', label: roleUp === 'SALES_EXEC' ? 'Salesman Counter' : roleUp === 'CASHIER' ? 'Cashier Counter' : 'Counter & Invoicing', icon: <FileText size={17} /> },
+    { id: 'TRADE_UNITS', label: 'Units & Barcodes', icon: <ScanBarcode size={17} /> },
+    { id: 'TRADE_REPAIRS', label: 'Customer Repairs', icon: <Wrench size={17} /> },
+    { id: 'TRADE_STOCK_IN', label: 'Stock In (GRN)', icon: <PackagePlus size={17} /> },
+    { id: 'TRADE_STOCK_OUT', label: 'Stock Out & Challans', icon: <PackageMinus size={17} /> },
+    { id: 'TRADE_INSTALLMENTS', label: 'EMI Installments', icon: <CalendarClock size={17} /> },
+    { id: 'TRADE_DEFAULTERS', label: 'Defaulters List', icon: <AlertOctagon size={17} /> },
+    { id: 'TRADE_WHATSAPP', label: 'WhatsApp Reminders', icon: <MessageSquare size={17} /> },
+    { id: 'TRADE_INVOICE_DESIGNER', label: 'Invoice Designer', icon: <Palette size={17} /> },
+    { id: 'TRADE_SEAL_VERIFIER', label: 'Seal Verification', icon: <ShieldCheck size={17} /> },
+    { id: 'TRADE_SETTINGS', label: 'Trade Settings', icon: <Sliders size={17} /> },
     { id: 'SALES', label: 'Sales History', icon: <ShoppingBag size={17} /> },
     { id: 'PRODUCTS', label: 'Products & Catalog', icon: <Package size={17} /> },
     { id: 'BOUTIQUE', label: 'Boutique & Matrix', icon: <Layers size={17} /> },
@@ -271,14 +330,15 @@ export const AdminHubScreen: React.FC<AdminHubScreenProps> = ({
         zIndex: 20
       }}>
         {/* Top Header & Brand */}
-        <div>
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
           <div style={{
             height: '60px',
             padding: '0 16px',
             display: 'flex',
             alignItems: 'center',
             justifyContent: isSidebarCollapsed ? 'center' : 'space-between',
-            borderBottom: '1px solid var(--border-subtle)'
+            borderBottom: '1px solid var(--border-subtle)',
+            flexShrink: 0
           }}>
             {!isSidebarCollapsed && (
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
@@ -288,7 +348,7 @@ export const AdminHubScreen: React.FC<AdminHubScreenProps> = ({
                     Billmate POS
                   </div>
                   <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>
-                    Admin Console
+                    {roleUp === 'SALES_EXEC' ? 'Salesman Console' : roleUp === 'CASHIER' ? 'Cashier Counter' : 'Admin Console'}
                   </div>
                 </div>
               </div>
@@ -315,7 +375,7 @@ export const AdminHubScreen: React.FC<AdminHubScreenProps> = ({
           </div>
 
           {/* Navigation Links */}
-          <nav style={{ padding: '14px 10px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+          <nav style={{ padding: '12px 10px', display: 'flex', flexDirection: 'column', gap: '3px', overflowY: 'auto', flex: 1 }}>
             {navItems.map((nav) => {
               const isActive = activeNavTab === nav.id;
               return (
@@ -353,7 +413,7 @@ export const AdminHubScreen: React.FC<AdminHubScreenProps> = ({
           {canOpenTradeInvoicing ? (
             <button
               type="button"
-              onClick={() => setActiveNavTab('TRADE_HUB')}
+              onClick={() => setActiveNavTab('TRADE_INVOICING')}
               style={{
                 width: '100%',
                 padding: '11px 14px',
@@ -370,10 +430,10 @@ export const AdminHubScreen: React.FC<AdminHubScreenProps> = ({
                 gap: '8px',
                 boxShadow: '0 4px 14px rgba(99, 102, 241, 0.35)'
               }}
-              title="Open Commercial A4 Invoicing, Installments & Stock Hub"
+              title={roleUp === 'SALES_EXEC' ? 'Create New Draft Sale' : 'Open Counter & Commercial Invoicing'}
             >
               <Plus size={16} />
-              {!isSidebarCollapsed && <span>New A4 Invoice / EMI</span>}
+              {!isSidebarCollapsed && <span>{roleUp === 'SALES_EXEC' ? 'New Draft Sale' : 'New Invoice / Sale'}</span>}
             </button>
           ) : canOpenRegister ? (
             <button
@@ -645,24 +705,26 @@ export const AdminHubScreen: React.FC<AdminHubScreenProps> = ({
                   </div>
                 </div>
 
-                {/* 4. Net Profit */}
-                <div style={{
-                  backgroundColor: 'var(--bg-card)',
-                  border: '1px solid var(--border-subtle)',
-                  borderRadius: '10px',
-                  padding: '16px 18px',
-                  boxShadow: 'var(--shadow-card)'
-                }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                    <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                      Net Profit
-                    </span>
-                    <TrendingUp size={15} color="#10b981" />
+                {/* 4. Net Profit (Hidden from roles without cost-price access) */}
+                {canViewCostPrice && (
+                  <div style={{
+                    backgroundColor: 'var(--bg-card)',
+                    border: '1px solid var(--border-subtle)',
+                    borderRadius: '10px',
+                    padding: '16px 18px',
+                    boxShadow: 'var(--shadow-card)'
+                  }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                      <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                        Net Profit
+                      </span>
+                      <TrendingUp size={15} color="#10b981" />
+                    </div>
+                    <div className="mono" style={{ fontSize: '24px', fontWeight: 800, color: 'var(--text-primary)', letterSpacing: '-0.5px' }}>
+                      Rs. {(metrics.netProfitCents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </div>
                   </div>
-                  <div className="mono" style={{ fontSize: '24px', fontWeight: 800, color: 'var(--text-primary)', letterSpacing: '-0.5px' }}>
-                    Rs. {(metrics.netProfitCents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                  </div>
-                </div>
+                )}
 
               </div>
 
@@ -886,9 +948,42 @@ export const AdminHubScreen: React.FC<AdminHubScreenProps> = ({
             </div>
           )}
 
-          {/* B. Sub-Modules */}
-          {activeNavTab === 'TRADE_HUB' && (
+          {/* B. Sub-Modules — Dedicated Split Trade & Electronics Pages */}
+          {(activeNavTab === 'TRADE_INVOICING' ||
+            activeNavTab === 'TRADE_STOCK_IN' ||
+            activeNavTab === 'TRADE_STOCK_OUT' ||
+            activeNavTab === 'TRADE_INSTALLMENTS' ||
+            activeNavTab === 'TRADE_DEFAULTERS' ||
+            activeNavTab === 'TRADE_WHATSAPP' ||
+            activeNavTab === 'TRADE_INVOICE_DESIGNER' ||
+            activeNavTab === 'TRADE_SEAL_VERIFIER' ||
+            activeNavTab === 'TRADE_SETTINGS') && (
             <TradeElectronicsHubTab
+              user={user}
+              storeId={selectedStoreId || user?.storeId}
+              licensePayload={licensePayload}
+              activeSection={
+                activeNavTab === 'TRADE_INVOICING' ? 'INVOICING' :
+                activeNavTab === 'TRADE_STOCK_IN' ? 'STOCK_IN' :
+                activeNavTab === 'TRADE_STOCK_OUT' ? 'STOCK_OUT' :
+                activeNavTab === 'TRADE_INSTALLMENTS' ? 'INSTALLMENTS' :
+                activeNavTab === 'TRADE_DEFAULTERS' ? 'DEFAULTERS' :
+                activeNavTab === 'TRADE_WHATSAPP' ? 'WHATSAPP' :
+                activeNavTab === 'TRADE_INVOICE_DESIGNER' ? 'INVOICE_DESIGNER' :
+                activeNavTab === 'TRADE_SEAL_VERIFIER' ? 'SEAL_VERIFIER' :
+                'SETTINGS'
+              }
+            />
+          )}
+          {activeNavTab === 'TRADE_UNITS' && (
+            <TradeUnitsTrackerView
+              user={user}
+              storeId={selectedStoreId || user?.storeId}
+              licensePayload={licensePayload}
+            />
+          )}
+          {activeNavTab === 'TRADE_REPAIRS' && (
+            <TradeRepairsView
               user={user}
               storeId={selectedStoreId || user?.storeId}
               licensePayload={licensePayload}

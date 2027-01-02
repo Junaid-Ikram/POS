@@ -39,8 +39,36 @@ export type BusinessType =
   | 'grocery'
   | 'boutique'
   | 'pharmacy'
+  | 'computer_laptop'
+  | 'electronics_appliances'
+  | 'electrical_sanitary'
+  | 'solar_inverter'
   | 'trade_electronics'
   | 'general_retail';
+
+export function isTradeBusinessType(businessType?: string | null): boolean {
+  const norm = String(businessType || '').toLowerCase();
+  return (
+    norm === 'computer_laptop' ||
+    norm === 'electronics_appliances' ||
+    norm === 'electrical_sanitary' ||
+    norm === 'solar_inverter' ||
+    norm === 'trade_electronics'
+  );
+}
+
+export const BUSINESS_TYPE_DISPLAY_LABELS: Record<BusinessType, string> = {
+  restaurant: 'Restaurant & Cafe',
+  grocery: 'Grocery / Mart',
+  boutique: 'Boutique & Apparel',
+  pharmacy: 'Pharmacy & Medical',
+  computer_laptop: 'Computer & Laptop Shop',
+  electronics_appliances: 'Electronic & Home Appliances',
+  electrical_sanitary: 'Electrical & Sanitary Supplies',
+  solar_inverter: 'Solar Solutions & Inverters',
+  trade_electronics: 'Electronic & Trade Store (Legacy)',
+  general_retail: 'General Retail'
+};
 
 export interface CreatableRoleOption {
   role: string;
@@ -48,6 +76,15 @@ export interface CreatableRoleOption {
   group: string;
   description: string;
 }
+
+const TRADE_STAFF_ROLES: CreatableRoleOption[] = [
+  { role: 'ADMIN', label: 'Admin / Proprietor', group: 'Management', description: 'Full access: cost prices, display/stock control, refunds, repairs, settings & reports' },
+  { role: 'MANAGER', label: 'Showroom / Branch Manager', group: 'Management', description: 'Operations, stock control, installments, reports & counter oversight' },
+  { role: 'SALES_EXEC', label: 'Salesman (Counter)', group: 'Showroom & Counter', description: 'Creates draft sales from On Display items & intake repairs (cost price hidden)' },
+  { role: 'CASHIER', label: 'Cashier (Payment Counter)', group: 'Showroom & Counter', description: 'Finalizes salesman draft sales, collects payment, prints signed invoices & verifies seals' },
+  { role: 'STOREKEEPER', label: 'Godown Storekeeper', group: 'Warehouse & Stock', description: 'Stock In (GRN), Stock Out challans, unit barcode tagging & display floor allocation' },
+  { role: 'RECOVERY_OFFICER', label: 'Installment & Recovery Officer', group: 'Installments & Credit', description: 'Installment collection, WhatsApp reminders & defaulter follow-up' }
+];
 
 export const BUSINESS_TYPE_STAFF_ROLES: Record<BusinessType, CreatableRoleOption[]> = {
   restaurant: [
@@ -76,13 +113,11 @@ export const BUSINESS_TYPE_STAFF_ROLES: Record<BusinessType, CreatableRoleOption
     { role: 'PHARMACIST', label: 'Pharmacist', group: 'Operations', description: 'Batch expiry checks & prescription dispensing' },
     { role: 'CASHIER', label: 'Counter Cashier', group: 'Operations', description: 'OTC checkout & receipt billing' }
   ],
-  trade_electronics: [
-    { role: 'ADMIN', label: 'Proprietor / Admin', group: 'Management', description: 'Full inventory, installments, defaulters & signed invoice control' },
-    { role: 'MANAGER', label: 'Showroom / Accounts Manager', group: 'Management', description: 'Invoicing, EMI approvals, stock in/out & financial reports' },
-    { role: 'SALES_EXEC', label: 'Sales & Invoicing Executive', group: 'Showroom & Sales', description: 'Quotations, A4 commercial invoices & installment plan creation' },
-    { role: 'STOREKEEPER', label: 'Godown Storekeeper', group: 'Warehouse & Stock', description: 'Stock In (GRN), Stock Out, site delivery challans & serial/IMEI logs' },
-    { role: 'RECOVERY_OFFICER', label: 'Installment & Recovery Officer', group: 'Installments & Credit', description: 'Installment collection, WhatsApp reminders & defaulter follow-up' }
-  ],
+  computer_laptop: TRADE_STAFF_ROLES,
+  electronics_appliances: TRADE_STAFF_ROLES,
+  electrical_sanitary: TRADE_STAFF_ROLES,
+  solar_inverter: TRADE_STAFF_ROLES,
+  trade_electronics: TRADE_STAFF_ROLES,
   general_retail: [
     { role: 'ADMIN', label: 'Admin / Owner', group: 'Management', description: 'Full retail operations, vendors & reports' },
     { role: 'MANAGER', label: 'Manager', group: 'Management', description: 'Shift oversight, inventory & reports' },
@@ -91,7 +126,26 @@ export const BUSINESS_TYPE_STAFF_ROLES: Record<BusinessType, CreatableRoleOption
   ]
 };
 
-export function resolveBusinessTypeFromFeatures(features: string[] = []): BusinessType {
+export function resolveBusinessTypeFromFeatures(features: string[] = [], explicitBusinessType?: string): BusinessType {
+  const exp = String(explicitBusinessType || '').toLowerCase();
+  if (
+    exp === 'computer_laptop' ||
+    exp === 'electronics_appliances' ||
+    exp === 'electrical_sanitary' ||
+    exp === 'solar_inverter' ||
+    exp === 'restaurant' ||
+    exp === 'grocery' ||
+    exp === 'boutique' ||
+    exp === 'pharmacy' ||
+    exp === 'trade_electronics' ||
+    exp === 'general_retail'
+  ) {
+    return exp as BusinessType;
+  }
+  if (features.includes('computer_laptop') || features.some((f) => f.startsWith('computer_laptop:'))) return 'computer_laptop';
+  if (features.includes('electronics_appliances') || features.some((f) => f.startsWith('electronics_appliances:'))) return 'electronics_appliances';
+  if (features.includes('electrical_sanitary') || features.some((f) => f.startsWith('electrical_sanitary:'))) return 'electrical_sanitary';
+  if (features.includes('solar_inverter') || features.some((f) => f.startsWith('solar_inverter:'))) return 'solar_inverter';
   if (features.includes('restaurant') || features.some((f) => f.startsWith('restaurant:'))) return 'restaurant';
   if (features.includes('grocery') || features.some((f) => f.startsWith('grocery:'))) return 'grocery';
   if (features.includes('boutique') || features.some((f) => f.startsWith('boutique:'))) return 'boutique';
@@ -216,7 +270,7 @@ export const FEATURE_DEFINITIONS: Record<FeatureId, LicenseFeatureDefinition> = 
     name: 'Ed25519 Anti-Forgery Signed Invoices',
     category: 'VERTICAL',
     description: 'Tamper-evident Ed25519 cryptographic invoice seals, vector guilloche watermarks, and QR verification.',
-    allowedRoles: ['ADMIN', 'OWNER', 'BRANCH_ADMIN', 'MANAGER', 'SALES_EXEC', 'STOREKEEPER', 'RECOVERY_OFFICER']
+    allowedRoles: ['ADMIN', 'OWNER', 'BRANCH_ADMIN', 'MANAGER', 'CASHIER', 'SALES_EXEC', 'STOREKEEPER', 'RECOVERY_OFFICER']
   },
   customer_credit: {
     id: 'customer_credit',
@@ -268,16 +322,11 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<string, string[]> = {
     'staff:manage_non_admin'
   ],
   SALES_EXEC: [
-    'pos:checkout',
-    'pos:apply_discount',
-    'pos:reprint_receipt',
-    'trade_electronics:invoicing',
+    'trade_electronics:draft_sale',
     'trade_electronics:quotations',
-    'trade_electronics:installments',
-    'trade_electronics:verify_invoice',
-    'customer:view_khata',
-    'customer:record_payment',
-    'inventory:view_stock'
+    'trade_electronics:display_units',
+    'trade_electronics:repairs_intake',
+    'customer:view_khata'
   ],
   STOREKEEPER: [
     'products:manage',
@@ -285,9 +334,11 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<string, string[]> = {
     'inventory:adjust_stock',
     'inventory:grn_restock',
     'purchasing:vendor_grn',
-    'trade_electronics:stock_inout',
+    'trade_electronics:stock_in',
+    'trade_electronics:stock_out',
     'trade_electronics:challans',
-    'trade_electronics:serials'
+    'trade_electronics:serials',
+    'trade_electronics:repairs_manage'
   ],
   RECOVERY_OFFICER: [
     'trade_electronics:installments',
@@ -301,6 +352,9 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<string, string[]> = {
     'pos:checkout',
     'pos:apply_discount',
     'pos:reprint_receipt',
+    'trade_electronics:cashier_finalize',
+    'trade_electronics:verify_invoice',
+    'trade_electronics:repairs_collect',
     'customer:view_khata',
     'customer:record_payment',
     'shift:open_close',
@@ -361,12 +415,24 @@ export class EntitlementService {
     // Standard feature aliases from business-type-mapping
     if (featureId === 'purchasing' && features.includes('purchasing:vendor_grn')) return true;
     if (featureId === 'fbr_integration' && features.includes('compliance:fbr_invoicing')) return true;
+    if (
+      featureId === 'trade_electronics' &&
+      (isTradeBusinessType(licensePayload?.business_type) ||
+        features.some((f) =>
+          ['computer_laptop', 'electronics_appliances', 'electrical_sanitary', 'solar_inverter'].some(
+            (t) => f === t || f.startsWith(`${t}:`)
+          )
+        ))
+    ) {
+      return true;
+    }
 
     // Business vertical modules (restaurant, grocery, boutique, pharmacy, trade_electronics) must NEVER unlock
     // across unrelated business types even on enterprise tier if a specific vertical is set
     const verticalIds: FeatureId[] = ['restaurant', 'grocery', 'boutique', 'pharmacy', 'trade_electronics'];
     if (verticalIds.includes(featureId)) {
       const hasAnyExplicitVertical =
+        isTradeBusinessType(licensePayload?.business_type) ||
         verticalIds.some((v) => features.includes(v) || features.some((f) => f.startsWith(`${v}:`))) ||
         features.includes('general_retail') ||
         features.some((f) => f.startsWith('retail:'));
@@ -399,7 +465,7 @@ export class EntitlementService {
 
   /** Returns all roles the admin is allowed to create strictly based on the active license's business type */
   public static getCreatableRoles(licensePayload: any): CreatableRoleOption[] {
-    const businessType = resolveBusinessTypeFromFeatures(licensePayload?.features);
+    const businessType = resolveBusinessTypeFromFeatures(licensePayload?.features, licensePayload?.business_type);
     return BUSINESS_TYPE_STAFF_ROLES[businessType] || BUSINESS_TYPE_STAFF_ROLES.general_retail;
   }
 
@@ -408,9 +474,23 @@ export class EntitlementService {
     if (!role) return false;
     const upper = role.toUpperCase();
     if (upper === 'OWNER' || upper === 'BRANCH_ADMIN') return true;
-    const businessType = resolveBusinessTypeFromFeatures(licensePayload?.features);
+    const businessType = resolveBusinessTypeFromFeatures(licensePayload?.features, licensePayload?.business_type);
     const allowed = BUSINESS_TYPE_STAFF_ROLES[businessType] || BUSINESS_TYPE_STAFF_ROLES.general_retail;
     return allowed.some((r) => r.role === upper);
+  }
+
+  /** Strictly hides Cost Price & Wholesale Margins from Salesmen, Cashiers, Recovery Officers, etc. */
+  public static canViewCostPrice(user: any): boolean {
+    if (!user) return false;
+    const roleUpper = String(user.role || '').toUpperCase();
+    return ['ADMIN', 'OWNER', 'BRANCH_ADMIN', 'MANAGER', 'STOREKEEPER', 'STOCK_CLERK'].includes(roleUpper);
+  }
+
+  /** Only Admin / Owner / Branch Admin can process unit returns & refunds */
+  public static isAdminRole(user: any): boolean {
+    if (!user) return false;
+    const roleUpper = String(user.role || '').toUpperCase();
+    return roleUpper === 'ADMIN' || roleUpper === 'OWNER' || roleUpper === 'BRANCH_ADMIN';
   }
 
   /** Checks whether an operator user (built-in role OR custom business role) is entitled to sign in */
@@ -563,11 +643,26 @@ export class EntitlementService {
     const isManager = roleUpper === 'MANAGER';
     const isStockClerk = roleUpper === 'STOCK_CLERK';
 
+    const TRADE_TABS = [
+      'TRADE_HUB',
+      'TRADE_INVOICING',
+      'TRADE_STOCK_IN',
+      'TRADE_STOCK_OUT',
+      'TRADE_UNITS',
+      'TRADE_REPAIRS',
+      'TRADE_INSTALLMENTS',
+      'TRADE_DEFAULTERS',
+      'TRADE_WHATSAPP',
+      'TRADE_INVOICE_DESIGNER',
+      'TRADE_SEAL_VERIFIER',
+      'TRADE_SETTINGS'
+    ];
+
     // License-level vertical checks first
     if (tabId === 'BOUTIQUE' && !this.isFeatureLicensed(licensePayload, 'boutique')) return false;
     if (tabId === 'PHARMACY' && !this.isFeatureLicensed(licensePayload, 'pharmacy')) return false;
     if (tabId === 'RESTAURANT' && !this.isFeatureLicensed(licensePayload, 'restaurant')) return false;
-    if (tabId === 'TRADE_HUB' && !this.isFeatureLicensed(licensePayload, 'trade_electronics')) return false;
+    if (TRADE_TABS.includes(tabId) && !this.isFeatureLicensed(licensePayload, 'trade_electronics')) return false;
     if (tabId === 'INVENTORY' && !this.isFeatureLicensed(licensePayload, 'inventory')) return false;
     if (tabId === 'PURCHASING' && !this.isFeatureLicensed(licensePayload, 'purchasing')) return false;
     if (tabId === 'CUSTOMERS' && !this.isFeatureLicensed(licensePayload, 'customer_credit')) return false;
@@ -576,20 +671,36 @@ export class EntitlementService {
     if (isAdmin) return true;
 
     if (isManager) {
-      // Managers can access operational & reporting tabs, EXCEPT terminal system settings
-      return tabId !== 'SETTINGS';
+      // Managers can access operational & reporting tabs, EXCEPT terminal system settings & trade policy settings
+      return tabId !== 'SETTINGS' && tabId !== 'TRADE_SETTINGS';
     }
 
     if (isStockClerk || roleUpper === 'STOREKEEPER') {
-      return ['TRADE_HUB', 'PRODUCTS', 'INVENTORY', 'PURCHASING', 'PHARMACY', 'BOUTIQUE'].includes(tabId);
+      return [
+        'TRADE_STOCK_IN',
+        'TRADE_STOCK_OUT',
+        'TRADE_UNITS',
+        'TRADE_REPAIRS',
+        'PRODUCTS',
+        'INVENTORY',
+        'PURCHASING',
+        'PHARMACY',
+        'BOUTIQUE'
+      ].includes(tabId);
     }
 
     if (roleUpper === 'SALES_EXEC') {
-      return ['TRADE_HUB', 'SALES', 'PRODUCTS', 'CUSTOMERS', 'INVENTORY'].includes(tabId);
+      // Salesman: creates Draft Sales at counter, views ON DISPLAY units, logs repair intake, views customers (NO cost price, NO payment finalization, NO settings/reports)
+      return ['TRADE_INVOICING', 'TRADE_UNITS', 'TRADE_REPAIRS', 'CUSTOMERS'].includes(tabId);
     }
 
     if (roleUpper === 'RECOVERY_OFFICER') {
-      return ['TRADE_HUB', 'CUSTOMERS', 'SALES'].includes(tabId);
+      return ['TRADE_INSTALLMENTS', 'TRADE_DEFAULTERS', 'TRADE_WHATSAPP', 'TRADE_SEAL_VERIFIER', 'CUSTOMERS', 'SALES'].includes(tabId);
+    }
+
+    if (roleUpper === 'CASHIER' && this.isFeatureLicensed(licensePayload, 'trade_electronics')) {
+      // Cashier in trade shops: finalizes Salesman Draft Sales, takes payment & prints final invoice, verifies invoice seals, views Sales History, collects repair/khata payments
+      return ['TRADE_INVOICING', 'TRADE_SEAL_VERIFIER', 'TRADE_REPAIRS', 'SALES', 'CUSTOMERS'].includes(tabId);
     }
 
     // Cashiers, Pharmacists, Tailors & Custom Roles opening back-office modal from POS:

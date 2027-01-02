@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 export const BMT_VAULT_MAGIC = 'BMTENC01';
 const BMT_VAULT_MAGIC_BUF = Buffer.from(BMT_VAULT_MAGIC, 'utf-8');
 const SQLITE_PLAINTEXT_MAGIC = 'SQLite format 3';
-export const CURRENT_DB_SCHEMA_VERSION = 6;
+export const CURRENT_DB_SCHEMA_VERSION = 7;
 
 export type SecurityViolationType =
   | 'DB_TAMPER_DETECTED'

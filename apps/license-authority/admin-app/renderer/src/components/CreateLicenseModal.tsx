@@ -16,7 +16,11 @@ import {
   Sliders,
   ChevronUp,
   ChevronDown,
-  Cpu
+  Cpu,
+  Laptop,
+  Tv,
+  Wrench,
+  Sun
 } from 'lucide-react';
 import { AuthorityApiClient } from '../api/authority-api.ts';
 import { copyToClipboard } from '../utils/clipboard.ts';
@@ -24,6 +28,7 @@ import {
   BUSINESS_TYPE_DEFINITIONS,
   CORE_PLATFORM_FEATURES,
   OPTIONAL_ENTERPRISE_ADDONS,
+  SELECTABLE_BUSINESS_TYPES,
   resolveFeaturesForBusinessType,
   type BusinessType
 } from '../../../../../../packages/licensing-core/src/features/business-type-mapping.ts';
@@ -42,6 +47,10 @@ const BUSINESS_TYPE_ICONS: Record<BusinessType, React.ReactNode> = {
   grocery: <ShoppingCart size={20} />,
   boutique: <Shirt size={20} />,
   pharmacy: <Pill size={20} />,
+  computer_laptop: <Laptop size={20} />,
+  electronics_appliances: <Tv size={20} />,
+  electrical_sanitary: <Wrench size={20} />,
+  solar_inverter: <Sun size={20} />,
   trade_electronics: <Cpu size={20} />,
   general_retail: <Package size={20} />
 };
@@ -517,8 +526,8 @@ export const CreateLicenseModal: React.FC<CreateLicenseModalProps> = ({
                 </span>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '8px' }}>
-                {(Object.keys(BUSINESS_TYPE_DEFINITIONS) as BusinessType[]).map((typeKey) => {
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
+                {SELECTABLE_BUSINESS_TYPES.map((typeKey) => {
                   const def = BUSINESS_TYPE_DEFINITIONS[typeKey];
                   const isSelected = businessType === typeKey;
 
@@ -923,7 +932,10 @@ export const CreateLicenseModal: React.FC<CreateLicenseModalProps> = ({
                   <option value="restaurant">Restaurant & Cafe</option>
                   <option value="pharmacy">Pharmacy</option>
                   <option value="boutique">Boutique</option>
-                  <option value="trade_electronics">Electronics, Solar, Computers & Sanitary</option>
+                  <option value="computer_laptop">Computer & Laptop Shops</option>
+                  <option value="electronics_appliances">Electronic & Home Appliances</option>
+                  <option value="electrical_sanitary">Electrical & Sanitary Supplies</option>
+                  <option value="solar_inverter">Solar Solutions & Inverters</option>
                   <option value="general_retail">General Retail</option>
                 </select>
               </div>

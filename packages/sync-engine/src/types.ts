@@ -33,7 +33,9 @@ export type SyncEntityType =
   | 'INSTALLMENT_SCHEDULE'
   | 'INSTALLMENT_PAYMENT'
   | 'INVOICE_SIGNATURE'
-  | 'INVOICE_SIGNING_PUBKEY';
+  | 'INVOICE_SIGNING_PUBKEY'
+  | 'TRADE_DRAFT_SALE'
+  | 'REPAIR_TICKET';
 
 export type SyncChangeType = 'INSERT' | 'UPDATE' | 'DELETE' | 'DELTA' | 'UPSERT';
 

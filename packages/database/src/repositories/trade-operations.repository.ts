@@ -41,6 +41,12 @@ export interface CreateTradeInvoiceDTO {
   storeId: string;
   userId: string;
   userName?: string;
+  salesmanId?: string;
+  salesmanName?: string;
+  cashierId?: string;
+  cashierName?: string;
+  draftSaleId?: string;
+  draftNumber?: string;
   licenseKey?: string;
   authorityBaseUrl?: string;
   customerId?: string;
@@ -86,6 +92,39 @@ export interface CreateTradeInvoiceDTO {
 
 function computeLocalYmd(date: Date = new Date()): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function generateValidEan13(prefix2: string = '27'): string {
+  const cleanPrefix = prefix2.replace(/\D/g, '').slice(0, 2).padEnd(2, '2');
+  let body = cleanPrefix;
+  while (body.length < 12) {
+    body += String(crypto.randomInt(0, 10));
+  }
+  let sum = 0;
+  for (let i = 0; i < 12; i++) {
+    const d = Number(body[i]);
+    sum += i % 2 === 0 ? d : d * 3;
+  }
+  const check = (10 - (sum % 10)) % 10;
+  return `${body}${check}`;
+}
+
+function generateUniqueUnitBarcode(db: DatabaseSync, storeId: string): string {
+  for (let i = 0; i < 20; i++) {
+    const candidate = generateValidEan13('27');
+    const hit = db.prepare('SELECT id FROM product_serials WHERE store_id = ? AND unit_barcode = ?').get(storeId, candidate);
+    if (!hit) return candidate;
+  }
+  return generateValidEan13('27');
+}
+
+function generateUniqueRepairBarcode(db: DatabaseSync): string {
+  for (let i = 0; i < 20; i++) {
+    const candidate = generateValidEan13('28');
+    const hit = db.prepare('SELECT id FROM repair_tickets WHERE repair_barcode = ?').get(candidate);
+    if (!hit) return candidate;
+  }
+  return generateValidEan13('28');
 }
 
 function addScheduleOffset(baseYmd: string, stepIndex: number, frequency: string): string {
@@ -641,6 +680,8 @@ export class TradeOperationsRepository {
     supplierName?: string;
     purchaseRef?: string;
     serialNumbers?: string[];
+    initialStatus?: 'IN_STOCK' | 'ON_DISPLAY';
+    autoGenerateUnitBarcodes?: boolean;
     warrantyDays?: number;
     notes?: string;
   }) {
@@ -648,7 +689,8 @@ export class TradeOperationsRepository {
       const sid = this.resolveStoreId(dto.storeId);
       const uid = this.resolveUserId(dto.userId, sid);
       const now = new Date().toISOString();
-      const cleanSerials = (dto.serialNumbers || []).map((s) => String(s || '').trim()).filter(Boolean);
+      const unitStatus = dto.initialStatus === 'ON_DISPLAY' ? 'ON_DISPLAY' : 'IN_STOCK';
+      let cleanSerials = (dto.serialNumbers || []).map((s) => String(s || '').trim()).filter(Boolean);
       const qty = cleanSerials.length > 0 ? Math.max(Number(dto.quantity || 0), cleanSerials.length) : Number(dto.quantity || 0);
       if (qty <= 0) {
         throw new Error('Stock-In quantity must be greater than zero.');
@@ -656,6 +698,14 @@ export class TradeOperationsRepository {
 
       const prod = db.prepare('SELECT * FROM products WHERE id = ?').get(dto.productId) as any;
       if (!prod) throw new Error('Product not found.');
+
+      // If autoGenerateUnitBarcodes is requested (e.g. computer/laptop units without manual S/N), create tracked unit codes
+      if (dto.autoGenerateUnitBarcodes && cleanSerials.length < qty) {
+        const missing = qty - cleanSerials.length;
+        for (let i = 0; i < missing; i++) {
+          cleanSerials.push(`SN-${Date.now().toString(36).toUpperCase().slice(-5)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`);
+        }
+      }
 
       // Validate serial uniqueness before inserting
       for (const sn of cleanSerials) {
@@ -714,18 +764,25 @@ export class TradeOperationsRepository {
       );
 
       const insertedSerials: string[] = [];
+      const registeredUnits: Array<{ id: string; unitCode: string; unitBarcode: string; serialNumber: string; status: string }> = [];
       for (const sn of cleanSerials) {
         const sId = `ser_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+        const unitCode = `UNT-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+        const unitBarcode = generateUniqueUnitBarcode(db, sid);
         db.prepare(`
           INSERT INTO product_serials (
-            id, store_id, product_id, variant_id, serial_number, status, purchase_ref, supplier_name,
-            unit_cost_cents, warranty_days, notes, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, 'IN_STOCK', ?, ?, ?, ?, ?, ?, ?)
+            id, store_id, product_id, variant_id, serial_number, unit_code, unit_barcode,
+            status, purchase_ref, supplier_name, unit_cost_cents, warranty_days, notes,
+            imported_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(store_id, serial_number) DO UPDATE SET
-            status = 'IN_STOCK',
+            status = excluded.status,
+            unit_code = COALESCE(product_serials.unit_code, excluded.unit_code),
+            unit_barcode = COALESCE(product_serials.unit_barcode, excluded.unit_barcode),
             purchase_ref = excluded.purchase_ref,
             supplier_name = excluded.supplier_name,
             unit_cost_cents = excluded.unit_cost_cents,
+            imported_at = COALESCE(product_serials.imported_at, excluded.imported_at),
             updated_at = excluded.updated_at
         `).run(
           sId,
@@ -733,31 +790,48 @@ export class TradeOperationsRepository {
           dto.productId,
           dto.variantId || null,
           sn,
+          unitCode,
+          unitBarcode,
+          unitStatus,
           dto.purchaseRef || 'GRN-IN',
           dto.supplierName || null,
           Math.round(dto.unitCostCents || 0),
           dto.warrantyDays ?? prod.warranty_days ?? 0,
           dto.notes || null,
           now,
+          now,
           now
         );
+        const persistedRow = db
+          .prepare('SELECT * FROM product_serials WHERE store_id = ? AND UPPER(serial_number) = UPPER(?)')
+          .get(sid, sn) as any;
         // Sync serial registry row
-        this.enqueueSyncOnDb(db, 'PRODUCT_SERIAL', sId, SyncChangeType.INSERT, {
+        this.enqueueSyncOnDb(db, 'PRODUCT_SERIAL', persistedRow?.id || sId, SyncChangeType.INSERT, persistedRow || {
           id: sId,
           storeId: sid,
           productId: dto.productId,
           variantId: dto.variantId || null,
           serialNumber: sn,
-          status: 'IN_STOCK',
+          unitCode,
+          unitBarcode,
+          status: unitStatus,
           purchaseRef: dto.purchaseRef || 'GRN-IN',
           supplierName: dto.supplierName || null,
           unitCostCents: Math.round(dto.unitCostCents || 0),
           warrantyDays: dto.warrantyDays ?? prod.warranty_days ?? 0,
           notes: dto.notes || null,
+          importedAt: now,
           createdAt: now,
           updatedAt: now
         });
         insertedSerials.push(sn);
+        registeredUnits.push({
+          id: persistedRow?.id || sId,
+          unitCode: persistedRow?.unit_code || unitCode,
+          unitBarcode: persistedRow?.unit_barcode || unitBarcode,
+          serialNumber: sn,
+          status: persistedRow?.status || unitStatus
+        });
       }
 
       const movId = `mov_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
@@ -802,7 +876,8 @@ export class TradeOperationsRepository {
         previousStock: prevStock,
         addedQty: qty,
         newStock,
-        registeredSerials: insertedSerials
+        registeredSerials: insertedSerials,
+        registeredUnits
       };
     });
   }
@@ -1027,12 +1102,23 @@ export class TradeOperationsRepository {
     });
   }
 
-  public listSerialRegistry(filters?: { storeId?: string; productId?: string; status?: string; search?: string }): any[] {
+  public listSerialRegistry(filters?: {
+    storeId?: string;
+    productId?: string;
+    status?: string;
+    search?: string;
+    query?: string;
+    onlyDisplay?: boolean;
+    hideCostPrice?: boolean;
+  }): any[] {
     const sid = this.resolveStoreId(filters?.storeId);
     let sql = `
-      SELECT ps.*, p.name as product_name, p.sku as product_sku, p.model_number
+      SELECT ps.*, p.name as product_name, p.sku as product_sku, p.model_number,
+             p.selling_price_cents as product_selling_price_cents, p.technical_specs,
+             s.invoice_number as sale_invoice_number
       FROM product_serials ps
       JOIN products p ON ps.product_id = p.id
+      LEFT JOIN sales s ON ps.sale_id = s.id
       WHERE ps.store_id = ?
     `;
     const params: any[] = [sid];
@@ -1040,17 +1126,242 @@ export class TradeOperationsRepository {
       sql += ` AND ps.product_id = ?`;
       params.push(filters.productId);
     }
-    if (filters?.status && filters.status !== 'ALL') {
+    if (filters?.onlyDisplay) {
+      sql += ` AND ps.status = 'ON_DISPLAY'`;
+    } else if (filters?.status && filters.status !== 'ALL') {
       sql += ` AND ps.status = ?`;
       params.push(filters.status);
     }
-    if (filters?.search && filters.search.trim()) {
-      const q = `%${filters.search.trim()}%`;
-      sql += ` AND (ps.serial_number LIKE ? OR ps.customer_name LIKE ? OR p.name LIKE ? OR ps.purchase_ref LIKE ?)`;
-      params.push(q, q, q, q);
+    const rawSearch = (filters?.search || filters?.query || '').trim();
+    if (rawSearch) {
+      const q = `%${rawSearch}%`;
+      sql += ` AND (ps.serial_number LIKE ? OR ps.unit_barcode LIKE ? OR ps.unit_code LIKE ? OR ps.customer_name LIKE ? OR p.name LIKE ? OR ps.purchase_ref LIKE ? OR s.invoice_number LIKE ?)`;
+      params.push(q, q, q, q, q, q, q);
     }
-    sql += ` ORDER BY ps.updated_at DESC LIMIT 300`;
-    return this.db.prepare(sql).all(...params) as any[];
+    sql += ` ORDER BY ps.updated_at DESC LIMIT 400`;
+    const rows = this.db.prepare(sql).all(...params) as any[];
+    return rows.map((r) => ({
+      ...r,
+      unit_cost_cents: filters?.hideCostPrice ? undefined : r.unit_cost_cents,
+      productId: r.product_id,
+      productName: r.product_name,
+      sku: r.product_sku,
+      serialNumber: r.serial_number,
+      unitCode: r.unit_code,
+      unitBarcode: r.unit_barcode,
+      supplierName: r.supplier_name,
+      purchaseRef: r.purchase_ref,
+      sellingPriceCents: r.product_selling_price_cents ?? 0,
+      unitCostCents: filters?.hideCostPrice ? undefined : r.unit_cost_cents,
+      importedAt: r.imported_at || r.created_at,
+      soldAt: r.sold_at,
+      soldBySalesmanName: r.sold_by_salesman_name,
+      soldByCashierName: r.sold_by_cashier_name,
+      saleInvoiceNumber: r.sale_invoice_number,
+      customerName: r.customer_name,
+      warrantyDays: r.warranty_days ?? 0,
+      warrantyExpiresAt: r.warranty_expires_at
+    }));
+  }
+
+  public lookupUnitByBarcodeOrSerial(
+    query: string,
+    storeId?: string,
+    opts?: { hideCostPrice?: boolean }
+  ): any | null {
+    const clean = String(query || '').trim();
+    if (!clean) return null;
+    const sid = this.resolveStoreId(storeId);
+    const row = this.db
+      .prepare(`
+        SELECT ps.*, p.name as product_name, p.sku as product_sku, p.model_number,
+               p.selling_price_cents as product_selling_price_cents, p.technical_specs, p.unit as product_unit,
+               s.invoice_number as sale_invoice_number, s.created_at as sale_created_at, s.total_cents as sale_total_cents,
+               s.status as sale_status
+        FROM product_serials ps
+        JOIN products p ON ps.product_id = p.id
+        LEFT JOIN sales s ON ps.sale_id = s.id
+        WHERE ps.store_id = ?
+          AND (UPPER(ps.unit_barcode) = UPPER(?) OR UPPER(ps.unit_code) = UPPER(?) OR UPPER(ps.serial_number) = UPPER(?))
+        LIMIT 1
+      `)
+      .get(sid, clean, clean, clean) as any;
+
+    if (!row) return null;
+
+    let warrantyStatus: 'ACTIVE' | 'EXPIRED' | 'NO_WARRANTY' = 'NO_WARRANTY';
+    let warrantyDaysRemaining = 0;
+    if (row.warranty_expires_at) {
+      const diff = dayDiffFromToday(row.warranty_expires_at);
+      warrantyDaysRemaining = diff;
+      warrantyStatus = diff >= 0 ? 'ACTIVE' : 'EXPIRED';
+    } else if (Number(row.warranty_days || 0) > 0 && row.status !== 'SOLD') {
+      warrantyStatus = 'ACTIVE';
+      warrantyDaysRemaining = Number(row.warranty_days);
+    }
+
+    return {
+      ...row,
+      unit_cost_cents: opts?.hideCostPrice ? undefined : row.unit_cost_cents,
+      productId: row.product_id,
+      productName: row.product_name,
+      sku: row.product_sku,
+      serialNumber: row.serial_number,
+      unitCode: row.unit_code,
+      unitBarcode: row.unit_barcode,
+      supplierName: row.supplier_name,
+      purchaseRef: row.purchase_ref,
+      sellingPriceCents: row.product_selling_price_cents ?? 0,
+      unitCostCents: opts?.hideCostPrice ? undefined : row.unit_cost_cents,
+      importedAt: row.imported_at || row.created_at,
+      soldAt: row.sold_at || row.sale_created_at || null,
+      soldBySalesmanId: row.sold_by_salesman_id,
+      soldBySalesmanName: row.sold_by_salesman_name,
+      soldByCashierId: row.sold_by_cashier_id,
+      soldByCashierName: row.sold_by_cashier_name,
+      saleInvoiceNumber: row.sale_invoice_number,
+      customerName: row.customer_name,
+      warrantyDays: row.warranty_days ?? 0,
+      warrantyExpiresAt: row.warranty_expires_at,
+      alreadySold: row.status === 'SOLD',
+      warrantyStatus,
+      warrantyDaysRemaining,
+      warrantyRemainingDays: warrantyDaysRemaining
+    };
+  }
+
+  public updateUnitStatus(dto: {
+    unitId: string;
+    status: 'IN_STOCK' | 'ON_DISPLAY' | 'RESERVED' | 'UNDER_REPAIR' | 'RETURNED';
+    notes?: string;
+    storeId?: string;
+  }) {
+    const sid = this.resolveStoreId(dto.storeId);
+    const existing = this.db
+      .prepare('SELECT * FROM product_serials WHERE id = ? AND store_id = ?')
+      .get(dto.unitId, sid) as any;
+    if (!existing) throw new Error('Tracked unit not found.');
+    if (existing.status === 'SOLD') {
+      throw new Error('Cannot directly change status of a SOLD unit. Use Admin Return / Refund instead.');
+    }
+    const allowed = ['IN_STOCK', 'ON_DISPLAY', 'RESERVED', 'UNDER_REPAIR', 'RETURNED'];
+    if (!allowed.includes(dto.status)) {
+      throw new Error(`Invalid unit status: ${dto.status}`);
+    }
+    const now = new Date().toISOString();
+    this.db
+      .prepare(`UPDATE product_serials SET status = ?, notes = COALESCE(?, notes), updated_at = ? WHERE id = ?`)
+      .run(dto.status, dto.notes ?? null, now, dto.unitId);
+
+    const updated = this.db.prepare('SELECT * FROM product_serials WHERE id = ?').get(dto.unitId) as any;
+    if (updated) {
+      this.enqueueSync('PRODUCT_SERIAL', dto.unitId, SyncChangeType.UPDATE, updated);
+    }
+    return updated;
+  }
+
+  public processAdminUnitReturnAndRefund(dto: {
+    unitId: string;
+    storeId?: string;
+    callerUserId: string;
+    callerRole: string;
+    disposition: 'ON_DISPLAY' | 'IN_STOCK' | 'UNDER_REPAIR' | 'RETURNED';
+    refundAmountCents?: number;
+    reason: string;
+  }) {
+    const roleUpper = String(dto.callerRole || '').toUpperCase();
+    if (!['ADMIN', 'OWNER', 'BRANCH_ADMIN'].includes(roleUpper)) {
+      throw new Error('ACCESS DENIED: Only an Administrator can process returns and refunds for sold units.');
+    }
+    const allowedDisp = ['ON_DISPLAY', 'IN_STOCK', 'UNDER_REPAIR', 'RETURNED'];
+    if (!allowedDisp.includes(dto.disposition)) {
+      throw new Error(`Invalid post-return disposition: ${dto.disposition}`);
+    }
+
+    return this.dbManager.runTransaction((db) => {
+      const sid = this.resolveStoreId(dto.storeId);
+      const uid = this.resolveUserId(dto.callerUserId, sid);
+      const now = new Date().toISOString();
+
+      const unit = db.prepare('SELECT * FROM product_serials WHERE id = ? AND store_id = ?').get(dto.unitId, sid) as any;
+      if (!unit) throw new Error('Sold unit not found.');
+      if (unit.status !== 'SOLD') {
+        throw new Error(`Unit "${unit.unit_barcode || unit.serial_number}" is not currently marked SOLD (Status: ${unit.status}).`);
+      }
+
+      const restockToInventory = dto.disposition === 'ON_DISPLAY' || dto.disposition === 'IN_STOCK';
+      db.prepare(`
+        UPDATE product_serials
+        SET status = ?,
+            returned_at = ?,
+            return_reason = ?,
+            return_disposition = ?,
+            updated_at = ?
+        WHERE id = ?
+      `).run(dto.disposition, now, dto.reason.trim() || 'Admin customer return/refund', dto.disposition, now, unit.id);
+
+      if (restockToInventory) {
+        const invRow = db
+          .prepare('SELECT id, current_stock FROM inventory_levels WHERE store_id = ? AND product_id = ? AND variant_id IS ?')
+          .get(sid, unit.product_id, unit.variant_id || null) as any;
+        const nextStock = (invRow ? Number(invRow.current_stock || 0) : 0) + 1;
+        if (invRow) {
+          db.prepare('UPDATE inventory_levels SET current_stock = ?, updated_at = ? WHERE id = ?').run(nextStock, now, invRow.id);
+        } else {
+          db.prepare(`
+            INSERT INTO inventory_levels (id, store_id, product_id, variant_id, current_stock, reorder_point, reorder_qty, updated_at)
+            VALUES (?, ?, ?, ?, 1, 5, 10, ?)
+          `).run(`inv_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`, sid, unit.product_id, unit.variant_id || null, now);
+        }
+
+        db.prepare(`
+          INSERT INTO inventory_movements (
+            id, store_id, product_id, variant_id, type, quantity, balance_after,
+            unit_cost_cents, reference_id, reason, user_id, created_at
+          ) VALUES (?, ?, ?, ?, 'RETURN', 1, ?, ?, ?, ?, ?, ?)
+        `).run(
+          `mov_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+          sid,
+          unit.product_id,
+          unit.variant_id || null,
+          nextStock,
+          unit.unit_cost_cents || 0,
+          unit.sale_id || unit.id,
+          `Admin Unit Return (${unit.unit_barcode || unit.serial_number}) -> ${dto.disposition}: ${dto.reason}`,
+          uid,
+          now
+        );
+
+        this.enqueueSyncOnDb(db, 'INVENTORY_DELTA', unit.product_id, 'DELTA', {
+          storeId: sid,
+          productId: unit.product_id,
+          variantId: unit.variant_id || null,
+          deltaQty: 1,
+          unitCostCents: unit.unit_cost_cents || 0,
+          reason: `Admin Unit Return -> ${dto.disposition}`,
+          referenceId: unit.sale_id || unit.id,
+          userId: uid
+        });
+      }
+
+      if (unit.sale_id) {
+        const saleRow = db.prepare('SELECT id, items_count, total_cents FROM sales WHERE id = ?').get(unit.sale_id) as any;
+        if (saleRow) {
+          const nextSaleStatus = Number(saleRow.items_count || 1) <= 1 ? 'REFUNDED' : 'PARTIALLY_REFUNDED';
+          db.prepare('UPDATE sales SET status = ?, updated_at = ? WHERE id = ?').run(nextSaleStatus, now, unit.sale_id);
+        }
+      }
+
+      const updatedUnit = db.prepare('SELECT * FROM product_serials WHERE id = ?').get(unit.id) as any;
+      this.enqueueSyncOnDb(db, 'PRODUCT_SERIAL', unit.id, SyncChangeType.UPDATE, updatedUnit);
+
+      return {
+        unit: updatedUnit,
+        restockedToInventory: restockToInventory,
+        disposition: dto.disposition,
+        refundAmountCents: dto.refundAmountCents || 0
+      };
+    });
   }
 
   // ============================================================================
@@ -1388,6 +1699,29 @@ export class TradeOperationsRepository {
       }
     }
 
+    // 2b. STRICT ANTI-DOUBLE-SELL GUARD: Reject any unit/serial/barcode already marked SOLD!
+    for (const it of dto.items) {
+      for (const rawSn of it.serialNumbers || []) {
+        const token = String(rawSn || '').trim();
+        if (!token) continue;
+        const unitHit = this.db
+          .prepare(`
+            SELECT ps.*, s.invoice_number as sale_invoice_number
+            FROM product_serials ps
+            LEFT JOIN sales s ON ps.sale_id = s.id
+            WHERE ps.store_id = ?
+              AND (UPPER(ps.serial_number) = UPPER(?) OR UPPER(ps.unit_barcode) = UPPER(?) OR UPPER(ps.unit_code) = UPPER(?))
+            LIMIT 1
+          `)
+          .get(sid, token, token, token) as any;
+        if (unitHit && unitHit.status === 'SOLD') {
+          throw new Error(
+            `DOUBLE-SELL BLOCKED: Unit "${token}" (S/N: ${unitHit.serial_number}) was ALREADY SOLD on Invoice ${unitHit.sale_invoice_number || unitHit.sale_id || 'N/A'} (${(unitHit.sold_at || unitHit.updated_at || '').slice(0, 10)}) to ${unitHit.customer_name || 'Customer'}.`
+          );
+        }
+      }
+    }
+
     // 3. Ensure customer credit limit allows the financed/credit portion seamlessly
     const rawItemsGross = dto.items.reduce(
       (s, it) => s + Math.max(0, Math.round(it.quantity * it.unitPriceCents) - Math.round(it.discountCents || 0)),
@@ -1456,12 +1790,23 @@ export class TradeOperationsRepository {
       });
     }
 
+    const resolvedCashierId = dto.cashierId || uid;
+    const resolvedCashierName = dto.cashierName || dto.userName || 'Cashier';
+    const resolvedSalesmanId = dto.salesmanId || undefined;
+    const resolvedSalesmanName = dto.salesmanName || undefined;
+
     const saleResult = saleRepo.createSale({
       storeId: sid,
       registerId: 'TRADE-DESK-01',
       sessionId: '',
-      userId: uid,
+      userId: resolvedCashierId,
       customerId: customerRow?.id,
+      salesmanId: resolvedSalesmanId,
+      salesmanName: resolvedSalesmanName,
+      cashierId: resolvedCashierId,
+      cashierName: resolvedCashierName,
+      draftSaleId: dto.draftSaleId,
+      draftNumber: dto.draftNumber,
       customChargesOverride,
       transactionDiscountType: dto.transactionDiscountCents ? ('FIXED_AMOUNT' as any) : undefined,
       transactionDiscountValue: dto.transactionDiscountCents ? Math.round(dto.transactionDiscountCents) : undefined,
@@ -1483,7 +1828,7 @@ export class TradeOperationsRepository {
     const sale = saleResult.sale as any;
     const nowIso = sale.createdAt || new Date().toISOString();
 
-    // 5. Update Serial / IMEI Lifecycle Registry to SOLD with exact warranty expiration date!
+    // 5. Update Serial / IMEI Lifecycle Registry to SOLD with exact warranty, salesman & cashier attribution!
     this.dbManager.runTransaction((db) => {
       for (const it of dto.items) {
         const prod = db.prepare('SELECT warranty_days FROM products WHERE id = ?').get(it.productId) as any;
@@ -1498,13 +1843,28 @@ export class TradeOperationsRepository {
           const sn = String(rawSn || '').trim();
           if (!sn) continue;
           const existingSn = db
-            .prepare('SELECT id FROM product_serials WHERE store_id = ? AND UPPER(serial_number) = UPPER(?)')
-            .get(sid, sn) as any;
+            .prepare(`
+              SELECT id FROM product_serials
+              WHERE store_id = ?
+                AND (UPPER(serial_number) = UPPER(?) OR UPPER(unit_barcode) = UPPER(?) OR UPPER(unit_code) = UPPER(?))
+              LIMIT 1
+            `)
+            .get(sid, sn, sn, sn) as any;
           if (existingSn) {
             db.prepare(`
               UPDATE product_serials
-              SET status = 'SOLD', sale_id = ?, customer_id = ?, customer_name = ?,
-                  warranty_days = ?, warranty_expires_at = ?, updated_at = ?
+              SET status = 'SOLD',
+                  sale_id = ?,
+                  customer_id = ?,
+                  customer_name = ?,
+                  warranty_days = ?,
+                  warranty_expires_at = ?,
+                  sold_at = ?,
+                  sold_by_salesman_id = ?,
+                  sold_by_salesman_name = ?,
+                  sold_by_cashier_id = ?,
+                  sold_by_cashier_name = ?,
+                  updated_at = ?
               WHERE id = ?
             `).run(
               sale.id,
@@ -1512,6 +1872,11 @@ export class TradeOperationsRepository {
               customerRow?.name || 'Walk-in Customer',
               wDays,
               warrantyExpiresAt,
+              nowIso,
+              resolvedSalesmanId || null,
+              resolvedSalesmanName || null,
+              resolvedCashierId,
+              resolvedCashierName,
               nowIso,
               existingSn.id
             );
@@ -1521,22 +1886,34 @@ export class TradeOperationsRepository {
             }
           } else {
             const newSerId = `ser_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+            const unitCode = `UNT-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+            const unitBarcode = generateUniqueUnitBarcode(db, sid);
             db.prepare(`
               INSERT INTO product_serials (
-                id, store_id, product_id, variant_id, serial_number, status, sale_id,
-                customer_id, customer_name, warranty_days, warranty_expires_at, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, 'SOLD', ?, ?, ?, ?, ?, ?, ?)
+                id, store_id, product_id, variant_id, serial_number, unit_code, unit_barcode,
+                status, sale_id, customer_id, customer_name, warranty_days, warranty_expires_at,
+                imported_at, sold_at, sold_by_salesman_id, sold_by_salesman_name,
+                sold_by_cashier_id, sold_by_cashier_name, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, 'SOLD', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `).run(
               newSerId,
               sid,
               it.productId,
               it.variantId || null,
               sn,
+              unitCode,
+              unitBarcode,
               sale.id,
               customerRow?.id || null,
               customerRow?.name || 'Walk-in Customer',
               wDays,
               warrantyExpiresAt,
+              nowIso,
+              nowIso,
+              resolvedSalesmanId || null,
+              resolvedSalesmanName || null,
+              resolvedCashierId,
+              resolvedCashierName,
               nowIso,
               nowIso
             );
@@ -2389,6 +2766,601 @@ export class TradeOperationsRepository {
       this.enqueueSync('INSTALLMENT_SCHEDULE', scheduleId, SyncChangeType.UPDATE, sch);
     }
     return { success: true, sentAt: now };
+  }
+
+  // ============================================================================
+  // 8. SALESMAN -> CASHIER COUNTER DRAFT SALE WORKFLOW
+  // ============================================================================
+
+  public createDraftSale(dto: {
+    storeId?: string;
+    salesmanId: string;
+    salesmanName: string;
+    customerId?: string;
+    customerName?: string;
+    customerPhone?: string;
+    customerCnic?: string;
+    customerAddress?: string;
+    items: Array<{
+      productId: string;
+      variantId?: string;
+      name: string;
+      sku?: string;
+      unit?: string;
+      quantity: number;
+      unitPriceCents: number;
+      discountCents?: number;
+      serialNumbers?: string[];
+      unitBarcodes?: string[];
+      warrantyDays?: number;
+      technicalNote?: string;
+    }>;
+    discountCents?: number;
+    taxCents?: number;
+    paymentPreference?: 'FULL_PAYMENT' | 'INSTALLMENT_PLAN' | 'CREDIT_KHATA';
+    installmentDraft?: any;
+    notes?: string;
+  }) {
+    return this.dbManager.runTransaction((db) => {
+      const sid = this.resolveStoreId(dto.storeId);
+      const salesmanUid = this.resolveUserId(dto.salesmanId, sid);
+      const now = new Date().toISOString();
+      if (!Array.isArray(dto.items) || dto.items.length === 0) {
+        throw new Error('Draft sale must include at least one item.');
+      }
+
+      // Block double-selling & reserve serialized units immediately while customer walks to cashier
+      const unitsToReserve: string[] = [];
+      for (const it of dto.items) {
+        const tokens = [...(it.serialNumbers || []), ...(it.unitBarcodes || [])]
+          .map((t) => String(t || '').trim())
+          .filter(Boolean);
+        for (const token of new Set(tokens)) {
+          const unit = db
+            .prepare(`
+              SELECT ps.*, s.invoice_number as sale_invoice_number
+              FROM product_serials ps
+              LEFT JOIN sales s ON ps.sale_id = s.id
+              WHERE ps.store_id = ?
+                AND (UPPER(ps.serial_number) = UPPER(?) OR UPPER(ps.unit_barcode) = UPPER(?) OR UPPER(ps.unit_code) = UPPER(?))
+              LIMIT 1
+            `)
+            .get(sid, token, token, token) as any;
+          if (unit) {
+            if (unit.status === 'SOLD') {
+              throw new Error(
+                `DOUBLE-SELL BLOCKED: Unit "${token}" was ALREADY SOLD on Invoice ${unit.sale_invoice_number || unit.sale_id || 'N/A'}.`
+              );
+            }
+            if (unit.status === 'RESERVED') {
+              throw new Error(`Unit "${token}" is already RESERVED in another pending draft sale.`);
+            }
+            if (unit.status === 'UNDER_REPAIR') {
+              throw new Error(`Unit "${token}" is currently UNDER REPAIR and cannot be sold.`);
+            }
+            if (unit.status !== 'ON_DISPLAY') {
+              throw new Error(
+                `Unit "${token}" is currently "${unit.status}" (not marked ON DISPLAY). Ask Admin or Storekeeper to place it On Display first.`
+              );
+            }
+            unitsToReserve.push(unit.id);
+          }
+        }
+      }
+
+      const subtotalCents = dto.items.reduce(
+        (s, it) => s + Math.max(0, Math.round(it.quantity * it.unitPriceCents) - Math.round(it.discountCents || 0)),
+        0
+      );
+      const discountCents = Math.max(0, Math.round(dto.discountCents || 0));
+      const taxCents = Math.max(0, Math.round(dto.taxCents || 0));
+      const totalCents = Math.max(0, subtotalCents - discountCents + taxCents);
+
+      const id = `drf_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+      const draftNumber = `DRF-${Date.now().toString().slice(-6)}-${Math.floor(10 + Math.random() * 89)}`;
+
+      db.prepare(`
+        INSERT INTO trade_draft_sales (
+          id, draft_number, store_id, salesman_id, salesman_name,
+          customer_id, customer_name, customer_phone, customer_cnic, customer_address,
+          items_json, subtotal_cents, discount_cents, tax_cents, total_cents,
+          payment_preference, installment_draft_json, notes, status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_CASHIER', ?, ?)
+      `).run(
+        id,
+        draftNumber,
+        sid,
+        salesmanUid,
+        dto.salesmanName.trim() || 'Salesman',
+        dto.customerId || null,
+        (dto.customerName || 'Walk-in Customer').trim(),
+        dto.customerPhone || null,
+        dto.customerCnic || null,
+        dto.customerAddress || null,
+        JSON.stringify(dto.items),
+        subtotalCents,
+        discountCents,
+        taxCents,
+        totalCents,
+        dto.paymentPreference || 'FULL_PAYMENT',
+        dto.installmentDraft ? JSON.stringify(dto.installmentDraft) : null,
+        dto.notes || null,
+        now,
+        now
+      );
+
+      for (const unitId of new Set(unitsToReserve)) {
+        db.prepare(`UPDATE product_serials SET status = 'RESERVED', updated_at = ? WHERE id = ?`).run(now, unitId);
+        const uRow = db.prepare('SELECT * FROM product_serials WHERE id = ?').get(unitId) as any;
+        if (uRow) this.enqueueSyncOnDb(db, 'PRODUCT_SERIAL', unitId, SyncChangeType.UPDATE, uRow);
+      }
+
+      const row = db.prepare('SELECT * FROM trade_draft_sales WHERE id = ?').get(id) as any;
+      this.enqueueSyncOnDb(db, 'TRADE_DRAFT_SALE', id, SyncChangeType.INSERT, row);
+      return this.mapDraftSaleRow(row);
+    });
+  }
+
+  public listDraftSales(filters?: { storeId?: string; status?: string; salesmanId?: string }): any[] {
+    const sid = this.resolveStoreId(filters?.storeId);
+    let sql = `SELECT * FROM trade_draft_sales WHERE store_id = ?`;
+    const params: any[] = [sid];
+    if (filters?.status && filters.status !== 'ALL') {
+      sql += ` AND status = ?`;
+      params.push(filters.status);
+    }
+    if (filters?.salesmanId) {
+      sql += ` AND salesman_id = ?`;
+      params.push(filters.salesmanId);
+    }
+    sql += ` ORDER BY created_at DESC LIMIT 200`;
+    const rows = this.db.prepare(sql).all(...params) as any[];
+    return rows.map((r) => this.mapDraftSaleRow(r));
+  }
+
+  public cancelDraftSale(draftId: string, storeId?: string): any {
+    return this.dbManager.runTransaction((db) => {
+      const sid = this.resolveStoreId(storeId);
+      const row = db.prepare('SELECT * FROM trade_draft_sales WHERE id = ? AND store_id = ?').get(draftId, sid) as any;
+      if (!row) throw new Error('Draft sale not found.');
+      if (row.status !== 'PENDING_CASHIER') {
+        throw new Error(`Cannot cancel draft ${row.draft_number} (Status: ${row.status}).`);
+      }
+      const now = new Date().toISOString();
+      db.prepare(`UPDATE trade_draft_sales SET status = 'CANCELLED', updated_at = ? WHERE id = ?`).run(now, draftId);
+
+      // Release any RESERVED units back to ON_DISPLAY
+      let items: any[] = [];
+      try { items = JSON.parse(row.items_json || '[]'); } catch { /* ignore */ }
+      for (const it of items) {
+        const tokens = [...(it.serialNumbers || []), ...(it.unitBarcodes || [])].map((t: any) => String(t || '').trim()).filter(Boolean);
+        for (const token of tokens) {
+          const u = db.prepare(`
+            SELECT id FROM product_serials
+            WHERE store_id = ? AND status = 'RESERVED'
+              AND (UPPER(serial_number) = UPPER(?) OR UPPER(unit_barcode) = UPPER(?) OR UPPER(unit_code) = UPPER(?))
+          `).get(sid, token, token, token) as any;
+          if (u) {
+            db.prepare(`UPDATE product_serials SET status = 'ON_DISPLAY', updated_at = ? WHERE id = ?`).run(now, u.id);
+            const uRow = db.prepare('SELECT * FROM product_serials WHERE id = ?').get(u.id) as any;
+            if (uRow) this.enqueueSyncOnDb(db, 'PRODUCT_SERIAL', u.id, SyncChangeType.UPDATE, uRow);
+          }
+        }
+      }
+
+      const updated = db.prepare('SELECT * FROM trade_draft_sales WHERE id = ?').get(draftId) as any;
+      this.enqueueSyncOnDb(db, 'TRADE_DRAFT_SALE', draftId, SyncChangeType.UPDATE, updated);
+      return this.mapDraftSaleRow(updated);
+    });
+  }
+
+  public finalizeDraftSaleAtCashier(dto: {
+    draftId: string;
+    storeId?: string;
+    cashierId: string;
+    cashierName: string;
+    paymentMode: 'FULL_PAYMENT' | 'INSTALLMENT_PLAN' | 'CREDIT_KHATA';
+    paymentMethod?: PaymentMethod;
+    referenceNumber?: string;
+    paidNowCents?: number;
+    installmentPlan?: CreateTradeInvoiceDTO['installmentPlan'];
+    notes?: string;
+    licenseKey?: string;
+    authorityBaseUrl?: string;
+    allowDefaulterOverride?: boolean;
+  }) {
+    const sid = this.resolveStoreId(dto.storeId);
+    const row = this.db.prepare('SELECT * FROM trade_draft_sales WHERE id = ? AND store_id = ?').get(dto.draftId, sid) as any;
+    if (!row) throw new Error('Draft sale not found.');
+    if (row.status !== 'PENDING_CASHIER') {
+      throw new Error(`Draft sale ${row.draft_number} is already ${row.status}.`);
+    }
+    const draft = this.mapDraftSaleRow(row);
+
+    const invoiceRes = this.createSignedCommercialInvoice({
+      storeId: sid,
+      userId: dto.cashierId,
+      userName: dto.cashierName,
+      salesmanId: draft.salesmanId,
+      salesmanName: draft.salesmanName,
+      cashierId: dto.cashierId,
+      cashierName: dto.cashierName,
+      draftSaleId: draft.id,
+      draftNumber: draft.draftNumber,
+      licenseKey: dto.licenseKey,
+      authorityBaseUrl: dto.authorityBaseUrl,
+      customerId: draft.customerId || undefined,
+      newCustomer: !draft.customerId && draft.customerName && draft.customerName !== 'Walk-in Customer'
+        ? {
+            name: draft.customerName,
+            phone: draft.customerPhone || '03000000000',
+            cnic: draft.customerCnic || undefined,
+            address: draft.customerAddress || undefined
+          }
+        : undefined,
+      items: draft.items.map((it: any) => ({
+        productId: it.productId,
+        variantId: it.variantId,
+        quantity: it.quantity,
+        unitPriceCents: it.unitPriceCents,
+        discountCents: it.discountCents,
+        serialNumbers: it.serialNumbers,
+        warrantyDays: it.warrantyDays,
+        technicalNote: it.technicalNote
+      })),
+      transactionDiscountCents: draft.discountCents,
+      notes: [draft.notes, dto.notes].filter(Boolean).join(' | ') || undefined,
+      paymentMode: dto.paymentMode,
+      paymentMethod: dto.paymentMethod,
+      referenceNumber: dto.referenceNumber,
+      paidNowCents: dto.paidNowCents,
+      installmentPlan: dto.installmentPlan || draft.installmentDraft || undefined,
+      allowDefaulterOverride: dto.allowDefaulterOverride
+    });
+
+    const now = new Date().toISOString();
+    this.db
+      .prepare(`
+        UPDATE trade_draft_sales
+        SET status = 'COMPLETED',
+            final_sale_id = ?,
+            final_invoice_number = ?,
+            cashier_id = ?,
+            cashier_name = ?,
+            completed_at = ?,
+            updated_at = ?
+        WHERE id = ?
+      `)
+      .run(
+        invoiceRes.sale.id,
+        invoiceRes.sale.invoiceNumber,
+        dto.cashierId,
+        dto.cashierName,
+        now,
+        now,
+        draft.id
+      );
+
+    const updatedDraft = this.db.prepare('SELECT * FROM trade_draft_sales WHERE id = ?').get(draft.id) as any;
+    this.enqueueSync('TRADE_DRAFT_SALE', draft.id, SyncChangeType.UPDATE, updatedDraft);
+
+    return {
+      ...invoiceRes,
+      draft: this.mapDraftSaleRow(updatedDraft)
+    };
+  }
+
+  private mapDraftSaleRow(row: any): any {
+    let items: any[] = [];
+    let installmentDraft: any = null;
+    try { items = JSON.parse(row.items_json || '[]'); } catch { /* ignore */ }
+    try { if (row.installment_draft_json) installmentDraft = JSON.parse(row.installment_draft_json); } catch { /* ignore */ }
+    return {
+      id: row.id,
+      draftNumber: row.draft_number,
+      storeId: row.store_id,
+      salesmanId: row.salesman_id,
+      salesmanName: row.salesman_name,
+      customerId: row.customer_id,
+      customerName: row.customer_name,
+      customerPhone: row.customer_phone,
+      customerCnic: row.customer_cnic,
+      customerAddress: row.customer_address,
+      items,
+      subtotalCents: row.subtotal_cents,
+      discountCents: row.discount_cents,
+      taxCents: row.tax_cents,
+      totalCents: row.total_cents,
+      paymentPreference: row.payment_preference,
+      installmentDraft,
+      notes: row.notes,
+      status: row.status,
+      finalSaleId: row.final_sale_id,
+      finalInvoiceNumber: row.final_invoice_number,
+      cashierId: row.cashier_id,
+      cashierName: row.cashier_name,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      completedAt: row.completed_at
+    };
+  }
+
+  // ============================================================================
+  // 9. CUSTOMER LAPTOP / PC PARTS & 3RD-PARTY REPAIR TRACKING
+  // ============================================================================
+
+  public createRepairTicket(dto: {
+    storeId?: string;
+    userId?: string;
+    userName?: string;
+    customerId?: string;
+    customerName: string;
+    customerPhone: string;
+    deviceName: string;
+    manufacturerSerial?: string;
+    issueDescription: string;
+    quantity?: number;
+    thirdPartyVendor?: string;
+    thirdPartyPhone?: string;
+    thirdPartyCostCents?: number;
+    customerChargeCents?: number;
+    advancePaidCents?: number;
+    sentToThirdPartyNow?: boolean;
+    notes?: string;
+  }) {
+    const sid = this.resolveStoreId(dto.storeId);
+    const uid = this.resolveUserId(dto.userId, sid);
+    const now = new Date().toISOString();
+
+    if (!dto.customerName?.trim() || !dto.deviceName?.trim() || !dto.issueDescription?.trim()) {
+      throw new Error('Customer name, device/part name, and issue description are required.');
+    }
+
+    const id = `rep_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    const ticketNumber = `REP-${Date.now().toString().slice(-6)}-${Math.floor(10 + Math.random() * 89)}`;
+    const repairBarcode = generateUniqueRepairBarcode(this.db);
+    const status = dto.sentToThirdPartyNow ? 'SENT_TO_THIRD_PARTY' : 'RECEIVED_FROM_CUSTOMER';
+    const qty = Math.max(1, Math.round(Number(dto.quantity || 1)));
+    const advCents = Math.max(0, Math.round(Number(dto.advancePaidCents || 0)));
+
+    this.db
+      .prepare(`
+        INSERT INTO repair_tickets (
+          id, ticket_number, repair_barcode, store_id, customer_id, customer_name, customer_phone,
+          device_name, manufacturer_serial, issue_description, quantity,
+          third_party_vendor, third_party_phone, status,
+          third_party_cost_cents, customer_charge_cents, advance_paid_cents, customer_paid_cents,
+          customer_received, sent_at, notes, created_by_user_id, created_by_name, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        id,
+        ticketNumber,
+        repairBarcode,
+        sid,
+        dto.customerId || null,
+        dto.customerName.trim(),
+        (dto.customerPhone || '').trim(),
+        dto.deviceName.trim(),
+        dto.manufacturerSerial?.trim() || null,
+        dto.issueDescription.trim(),
+        qty,
+        dto.thirdPartyVendor?.trim() || null,
+        dto.thirdPartyPhone?.trim() || null,
+        status,
+        Math.max(0, Math.round(Number(dto.thirdPartyCostCents || 0))),
+        Math.max(0, Math.round(Number(dto.customerChargeCents || 0))),
+        advCents,
+        advCents,
+        dto.sentToThirdPartyNow ? now : null,
+        dto.notes?.trim() || null,
+        uid,
+        dto.userName || 'Staff',
+        now,
+        now
+      );
+
+    const row = this.db.prepare('SELECT * FROM repair_tickets WHERE id = ?').get(id) as any;
+    this.enqueueSync('REPAIR_TICKET', id, SyncChangeType.INSERT, row);
+    return this.mapRepairTicketRow(row, false);
+  }
+
+  public listRepairTickets(filters?: {
+    storeId?: string;
+    status?: string;
+    search?: string;
+    hideCostPrice?: boolean;
+  }): {
+    summary: {
+      totalTickets: number;
+      sentToThirdPartyUnits: number;
+      repairedReadyUnits: number;
+      deliveredUnits: number;
+      totalThirdPartyCostCents?: number;
+      totalCustomerChargeCents: number;
+      netRepairProfitCents?: number;
+    };
+    tickets: any[];
+  } {
+    const sid = this.resolveStoreId(filters?.storeId);
+    const allRows = this.db
+      .prepare('SELECT * FROM repair_tickets WHERE store_id = ? ORDER BY created_at DESC LIMIT 300')
+      .all(sid) as any[];
+
+    let sentUnits = 0;
+    let readyUnits = 0;
+    let deliveredUnits = 0;
+    let total3pCost = 0;
+    let totalCustCharge = 0;
+
+    for (const r of allRows) {
+      const q = Number(r.quantity || 1);
+      if (r.status === 'SENT_TO_THIRD_PARTY') sentUnits += q;
+      else if (r.status === 'REPAIRED_READY') readyUnits += q;
+      else if (r.status === 'DELIVERED_TO_CUSTOMER' || r.customer_received) deliveredUnits += q;
+      total3pCost += Number(r.third_party_cost_cents || 0);
+      totalCustCharge += Number(r.customer_charge_cents || 0);
+    }
+
+    let filtered = allRows;
+    if (filters?.status && filters.status !== 'ALL') {
+      filtered = filtered.filter((r) => r.status === filters.status);
+    }
+    if (filters?.search && filters.search.trim()) {
+      const q = filters.search.trim().toLowerCase();
+      filtered = filtered.filter(
+        (r) =>
+          String(r.ticket_number || '').toLowerCase().includes(q) ||
+          String(r.repair_barcode || '').toLowerCase().includes(q) ||
+          String(r.customer_name || '').toLowerCase().includes(q) ||
+          String(r.customer_phone || '').toLowerCase().includes(q) ||
+          String(r.device_name || '').toLowerCase().includes(q) ||
+          String(r.manufacturer_serial || '').toLowerCase().includes(q) ||
+          String(r.issue_description || '').toLowerCase().includes(q) ||
+          String(r.third_party_vendor || '').toLowerCase().includes(q)
+      );
+    }
+
+    return {
+      summary: {
+        totalTickets: allRows.length,
+        sentToThirdPartyUnits: sentUnits,
+        repairedReadyUnits: readyUnits,
+        deliveredUnits,
+        ...(filters?.hideCostPrice
+          ? {}
+          : {
+              totalThirdPartyCostCents: total3pCost,
+              netRepairProfitCents: totalCustCharge - total3pCost
+            }),
+        totalCustomerChargeCents: totalCustCharge
+      },
+      tickets: filtered.map((r) => this.mapRepairTicketRow(r, Boolean(filters?.hideCostPrice)))
+    };
+  }
+
+  public lookupRepairByBarcode(code: string, storeId?: string, opts?: { hideCostPrice?: boolean }): any | null {
+    const clean = String(code || '').trim();
+    if (!clean) return null;
+    const sid = this.resolveStoreId(storeId);
+    const row = this.db
+      .prepare(`
+        SELECT * FROM repair_tickets
+        WHERE store_id = ?
+          AND (UPPER(repair_barcode) = UPPER(?) OR UPPER(ticket_number) = UPPER(?) OR UPPER(manufacturer_serial) = UPPER(?))
+        ORDER BY created_at DESC LIMIT 1
+      `)
+      .get(sid, clean, clean, clean) as any;
+    if (!row) return null;
+    return this.mapRepairTicketRow(row, Boolean(opts?.hideCostPrice));
+  }
+
+  public updateRepairTicket(dto: {
+    ticketId: string;
+    storeId?: string;
+    status?: 'RECEIVED_FROM_CUSTOMER' | 'SENT_TO_THIRD_PARTY' | 'REPAIRED_READY' | 'DELIVERED_TO_CUSTOMER' | 'UNREPAIRABLE_RETURNED';
+    thirdPartyVendor?: string;
+    thirdPartyPhone?: string;
+    thirdPartyCostCents?: number;
+    customerChargeCents?: number;
+    addCustomerPaymentCents?: number;
+    customerReceived?: boolean;
+    notes?: string;
+  }) {
+    const sid = this.resolveStoreId(dto.storeId);
+    const existing = this.db
+      .prepare('SELECT * FROM repair_tickets WHERE id = ? AND store_id = ?')
+      .get(dto.ticketId, sid) as any;
+    if (!existing) throw new Error('Repair ticket not found.');
+
+    const now = new Date().toISOString();
+    const nextStatus = dto.status || existing.status;
+    const nextReceived =
+      dto.customerReceived !== undefined
+        ? dto.customerReceived
+          ? 1
+          : 0
+        : nextStatus === 'DELIVERED_TO_CUSTOMER'
+          ? 1
+          : existing.customer_received;
+    const nextPaid = Number(existing.customer_paid_cents || 0) + Math.max(0, Math.round(Number(dto.addCustomerPaymentCents || 0)));
+
+    this.db
+      .prepare(`
+        UPDATE repair_tickets
+        SET status = ?,
+            third_party_vendor = COALESCE(?, third_party_vendor),
+            third_party_phone = COALESCE(?, third_party_phone),
+            third_party_cost_cents = COALESCE(?, third_party_cost_cents),
+            customer_charge_cents = COALESCE(?, customer_charge_cents),
+            customer_paid_cents = ?,
+            customer_received = ?,
+            sent_at = CASE WHEN ? = 'SENT_TO_THIRD_PARTY' AND sent_at IS NULL THEN ? ELSE sent_at END,
+            returned_from_vendor_at = CASE WHEN ? = 'REPAIRED_READY' AND returned_from_vendor_at IS NULL THEN ? ELSE returned_from_vendor_at END,
+            delivered_at = CASE WHEN ? = 1 AND delivered_at IS NULL THEN ? ELSE delivered_at END,
+            notes = COALESCE(?, notes),
+            updated_at = ?
+        WHERE id = ?
+      `)
+      .run(
+        nextStatus,
+        dto.thirdPartyVendor !== undefined ? dto.thirdPartyVendor : null,
+        dto.thirdPartyPhone !== undefined ? dto.thirdPartyPhone : null,
+        dto.thirdPartyCostCents !== undefined ? Math.max(0, Math.round(dto.thirdPartyCostCents)) : null,
+        dto.customerChargeCents !== undefined ? Math.max(0, Math.round(dto.customerChargeCents)) : null,
+        nextPaid,
+        nextReceived,
+        nextStatus,
+        now,
+        nextStatus,
+        now,
+        nextReceived,
+        now,
+        dto.notes !== undefined ? dto.notes : null,
+        now,
+        dto.ticketId
+      );
+
+    const updated = this.db.prepare('SELECT * FROM repair_tickets WHERE id = ?').get(dto.ticketId) as any;
+    this.enqueueSync('REPAIR_TICKET', dto.ticketId, SyncChangeType.UPDATE, updated);
+    return this.mapRepairTicketRow(updated, false);
+  }
+
+  private mapRepairTicketRow(row: any, hideCostPrice: boolean): any {
+    const custCharge = Number(row.customer_charge_cents || 0);
+    const paid = Number(row.customer_paid_cents || 0);
+    const thirdPartyCost = Number(row.third_party_cost_cents || 0);
+    return {
+      id: row.id,
+      ticketNumber: row.ticket_number,
+      repairBarcode: row.repair_barcode,
+      storeId: row.store_id,
+      customerId: row.customer_id,
+      customerName: row.customer_name,
+      customerPhone: row.customer_phone,
+      deviceName: row.device_name,
+      manufacturerSerial: row.manufacturer_serial,
+      issueDescription: row.issue_description,
+      quantity: Number(row.quantity || 1),
+      thirdPartyVendor: row.third_party_vendor,
+      thirdPartyPhone: row.third_party_phone,
+      status: row.status,
+      thirdPartyCostCents: hideCostPrice ? undefined : thirdPartyCost,
+      customerChargeCents: custCharge,
+      advancePaidCents: Number(row.advance_paid_cents || 0),
+      customerPaidCents: paid,
+      balanceDueCents: Math.max(0, custCharge - paid),
+      profitCents: hideCostPrice ? undefined : custCharge - thirdPartyCost,
+      customerReceived: Boolean(row.customer_received),
+      sentAt: row.sent_at,
+      returnedFromVendorAt: row.returned_from_vendor_at,
+      deliveredAt: row.delivered_at,
+      notes: row.notes,
+      createdByUserId: row.created_by_user_id,
+      createdByName: row.created_by_name,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at
+    };
   }
 
   private enqueueSync(entityType: string, entityId: string, changeType: string, payload: unknown): void {

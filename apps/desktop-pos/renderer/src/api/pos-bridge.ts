@@ -3366,6 +3366,61 @@ export const POSBridge = {
       if (win.billmateAPI?.trade?.listSerials) return win.billmateAPI.trade.listSerials(filters);
       return [];
     },
+    lookupUnit: async (query: string, storeId?: string, opts?: any) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.lookupUnit) return win.billmateAPI.trade.lookupUnit(query, storeId, opts);
+      return null;
+    },
+    updateUnitStatus: async (dto: any) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.updateUnitStatus) return win.billmateAPI.trade.updateUnitStatus(dto);
+      return { success: false, error: 'Desktop IPC required' };
+    },
+    refundUnit: async (dto: any) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.refundUnit) return win.billmateAPI.trade.refundUnit(dto);
+      return { success: false, error: 'Desktop IPC required' };
+    },
+    createDraftSale: async (dto: any) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.createDraftSale) return win.billmateAPI.trade.createDraftSale(dto);
+      return { success: false, error: 'Desktop IPC required' };
+    },
+    listDraftSales: async (filters?: any) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.listDraftSales) return win.billmateAPI.trade.listDraftSales(filters);
+      return [];
+    },
+    cancelDraftSale: async (draftId: string, storeId?: string) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.cancelDraftSale) return win.billmateAPI.trade.cancelDraftSale(draftId, storeId);
+      return { success: false, error: 'Desktop IPC required' };
+    },
+    finalizeDraftSale: async (dto: any) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.finalizeDraftSale) return win.billmateAPI.trade.finalizeDraftSale(dto);
+      return { success: false, error: 'Desktop IPC required' };
+    },
+    createRepairTicket: async (dto: any) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.createRepairTicket) return win.billmateAPI.trade.createRepairTicket(dto);
+      return { success: false, error: 'Desktop IPC required' };
+    },
+    listRepairTickets: async (filters?: any) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.listRepairTickets) return win.billmateAPI.trade.listRepairTickets(filters);
+      return [];
+    },
+    lookupRepair: async (code: string, storeId?: string, opts?: any) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.lookupRepair) return win.billmateAPI.trade.lookupRepair(code, storeId, opts);
+      return null;
+    },
+    updateRepairTicket: async (dto: any) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.updateRepairTicket) return win.billmateAPI.trade.updateRepairTicket(dto);
+      return { success: false, error: 'Desktop IPC required' };
+    },
     createDocument: async (dto: any) => {
       const win = window as any;
       if (win.billmateAPI?.trade?.createDocument) return win.billmateAPI.trade.createDocument(dto);

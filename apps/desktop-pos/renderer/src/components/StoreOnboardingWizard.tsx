@@ -12,7 +12,13 @@ import {
   Package
 } from 'lucide-react';
 import { POSBridge } from '../api/pos-bridge.ts';
-import { FEATURE_DEFINITIONS, resolveBusinessTypeFromFeatures, type FeatureId } from '../services/entitlement.ts';
+import {
+  BUSINESS_TYPE_DISPLAY_LABELS,
+  FEATURE_DEFINITIONS,
+  isTradeBusinessType,
+  resolveBusinessTypeFromFeatures,
+  type FeatureId
+} from '../services/entitlement.ts';
 import { BillmateLogo } from './BillmateLogo.tsx';
 
 interface StoreOnboardingWizardProps {
@@ -41,11 +47,9 @@ export const StoreOnboardingWizard: React.FC<StoreOnboardingWizardProps> = ({
   const [adminPinConfirm, setAdminPinConfirm] = useState('');
 
   // Cashier / Sales Exec Account (Optional)
-  const bTypeInitial = resolveBusinessTypeFromFeatures(features);
-  const isTradeVertical = bTypeInitial === 'trade_electronics';
-  const [tradeSubvertical, setTradeSubvertical] = useState<
-    'SOLAR_SOLUTIONS' | 'ELECTRICAL_SANITARY' | 'ELECTRONICS_APPLIANCES' | 'COMPUTER_LAPTOP'
-  >('SOLAR_SOLUTIONS');
+  const bTypeInitial = resolveBusinessTypeFromFeatures(features, licensePayload?.business_type);
+  const isTradeVertical = isTradeBusinessType(bTypeInitial);
+  const lockedBusinessTypeLabel = BUSINESS_TYPE_DISPLAY_LABELS[bTypeInitial] || bTypeInitial;
   const [includeCashier, setIncludeCashier] = useState(false);
   const [cashierFullName, setCashierFullName] = useState('');
   const [cashierUsername, setCashierUsername] = useState(isTradeVertical ? 'sales1' : 'cashier1');
@@ -98,13 +102,13 @@ export const StoreOnboardingWizard: React.FC<StoreOnboardingWizardProps> = ({
     setErrorMessage(null);
 
     try {
-      const bType = resolveBusinessTypeFromFeatures(features);
+      const bType = resolveBusinessTypeFromFeatures(features, licensePayload?.business_type);
       const verticalEnum =
         bType === 'pharmacy' ? 'PHARMACY' :
         bType === 'grocery' ? 'GROCERY' :
         bType === 'boutique' ? 'BOUTIQUE' :
         bType === 'restaurant' ? 'RESTAURANT' :
-        bType === 'trade_electronics' ? 'TRADE_ELECTRONICS' :
+        isTradeBusinessType(bType) ? 'TRADE_ELECTRONICS' :
         'GENERAL_RETAIL';
 
       const res = await POSBridge.onboarding.complete({
@@ -122,13 +126,6 @@ export const StoreOnboardingWizard: React.FC<StoreOnboardingWizardProps> = ({
       });
 
       if (res.success && res.adminUser) {
-        if (bType === 'trade_electronics') {
-          try {
-            await POSBridge.trade.saveConfig(res.storeId || licensePayload?.business_id, {
-              tradeSubvertical
-            });
-          } catch { /* ignore non-fatal subvertical preset error */ }
-        }
         onCompleted(res.adminUser);
       } else {
         setErrorMessage(res.error || 'Failed to initialize store profile.');
@@ -415,18 +412,24 @@ export const StoreOnboardingWizard: React.FC<StoreOnboardingWizardProps> = ({
         {step === 3 && (
           <div>
             {isTradeVertical && (
-              <div className="form-group" style={{ marginBottom: '14px' }}>
-                <label className="form-label">Primary Shop / Dealership Specialization</label>
-                <select
-                  className="form-select"
-                  value={tradeSubvertical}
-                  onChange={(e) => setTradeSubvertical(e.target.value as any)}
-                >
-                  <option value="SOLAR_SOLUTIONS">Solar Solutions, Hybrid Inverters &amp; Batteries</option>
-                  <option value="ELECTRICAL_SANITARY">Electrical Supplies, Cables &amp; Sanitary Fittings</option>
-                  <option value="ELECTRONICS_APPLIANCES">Electronics &amp; Home Appliances (Installment / Cash)</option>
-                  <option value="COMPUTER_LAPTOP">Computer, Laptop &amp; IT Hardware Shop</option>
-                </select>
+              <div
+                style={{
+                  marginBottom: '14px',
+                  padding: '10px 14px',
+                  borderRadius: '8px',
+                  border: '1px solid rgba(99, 102, 241, 0.35)',
+                  backgroundColor: 'rgba(99, 102, 241, 0.08)'
+                }}
+              >
+                <div style={{ fontSize: '10px', fontWeight: 800, color: '#818cf8', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  Business Type (Assigned by Licensing Authority — Locked)
+                </div>
+                <div style={{ fontSize: '14px', fontWeight: 800, color: 'var(--text-primary)', marginTop: '3px' }}>
+                  {lockedBusinessTypeLabel}
+                </div>
+                <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '2px' }}>
+                  Only the Licensing Authority can assign or change the business type on your license.
+                </div>
               </div>
             )}
 

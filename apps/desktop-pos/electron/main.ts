@@ -335,15 +335,25 @@ export type BusinessType =
   | 'grocery'
   | 'boutique'
   | 'pharmacy'
+  | 'computer_laptop'
+  | 'electronics_appliances'
+  | 'electrical_sanitary'
+  | 'solar_inverter'
   | 'trade_electronics'
   | 'general_retail';
+
+const TRADE_ROLES = ['ADMIN', 'MANAGER', 'SALES_EXEC', 'CASHIER', 'STOREKEEPER', 'RECOVERY_OFFICER'];
 
 export const BUSINESS_TYPE_ROLES: Record<BusinessType, string[]> = {
   restaurant: ['ADMIN', 'MANAGER', 'CASHIER', 'WAITER', 'KITCHEN', 'CHEF'],
   grocery: ['ADMIN', 'MANAGER', 'CASHIER', 'STOCK_CLERK'],
   boutique: ['ADMIN', 'MANAGER', 'CASHIER', 'TAILOR'],
   pharmacy: ['ADMIN', 'MANAGER', 'PHARMACIST', 'CASHIER'],
-  trade_electronics: ['ADMIN', 'MANAGER', 'SALES_EXEC', 'STOREKEEPER', 'RECOVERY_OFFICER', 'CASHIER'],
+  computer_laptop: TRADE_ROLES,
+  electronics_appliances: TRADE_ROLES,
+  electrical_sanitary: TRADE_ROLES,
+  solar_inverter: TRADE_ROLES,
+  trade_electronics: TRADE_ROLES,
   general_retail: ['ADMIN', 'MANAGER', 'CASHIER', 'STOCK_CLERK']
 };
 
@@ -359,9 +369,31 @@ function getActiveLicenseContext(): {
   const businessId = artifact?.payload?.business_id || '';
   const businessName = artifact?.payload?.business_name || '';
   const features = artifact?.payload?.features || [];
+  const explicitType = String(artifact?.payload?.business_type || '').toLowerCase();
 
   let businessType: BusinessType = 'general_retail';
-  if (features.includes('restaurant') || features.some((f) => f.startsWith('restaurant:'))) {
+  if (
+    explicitType === 'computer_laptop' ||
+    explicitType === 'electronics_appliances' ||
+    explicitType === 'electrical_sanitary' ||
+    explicitType === 'solar_inverter' ||
+    explicitType === 'restaurant' ||
+    explicitType === 'grocery' ||
+    explicitType === 'boutique' ||
+    explicitType === 'pharmacy' ||
+    explicitType === 'trade_electronics' ||
+    explicitType === 'general_retail'
+  ) {
+    businessType = explicitType as BusinessType;
+  } else if (features.includes('computer_laptop') || features.some((f) => f.startsWith('computer_laptop:'))) {
+    businessType = 'computer_laptop';
+  } else if (features.includes('electronics_appliances') || features.some((f) => f.startsWith('electronics_appliances:'))) {
+    businessType = 'electronics_appliances';
+  } else if (features.includes('electrical_sanitary') || features.some((f) => f.startsWith('electrical_sanitary:'))) {
+    businessType = 'electrical_sanitary';
+  } else if (features.includes('solar_inverter') || features.some((f) => f.startsWith('solar_inverter:'))) {
+    businessType = 'solar_inverter';
+  } else if (features.includes('restaurant') || features.some((f) => f.startsWith('restaurant:'))) {
     businessType = 'restaurant';
   } else if (features.includes('grocery') || features.some((f) => f.startsWith('grocery:'))) {
     businessType = 'grocery';
@@ -4049,7 +4081,10 @@ ipcMain.handle('pos:trade:getConfig', async (_event: IpcMainInvokeEvent, storeId
 
 ipcMain.handle('pos:trade:saveConfig', async (_event: IpcMainInvokeEvent, storeId: string | undefined, patch: any) => {
   const sid = resolveActiveStoreId(storeId);
-  const res = tradeRepo.saveTradeConfig(sid, patch);
+  // Business type is strictly controlled by the Licensing Authority and cannot be altered by the store
+  const safePatch = patch && typeof patch === 'object' ? { ...patch } : {};
+  delete safePatch.tradeSubvertical;
+  const res = tradeRepo.saveTradeConfig(sid, safePatch);
   syncWorker?.notifyOutboxAvailable();
   return { success: true, data: res };
 });
@@ -4079,6 +4114,110 @@ ipcMain.handle('pos:trade:stockOut', async (_event: IpcMainInvokeEvent, dto: any
 ipcMain.handle('pos:trade:listSerials', async (_event: IpcMainInvokeEvent, filters?: any) => {
   const sid = resolveActiveStoreId(filters?.storeId);
   return tradeRepo.listSerialRegistry({ ...(filters || {}), storeId: sid });
+});
+
+ipcMain.handle('pos:trade:lookupUnit', async (_event: IpcMainInvokeEvent, query: string, storeId?: string, opts?: any) => {
+  const sid = resolveActiveStoreId(storeId);
+  return tradeRepo.lookupUnitByBarcodeOrSerial(query, sid, opts || {});
+});
+
+ipcMain.handle('pos:trade:updateUnitStatus', async (_event: IpcMainInvokeEvent, dto: any) => {
+  try {
+    const sid = resolveActiveStoreId(dto?.storeId);
+    const res = tradeRepo.updateUnitStatus({ ...dto, storeId: sid });
+    syncWorker?.notifyOutboxAvailable();
+    return { success: true, data: res };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to update unit status.' };
+  }
+});
+
+ipcMain.handle('pos:trade:refundUnit', async (_event: IpcMainInvokeEvent, dto: any) => {
+  try {
+    const sid = resolveActiveStoreId(dto?.storeId);
+    const res = tradeRepo.processAdminUnitReturnAndRefund({ ...dto, storeId: sid });
+    syncWorker?.notifyOutboxAvailable();
+    return { success: true, data: res };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to process unit return/refund.' };
+  }
+});
+
+ipcMain.handle('pos:trade:createDraftSale', async (_event: IpcMainInvokeEvent, dto: any) => {
+  try {
+    const sid = resolveActiveStoreId(dto?.storeId);
+    const res = tradeRepo.createDraftSale({ ...dto, storeId: sid });
+    syncWorker?.notifyOutboxAvailable();
+    return { success: true, data: res };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to create draft sale.' };
+  }
+});
+
+ipcMain.handle('pos:trade:listDraftSales', async (_event: IpcMainInvokeEvent, filters?: any) => {
+  const sid = resolveActiveStoreId(filters?.storeId);
+  return tradeRepo.listDraftSales({ ...(filters || {}), storeId: sid });
+});
+
+ipcMain.handle('pos:trade:cancelDraftSale', async (_event: IpcMainInvokeEvent, draftId: string, storeId?: string) => {
+  try {
+    const sid = resolveActiveStoreId(storeId);
+    const res = tradeRepo.cancelDraftSale(draftId, sid);
+    syncWorker?.notifyOutboxAvailable();
+    return { success: true, data: res };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to cancel draft sale.' };
+  }
+});
+
+ipcMain.handle('pos:trade:finalizeDraftSale', async (_event: IpcMainInvokeEvent, dto: any) => {
+  try {
+    const sid = resolveActiveStoreId(dto?.storeId);
+    const ctx = getActiveLicenseContext();
+    await ensureAuthorityCertForStoreKey(sid);
+    const res = tradeRepo.finalizeDraftSaleAtCashier({
+      ...dto,
+      storeId: sid,
+      licenseKey: ctx.artifact?.payload?.license_key || ctx.licenseId,
+      authorityBaseUrl: getAuthorityUrl()
+    });
+    syncWorker?.notifyOutboxAvailable();
+    return { success: true, data: res };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to finalize draft sale.' };
+  }
+});
+
+ipcMain.handle('pos:trade:createRepairTicket', async (_event: IpcMainInvokeEvent, dto: any) => {
+  try {
+    const sid = resolveActiveStoreId(dto?.storeId);
+    const res = tradeRepo.createRepairTicket({ ...dto, storeId: sid });
+    syncWorker?.notifyOutboxAvailable();
+    return { success: true, data: res };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to create repair ticket.' };
+  }
+});
+
+ipcMain.handle('pos:trade:listRepairTickets', async (_event: IpcMainInvokeEvent, filters?: any) => {
+  const sid = resolveActiveStoreId(filters?.storeId);
+  return tradeRepo.listRepairTickets({ ...(filters || {}), storeId: sid });
+});
+
+ipcMain.handle('pos:trade:lookupRepair', async (_event: IpcMainInvokeEvent, code: string, storeId?: string, opts?: any) => {
+  const sid = resolveActiveStoreId(storeId);
+  return tradeRepo.lookupRepairByBarcode(code, sid, opts || {});
+});
+
+ipcMain.handle('pos:trade:updateRepairTicket', async (_event: IpcMainInvokeEvent, dto: any) => {
+  try {
+    const sid = resolveActiveStoreId(dto?.storeId);
+    const res = tradeRepo.updateRepairTicket({ ...dto, storeId: sid });
+    syncWorker?.notifyOutboxAvailable();
+    return { success: true, data: res };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to update repair ticket.' };
+  }
 });
 
 ipcMain.handle('pos:trade:createDocument', async (_event: IpcMainInvokeEvent, dto: any) => {

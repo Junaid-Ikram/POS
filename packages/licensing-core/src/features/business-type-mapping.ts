@@ -3,8 +3,42 @@ export type BusinessType =
   | 'grocery'
   | 'boutique'
   | 'pharmacy'
+  | 'computer_laptop'
+  | 'electronics_appliances'
+  | 'electrical_sanitary'
+  | 'solar_inverter'
   | 'trade_electronics'
   | 'general_retail';
+
+export const TRADE_INDEPENDENT_BUSINESS_TYPES: BusinessType[] = [
+  'computer_laptop',
+  'electronics_appliances',
+  'electrical_sanitary',
+  'solar_inverter'
+];
+
+export const SELECTABLE_BUSINESS_TYPES: BusinessType[] = [
+  'restaurant',
+  'grocery',
+  'boutique',
+  'pharmacy',
+  'computer_laptop',
+  'electronics_appliances',
+  'electrical_sanitary',
+  'solar_inverter',
+  'general_retail'
+];
+
+export function isTradeBusinessType(businessType?: string | null): boolean {
+  const norm = String(businessType || '').toLowerCase();
+  return (
+    norm === 'computer_laptop' ||
+    norm === 'electronics_appliances' ||
+    norm === 'electrical_sanitary' ||
+    norm === 'solar_inverter' ||
+    norm === 'trade_electronics'
+  );
+}
 
 export interface BusinessTypeDefinition {
   id: BusinessType;
@@ -88,12 +122,72 @@ export const BUSINESS_TYPE_DEFINITIONS: Record<BusinessType, BusinessTypeDefinit
       { id: 'pharmacy:controlled_substances', label: 'Controlled-medicine Alerts', description: 'Narcotics and Schedule B/C strict dispensing authorization logs' }
     ]
   },
+  computer_laptop: {
+    id: 'computer_laptop',
+    label: 'Computer & Laptop Shops',
+    subtitle: 'Display vs stock unit barcodes, manufacturer serials, double-sell lock, salesman/cashier counter & 3rd-party repairs.',
+    iconName: 'Laptop',
+    description: 'Dedicated for laptop, desktop, GPU, monitor, SSD/RAM, and IT hardware shops with per-unit barcode tracking, display floor control, salesman-to-cashier counter billing, and 3rd-party repair tickets.',
+    verticalFeatures: [
+      { id: 'computer_laptop:unit_barcode_display', label: 'Per-Unit Barcode, Serial & Display Floor Control', description: 'Unique unit barcode + manufacturer S/N, In Stock vs On Display gating, strict anti-double-sell lock & warranty lookup' },
+      { id: 'computer_laptop:repairs_rma', label: 'Customer & 3rd-Party Repair Tracking', description: 'Barcode-tagged repair tickets, issue description, 3rd-party vendor cost vs customer charge & pickup tracking' },
+      { id: 'trade_electronics:stock_inout_dispatch', label: 'Stock In (GRN) & Stock Out Challans', description: 'Separate Stock-In receiving with unit barcodes and Stock-Out / RMA dispatch challans' },
+      { id: 'trade_electronics:installments_emi', label: 'Cash or Installment (EMI) Contracts', description: 'Optional down payment, monthly schedules, and guarantor tracking' },
+      { id: 'trade_electronics:a4_paper_designer', label: 'A4 / A5 Paper Invoice Designer', description: 'Customizable full-page paper invoices with serials, warranty periods, logo & bank details' },
+      { id: 'trade_electronics:signed_antiforgery_invoice', label: 'Ed25519 Anti-Forgery Seal & Scanner Verifier', description: 'Cryptographically signed invoices verifiable via QR/barcode scan or code' }
+    ]
+  },
+  electronics_appliances: {
+    id: 'electronics_appliances',
+    label: 'Electronic & Home Appliances',
+    subtitle: 'ACs, LED TVs, fridges, showroom display tracking, EMI installments, defaulters & signed A4 invoices.',
+    iconName: 'Tv',
+    description: 'Built for home appliance showrooms and electronics dealers with serial/warranty tracking, salesman-cashier workflow, monthly EMI plans, WhatsApp reminders, and anti-forgery A4 invoices.',
+    verticalFeatures: [
+      { id: 'trade_electronics:stock_inout_dispatch', label: 'Godown Stock In & Stock Out Challans', description: 'Supplier GRN stock-in, showroom display allocation, and delivery challans' },
+      { id: 'trade_electronics:serial_warranty_registry', label: 'Unit Barcode, Serial & Brand Warranty Registry', description: 'Per-unit barcode + serial tracking with anti-double-sell lock and warranty verification' },
+      { id: 'trade_electronics:installments_emi', label: 'Flexible Installment (Qist / EMI) Contracts', description: 'Down payment, markup, monthly/custom schedules, and dual guarantor CNIC records' },
+      { id: 'trade_electronics:defaulters_whatsapp', label: 'Defaulters Watchlist & WhatsApp Web Reminders', description: 'Configurable grace period & escalation rules with 1-click WhatsApp reminders' },
+      { id: 'trade_electronics:a4_paper_designer', label: 'A4 / A5 Paper Invoice Studio', description: 'Full-page commercial invoices, quotations, logo/stamp, and bank IBAN blocks' },
+      { id: 'trade_electronics:signed_antiforgery_invoice', label: 'Ed25519 Anti-Forgery Seal & QR Verifier', description: 'Cryptographically signed hash-chained invoices verifiable via scanner' }
+    ]
+  },
+  electrical_sanitary: {
+    id: 'electrical_sanitary',
+    label: 'Electrical & Sanitary Supplies',
+    subtitle: 'Cables, breakers, PPRC/uPVC pipes, contractor site challans, material returns & signed A4 bills.',
+    iconName: 'Wrench',
+    description: 'Built for electrical stores, sanitary ware showrooms, and contractor supply houses with separate stock-in/out challans, site returns, khata/EMI billing, and anti-forgery paper invoices.',
+    verticalFeatures: [
+      { id: 'trade_electronics:stock_inout_dispatch', label: 'Godown Stock In & Contractor Site Challans', description: 'Separate Stock-In GRNs, contractor/project site dispatch challans, and unused material returns' },
+      { id: 'trade_electronics:serial_warranty_registry', label: 'Unit Barcode & Warranty Tracking', description: 'Barcode tracking for motors, pumps, breakers, geysers, and branded fittings' },
+      { id: 'trade_electronics:installments_emi', label: 'Cash, Credit Khata & Installment Billing', description: 'Flexible payment schedules for contractors and project clients' },
+      { id: 'trade_electronics:defaulters_whatsapp', label: 'Defaulters & WhatsApp Payment Reminders', description: 'Overdue tracking and 1-click WhatsApp Web payment reminders' },
+      { id: 'trade_electronics:a4_paper_designer', label: 'A4 / A5 Paper Invoice & BOQ Quotation Studio', description: 'Customizable full-page paper invoices, BOQ estimates, and delivery challans' },
+      { id: 'trade_electronics:signed_antiforgery_invoice', label: 'Ed25519 Anti-Forgery Seal & QR Verifier', description: 'Cryptographically signed paper bills immune to forgery' }
+    ]
+  },
+  solar_inverter: {
+    id: 'solar_inverter',
+    label: 'Solar Solutions & Inverters',
+    subtitle: 'PV panels, hybrid inverters, lithium/tubular batteries, BOQ quotations, 5–25 yr warranties & signed A4 invoices.',
+    iconName: 'Sun',
+    description: 'Engineered for solar EPC companies and inverter/battery dealers with per-unit barcode & serial tracking, multi-year warranties, BOQ quotations, installments, and anti-forgery signed invoices.',
+    verticalFeatures: [
+      { id: 'trade_electronics:stock_inout_dispatch', label: 'Godown Stock In & Project Site Dispatch', description: 'Panel/inverter GRN stock-in, EPC site delivery challans, and RMA warranty swaps' },
+      { id: 'trade_electronics:serial_warranty_registry', label: 'Panel & Inverter Serial / Warranty Registry', description: 'Per-unit barcode & serial tracking with 5–25 year warranty lookup and double-sell protection' },
+      { id: 'trade_electronics:installments_emi', label: 'Cash or Solar Financing (EMI) Contracts', description: 'Flexible installment schedules with down payment, markup, and guarantors' },
+      { id: 'trade_electronics:defaulters_whatsapp', label: 'Defaulters & WhatsApp Web Reminders', description: 'Automated overdue escalation and 1-click WhatsApp Web payment reminders' },
+      { id: 'trade_electronics:a4_paper_designer', label: 'A4 / A5 Paper Invoice & Solar BOQ Studio', description: 'Engineering-grade BOQ quotations, paper invoices, and site challans' },
+      { id: 'trade_electronics:signed_antiforgery_invoice', label: 'Ed25519 Anti-Forgery Seal & QR Verifier', description: 'Cryptographically signed invoices verifiable via QR/barcode scanner' }
+    ]
+  },
   trade_electronics: {
     id: 'trade_electronics',
-    label: 'Electronics, Solar, Computers & Sanitary',
-    subtitle: 'Inventory-first stock in/out, installments, WhatsApp reminders & anti-forgery signed A4 invoices.',
+    label: 'Legacy Electronic Store (Reassign Required)',
+    subtitle: 'Legacy combined type — reassign to Computer/Laptop, Appliances, Electrical/Sanitary, or Solar without data loss.',
     iconName: 'Cpu',
-    description: 'Built for electrical & sanitary suppliers, solar energy EPC/dealers, electronics & appliance showrooms, and computer/laptop shops.',
+    description: 'Legacy combined electronics & trade vertical kept for backward compatibility. Reassign to one of the 4 independent business types from the Licensing Authority.',
     verticalFeatures: [
       { id: 'trade_electronics:stock_inout_dispatch', label: 'Godown Stock In/Out & Site Dispatch', description: 'Supplier GRN stock-in, contractor/project site challans, site material returns, and RMA warranty swaps' },
       { id: 'trade_electronics:serial_warranty_registry', label: 'Serial / IMEI & Multi-Year Warranty Registry', description: 'Per-unit serial/IMEI lifecycle tracking for inverters, solar panels, laptops, GPUs, and appliances' },
@@ -152,8 +246,17 @@ export function resolveFeaturesForBusinessType(
     'sync:lan_mesh'
   ]);
 
-  // 2. Add macro vertical tag (e.g. 'restaurant', 'grocery')
+  // 2. Add macro vertical tag (e.g. 'restaurant', 'computer_laptop', 'solar_inverter')
   features.add(normType);
+
+  // All 4 independent trade business types share the commercial trade capability family
+  if (isTradeBusinessType(normType)) {
+    features.add('trade_electronics');
+    features.add('installment_emi');
+    features.add('whatsapp_reminders');
+    features.add('paper_invoice_designer');
+    features.add('signed_invoices_antiforgery');
+  }
 
   // 3. Add all 6 vertical-specific granular feature IDs
   for (const vf of def.verticalFeatures) {

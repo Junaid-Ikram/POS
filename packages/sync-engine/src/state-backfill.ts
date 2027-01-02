@@ -305,6 +305,16 @@ export function enqueueLocalStateBackfill(
               signedAt: isg.signed_at
             }, isg.signed_at);
           }
+
+          const draftSales = db.prepare('SELECT * FROM trade_draft_sales WHERE store_id = ?').all(sid) as any[];
+          for (const dr of draftSales) {
+            queueOnce(`seed_${licenseId}_tdrf_${dr.id}`, 'TRADE_DRAFT_SALE', dr.id, dr, dr.created_at);
+          }
+
+          const repairs = db.prepare('SELECT * FROM repair_tickets WHERE store_id = ?').all(sid) as any[];
+          for (const rt of repairs) {
+            queueOnce(`seed_${licenseId}_rpr_${rt.id}`, 'REPAIR_TICKET', rt.id, rt, rt.created_at);
+          }
         } catch {
           // Optional operational tables if running against minimal test schema
         }

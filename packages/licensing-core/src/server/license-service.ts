@@ -301,6 +301,7 @@ export class LicenseAuthorityService {
       customer_name: customer.name,
       business_id: storedRecord.businessId,
       business_name: business.name,
+      business_type: business.vertical,
       city: customer.city,
       plan: storedRecord.plan,
       billing_cycle: storedRecord.billingCycle,
@@ -408,6 +409,7 @@ export class LicenseAuthorityService {
       customer_name: customer.name,
       business_id: license.businessId,
       business_name: business.name,
+      business_type: business.vertical,
       city: customer.city,
       plan: license.plan,
       billing_cycle: license.billingCycle,
@@ -601,6 +603,7 @@ export class LicenseAuthorityService {
           customer_name: customer.name,
           business_id: license.businessId,
           business_name: business.name,
+          business_type: business.vertical,
           city: customer.city,
           plan: license.plan,
           billing_cycle: license.billingCycle,
@@ -901,11 +904,33 @@ export class LicenseAuthorityService {
     if (!existing) {
       throw new LicensingError(`Business outlet '${businessId}' not found.`, 'BUSINESS_NOT_FOUND');
     }
+    const prevVertical = existing.vertical;
     if (dto.name !== undefined) existing.name = dto.name.trim();
     if (dto.vertical !== undefined) existing.vertical = dto.vertical;
 
     this.businesses.set(businessId, existing);
     this.repository.saveBusiness(existing);
+
+    // Zero-data-loss business type reassignment: propagate new business type features to bound licenses
+    if (dto.vertical !== undefined && dto.vertical !== prevVertical) {
+      const now = new Date().toISOString();
+      const preservedAddonIds = ['fbr_integration', 'multi_branch', 'purchasing'];
+      for (const lic of this.licenses.values()) {
+        if (lic.businessId === businessId) {
+          const existingAddons = (lic.features || []).filter((f) => preservedAddonIds.includes(f));
+          lic.features = resolveFeaturesForBusinessType(existing.vertical as BusinessType, existingAddons);
+          lic.updatedAt = now;
+          this.licenses.set(lic.id, lic);
+          this.repository.saveLicense(lic);
+          this.logEvent(actor, 'BUSINESS_TYPE_REASSIGNED', lic.id, undefined, {
+            businessId,
+            previousVertical: prevVertical,
+            newVertical: existing.vertical
+          });
+        }
+      }
+    }
+
     this.logEvent(actor, 'BUSINESS_UPDATED', undefined, undefined, { businessId, name: existing.name, vertical: existing.vertical });
     return existing;
   }
@@ -967,7 +992,24 @@ export class LicenseAuthorityService {
     if (dto.features && dto.features.length > 0) {
       license.features = dto.features;
     } else if (dto.businessType) {
-      license.features = resolveFeaturesForBusinessType(dto.businessType, dto.optionalAddons || []);
+      const preservedAddonIds = ['fbr_integration', 'multi_branch', 'purchasing'];
+      const addons =
+        dto.optionalAddons !== undefined
+          ? dto.optionalAddons
+          : (license.features || []).filter((f) => preservedAddonIds.includes(f));
+      license.features = resolveFeaturesForBusinessType(dto.businessType, addons);
+      const boundBiz = this.businesses.get(license.businessId);
+      if (boundBiz && boundBiz.vertical !== dto.businessType) {
+        const prevVertical = boundBiz.vertical;
+        boundBiz.vertical = dto.businessType;
+        this.businesses.set(boundBiz.id, boundBiz);
+        this.repository.saveBusiness(boundBiz);
+        this.logEvent(actor, 'BUSINESS_TYPE_REASSIGNED', licenseId, undefined, {
+          businessId: boundBiz.id,
+          previousVertical: prevVertical,
+          newVertical: dto.businessType
+        });
+      }
     }
 
     license.updatedAt = new Date().toISOString();

@@ -34,6 +34,7 @@ export interface LicensePayload {
   customer_name?: string;
   business_id: string;
   business_name?: string;
+  business_type?: string;
   city?: string;
   plan: LicensePlan;
   billing_cycle?: BillingCycle;

@@ -658,6 +658,12 @@ export interface Sale {
   waiterId?: string;
   waiterName?: string;
   kotOrderId?: string;
+  salesmanId?: string;
+  salesmanName?: string;
+  cashierId?: string;
+  cashierName?: string;
+  draftSaleId?: string;
+  draftNumber?: string;
   items?: SaleItem[];
   payments?: SalePayment[];
   syncStatus: SyncStatus;

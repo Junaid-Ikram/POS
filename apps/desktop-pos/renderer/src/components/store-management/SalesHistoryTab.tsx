@@ -127,6 +127,8 @@ export const SalesHistoryTab: React.FC<SalesHistoryTabProps> = ({ user, storeId,
         customerPhone: full.customerPhone || fullContract?.customerPhone || undefined,
         customerCnic: fullContract?.customerCnic || undefined,
         customerAddress: fullContract?.customerAddress || undefined,
+        salesmanName: full.salesmanName || undefined,
+        cashierName: full.cashierName || full.userName || undefined,
         items: (full.items || []).map((it: any) => {
           const unitPriceCents = it.unitPriceCents ?? it.unit_price_cents ?? 0;
           const discountCents = it.discountCents ?? it.discount_cents ?? 0;
@@ -353,10 +355,11 @@ export const SalesHistoryTab: React.FC<SalesHistoryTabProps> = ({ user, storeId,
                         </span>
                       ) : null}
                     </div>
-                    {(s.waiterName || s.userName) && (
+                    {(s.waiterName || s.salesmanName || s.cashierName || s.userName) && (
                       <div style={{ fontSize: '10.5px', color: 'var(--text-muted)', marginTop: '2px' }}>
                         {s.waiterName ? `Waiter: ${s.waiterName} • ` : ''}
-                        {s.userName ? `Cashier: ${s.userName}` : ''}
+                        {s.salesmanName ? `Salesman: ${s.salesmanName} • ` : ''}
+                        {(s.cashierName || s.userName) ? `Cashier: ${s.cashierName || s.userName}` : ''}
                       </div>
                     )}
                   </td>
@@ -461,11 +464,16 @@ export const SalesHistoryTab: React.FC<SalesHistoryTabProps> = ({ user, storeId,
                   ) : null}
                 </div>
                 <div>
-                  <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>Date & Operator</div>
+                  <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>Date &amp; Operators</div>
                   <div style={{ fontWeight: 700 }}>{new Date(selectedSale.createdAt).toLocaleString()}</div>
-                  {selectedSale.userName && (
+                  {selectedSale.salesmanName && (
+                    <div style={{ fontSize: '11px', color: 'var(--accent-indigo)', fontWeight: 700, marginTop: '2px' }}>
+                      Salesman: {selectedSale.salesmanName}
+                    </div>
+                  )}
+                  {(selectedSale.cashierName || selectedSale.userName) && (
                     <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                      Cashier: {selectedSale.userName}
+                      Cashier: {selectedSale.cashierName || selectedSale.userName}
                     </div>
                   )}
                 </div>

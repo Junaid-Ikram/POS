@@ -489,7 +489,13 @@ export class SaleRepository {
         ...(dto.tableNumber ? { tableNumber: dto.tableNumber } : {}),
         ...(dto.waiterId ? { waiterId: dto.waiterId } : {}),
         ...(dto.waiterName ? { waiterName: dto.waiterName } : {}),
-        ...(dto.kotOrderId ? { kotOrderId: dto.kotOrderId } : {})
+        ...(dto.kotOrderId ? { kotOrderId: dto.kotOrderId } : {}),
+        ...(dto.salesmanId ? { salesmanId: dto.salesmanId } : {}),
+        ...(dto.salesmanName ? { salesmanName: dto.salesmanName } : {}),
+        ...(dto.cashierId ? { cashierId: dto.cashierId } : {}),
+        ...(dto.cashierName ? { cashierName: dto.cashierName } : {}),
+        ...(dto.draftSaleId ? { draftSaleId: dto.draftSaleId } : {}),
+        ...(dto.draftNumber ? { draftNumber: dto.draftNumber } : {})
       };
       const deliveryInfoJson = Object.keys(mergedDeliveryMeta).length > 0 ? JSON.stringify(mergedDeliveryMeta) : null;
       const chargesJson = JSON.stringify(cart.appliedCharges || []);
@@ -1284,6 +1290,12 @@ export class SaleRepository {
       waiterId: deliveryInfo?.waiterId || undefined,
       waiterName: deliveryInfo?.waiterName || undefined,
       kotOrderId: deliveryInfo?.kotOrderId || undefined,
+      salesmanId: deliveryInfo?.salesmanId || undefined,
+      salesmanName: deliveryInfo?.salesmanName || undefined,
+      cashierId: deliveryInfo?.cashierId || undefined,
+      cashierName: deliveryInfo?.cashierName || undefined,
+      draftSaleId: deliveryInfo?.draftSaleId || undefined,
+      draftNumber: deliveryInfo?.draftNumber || undefined,
       syncStatus: row.sync_status,
       createdAt: row.created_at,
       updatedAt: row.updated_at

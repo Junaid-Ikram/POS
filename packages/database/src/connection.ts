@@ -780,6 +780,87 @@ export class DatabaseManager {
           CREATE INDEX IF NOT EXISTS idx_invoice_signatures_inv ON invoice_signatures(invoice_number);
           CREATE INDEX IF NOT EXISTS idx_invoice_signatures_seal ON invoice_signatures(seal_code);
         `
+      },
+      {
+        version: 7,
+        name: 'trade_unit_tracking_drafts_repairs',
+        upSql: `
+          ALTER TABLE product_serials ADD COLUMN unit_code TEXT;
+          ALTER TABLE product_serials ADD COLUMN unit_barcode TEXT;
+          ALTER TABLE product_serials ADD COLUMN imported_at TEXT;
+          ALTER TABLE product_serials ADD COLUMN sold_at TEXT;
+          ALTER TABLE product_serials ADD COLUMN sold_by_salesman_id TEXT;
+          ALTER TABLE product_serials ADD COLUMN sold_by_salesman_name TEXT;
+          ALTER TABLE product_serials ADD COLUMN sold_by_cashier_id TEXT;
+          ALTER TABLE product_serials ADD COLUMN sold_by_cashier_name TEXT;
+          ALTER TABLE product_serials ADD COLUMN returned_at TEXT;
+          ALTER TABLE product_serials ADD COLUMN return_reason TEXT;
+          ALTER TABLE product_serials ADD COLUMN return_disposition TEXT;
+          CREATE UNIQUE INDEX IF NOT EXISTS idx_product_serials_unit_barcode ON product_serials(store_id, unit_barcode) WHERE unit_barcode IS NOT NULL;
+          CREATE INDEX IF NOT EXISTS idx_product_serials_unit_code ON product_serials(store_id, unit_code);
+
+          CREATE TABLE IF NOT EXISTS trade_draft_sales (
+              id TEXT PRIMARY KEY,
+              draft_number TEXT NOT NULL UNIQUE,
+              store_id TEXT NOT NULL,
+              salesman_id TEXT NOT NULL,
+              salesman_name TEXT NOT NULL,
+              customer_id TEXT,
+              customer_name TEXT NOT NULL DEFAULT 'Walk-in Customer',
+              customer_phone TEXT,
+              customer_cnic TEXT,
+              customer_address TEXT,
+              items_json TEXT NOT NULL DEFAULT '[]',
+              subtotal_cents INTEGER NOT NULL DEFAULT 0,
+              discount_cents INTEGER NOT NULL DEFAULT 0,
+              tax_cents INTEGER NOT NULL DEFAULT 0,
+              total_cents INTEGER NOT NULL DEFAULT 0,
+              payment_preference TEXT NOT NULL DEFAULT 'FULL_PAYMENT',
+              installment_draft_json TEXT,
+              notes TEXT,
+              status TEXT NOT NULL DEFAULT 'PENDING_CASHIER', -- PENDING_CASHIER, COMPLETED, CANCELLED
+              final_sale_id TEXT,
+              final_invoice_number TEXT,
+              cashier_id TEXT,
+              cashier_name TEXT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              completed_at TEXT
+          );
+          CREATE INDEX IF NOT EXISTS idx_trade_draft_sales_store ON trade_draft_sales(store_id, status, created_at);
+
+          CREATE TABLE IF NOT EXISTS repair_tickets (
+              id TEXT PRIMARY KEY,
+              ticket_number TEXT NOT NULL UNIQUE,
+              repair_barcode TEXT NOT NULL UNIQUE,
+              store_id TEXT NOT NULL,
+              customer_id TEXT,
+              customer_name TEXT NOT NULL,
+              customer_phone TEXT NOT NULL DEFAULT '',
+              device_name TEXT NOT NULL,
+              manufacturer_serial TEXT,
+              issue_description TEXT NOT NULL,
+              quantity INTEGER NOT NULL DEFAULT 1,
+              third_party_vendor TEXT,
+              third_party_phone TEXT,
+              status TEXT NOT NULL DEFAULT 'RECEIVED_FROM_CUSTOMER', -- RECEIVED_FROM_CUSTOMER, SENT_TO_THIRD_PARTY, REPAIRED_READY, DELIVERED_TO_CUSTOMER, UNREPAIRABLE_RETURNED
+              third_party_cost_cents INTEGER NOT NULL DEFAULT 0,
+              customer_charge_cents INTEGER NOT NULL DEFAULT 0,
+              advance_paid_cents INTEGER NOT NULL DEFAULT 0,
+              customer_paid_cents INTEGER NOT NULL DEFAULT 0,
+              customer_received INTEGER NOT NULL DEFAULT 0,
+              sent_at TEXT,
+              returned_from_vendor_at TEXT,
+              delivered_at TEXT,
+              notes TEXT,
+              created_by_user_id TEXT,
+              created_by_name TEXT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_repair_tickets_store ON repair_tickets(store_id, status, created_at);
+          CREATE INDEX IF NOT EXISTS idx_repair_tickets_barcode ON repair_tickets(repair_barcode);
+        `
       }
     ]);
   }

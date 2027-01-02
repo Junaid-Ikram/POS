@@ -532,7 +532,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
               </div>
 
               <div className="form-group" style={{ marginBottom: '16px' }}>
-                <label className="form-label">Business Vertical</label>
+                <label className="form-label">Business Type</label>
                 <select
                   className="form-select"
                   value={newBizVertical}
@@ -542,7 +542,10 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                   <option value="restaurant">Restaurant & Cafe</option>
                   <option value="pharmacy">Pharmacy & Medical</option>
                   <option value="boutique">Boutique & Apparel</option>
-                  <option value="trade_electronics">Electronics, Solar, Computers & Sanitary</option>
+                  <option value="computer_laptop">Computer & Laptop Shops</option>
+                  <option value="electronics_appliances">Electronic & Home Appliances</option>
+                  <option value="electrical_sanitary">Electrical & Sanitary Supplies</option>
+                  <option value="solar_inverter">Solar Solutions & Inverters</option>
                   <option value="general_retail">General Retail</option>
                 </select>
               </div>
@@ -622,15 +625,23 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                 <input type="text" className="form-input" value={editingBiz.name} onChange={(e) => setEditingBiz({ ...editingBiz, name: e.target.value })} required />
               </div>
               <div className="form-group" style={{ marginBottom: '16px' }}>
-                <label className="form-label">Business Vertical</label>
+                <label className="form-label">Business Type (Authoritative — Zero Data Loss)</label>
                 <select className="form-select" value={editingBiz.vertical || 'grocery'} onChange={(e) => setEditingBiz({ ...editingBiz, vertical: e.target.value })}>
                   <option value="grocery">Grocery & Supermarket</option>
                   <option value="restaurant">Restaurant & Cafe</option>
                   <option value="pharmacy">Pharmacy & Medical</option>
                   <option value="boutique">Boutique & Apparel</option>
-                  <option value="trade_electronics">Electronics, Solar, Computers & Sanitary</option>
+                  <option value="computer_laptop">Computer & Laptop Shops</option>
+                  <option value="electronics_appliances">Electronic & Home Appliances</option>
+                  <option value="electrical_sanitary">Electrical & Sanitary Supplies</option>
+                  <option value="solar_inverter">Solar Solutions & Inverters</option>
                   <option value="general_retail">General Retail</option>
                 </select>
+                {editingBiz.vertical === 'trade_electronics' && (
+                  <div style={{ marginTop: '6px', fontSize: '11px', color: '#f59e0b' }}>
+                    Legacy "Electronic Store" detected. Select one of the 4 independent business types above to migrate cleanly without data loss.
+                  </div>
+                )}
               </div>
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
                 <button type="button" className="btn btn-secondary" onClick={() => setEditingBiz(null)}>Cancel</button>

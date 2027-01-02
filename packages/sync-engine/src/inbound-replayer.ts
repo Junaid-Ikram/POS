@@ -161,6 +161,12 @@ export class InboundReplayer {
         case 'INVOICE_SIGNING_PUBKEY':
           this.replayInvoiceSigningPubkey(envelope);
           break;
+        case 'TRADE_DRAFT_SALE':
+          this.replayTradeDraftSale(envelope);
+          break;
+        case 'REPAIR_TICKET':
+          this.replayRepairTicket(envelope);
+          break;
         default:
           break;
       }
@@ -1261,14 +1267,20 @@ export class InboundReplayer {
     const rawDeliv = typeof sale.delivery_info_json === 'string'
       ? (() => { try { return JSON.parse(sale.delivery_info_json); } catch { return null; } })()
       : (sale.deliveryInfo || null);
-    const mergedDeliv = (rawDeliv || sale.tableId || sale.tableNumber || sale.waiterId || sale.waiterName || sale.kotOrderId)
+    const mergedDeliv = (rawDeliv || sale.tableId || sale.tableNumber || sale.waiterId || sale.waiterName || sale.kotOrderId || sale.salesmanId || sale.salesmanName || sale.cashierId || sale.cashierName || sale.draftSaleId || sale.draftNumber)
       ? JSON.stringify({
           ...(rawDeliv && typeof rawDeliv === 'object' ? rawDeliv : {}),
           ...(sale.tableId ? { tableId: sale.tableId } : {}),
           ...(sale.tableNumber ? { tableNumber: sale.tableNumber } : {}),
           ...(sale.waiterId ? { waiterId: sale.waiterId } : {}),
           ...(sale.waiterName ? { waiterName: sale.waiterName } : {}),
-          ...(sale.kotOrderId ? { kotOrderId: sale.kotOrderId } : {})
+          ...(sale.kotOrderId ? { kotOrderId: sale.kotOrderId } : {}),
+          ...(sale.salesmanId ? { salesmanId: sale.salesmanId } : {}),
+          ...(sale.salesmanName ? { salesmanName: sale.salesmanName } : {}),
+          ...(sale.cashierId ? { cashierId: sale.cashierId } : {}),
+          ...(sale.cashierName ? { cashierName: sale.cashierName } : {}),
+          ...(sale.draftSaleId ? { draftSaleId: sale.draftSaleId } : {}),
+          ...(sale.draftNumber ? { draftNumber: sale.draftNumber } : {})
         })
       : null;
 
@@ -2225,16 +2237,29 @@ export class InboundReplayer {
 
     this.db.prepare(`
       INSERT INTO product_serials (
-        id, store_id, product_id, variant_id, serial_number, status, purchase_ref, supplier_name,
-        unit_cost_cents, sale_id, challan_id, customer_id, customer_name, warranty_days,
-        warranty_expires_at, notes, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        id, store_id, product_id, variant_id, serial_number, unit_code, unit_barcode, status,
+        purchase_ref, supplier_name, unit_cost_cents, imported_at, sale_id, challan_id,
+        customer_id, customer_name, sold_at, sold_by_salesman_id, sold_by_salesman_name,
+        sold_by_cashier_id, sold_by_cashier_name, returned_at, return_reason, return_disposition,
+        warranty_days, warranty_expires_at, notes, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(store_id, serial_number) DO UPDATE SET
+        unit_code = COALESCE(excluded.unit_code, product_serials.unit_code),
+        unit_barcode = COALESCE(excluded.unit_barcode, product_serials.unit_barcode),
         status = excluded.status,
+        imported_at = COALESCE(excluded.imported_at, product_serials.imported_at),
         sale_id = COALESCE(excluded.sale_id, product_serials.sale_id),
         challan_id = COALESCE(excluded.challan_id, product_serials.challan_id),
         customer_id = COALESCE(excluded.customer_id, product_serials.customer_id),
         customer_name = COALESCE(excluded.customer_name, product_serials.customer_name),
+        sold_at = COALESCE(excluded.sold_at, product_serials.sold_at),
+        sold_by_salesman_id = COALESCE(excluded.sold_by_salesman_id, product_serials.sold_by_salesman_id),
+        sold_by_salesman_name = COALESCE(excluded.sold_by_salesman_name, product_serials.sold_by_salesman_name),
+        sold_by_cashier_id = COALESCE(excluded.sold_by_cashier_id, product_serials.sold_by_cashier_id),
+        sold_by_cashier_name = COALESCE(excluded.sold_by_cashier_name, product_serials.sold_by_cashier_name),
+        returned_at = COALESCE(excluded.returned_at, product_serials.returned_at),
+        return_reason = COALESCE(excluded.return_reason, product_serials.return_reason),
+        return_disposition = COALESCE(excluded.return_disposition, product_serials.return_disposition),
         warranty_days = excluded.warranty_days,
         warranty_expires_at = COALESCE(excluded.warranty_expires_at, product_serials.warranty_expires_at),
         notes = COALESCE(excluded.notes, product_serials.notes),
@@ -2245,14 +2270,25 @@ export class InboundReplayer {
       productId,
       sr.variantId ?? sr.variant_id ?? null,
       serialNumber,
+      sr.unitCode ?? sr.unit_code ?? null,
+      sr.unitBarcode ?? sr.unit_barcode ?? null,
       sr.status || 'IN_STOCK',
       sr.purchaseRef ?? sr.purchase_ref ?? null,
       sr.supplierName ?? sr.supplier_name ?? null,
       sr.unitCostCents ?? sr.unit_cost_cents ?? 0,
+      sr.importedAt ?? sr.imported_at ?? sr.createdAt ?? sr.created_at ?? now,
       sr.saleId ?? sr.sale_id ?? null,
       sr.challanId ?? sr.challan_id ?? null,
       sr.customerId ?? sr.customer_id ?? null,
       sr.customerName ?? sr.customer_name ?? null,
+      sr.soldAt ?? sr.sold_at ?? null,
+      sr.soldBySalesmanId ?? sr.sold_by_salesman_id ?? null,
+      sr.soldBySalesmanName ?? sr.sold_by_salesman_name ?? null,
+      sr.soldByCashierId ?? sr.sold_by_cashier_id ?? null,
+      sr.soldByCashierName ?? sr.sold_by_cashier_name ?? null,
+      sr.returnedAt ?? sr.returned_at ?? null,
+      sr.returnReason ?? sr.return_reason ?? null,
+      sr.returnDisposition ?? sr.return_disposition ?? null,
       sr.warrantyDays ?? sr.warranty_days ?? 0,
       sr.warrantyExpiresAt ?? sr.warranty_expires_at ?? null,
       sr.notes ?? null,
@@ -2566,6 +2602,132 @@ export class InboundReplayer {
       pubB64,
       pk.authorityCertBase64Url || pk.authority_cert_b64url || null,
       pk.createdAt || pk.created_at || now
+    );
+  }
+
+  private replayTradeDraftSale(envelope: SyncEnvelope): void {
+    const dr = this.parsePayload(envelope);
+    const id = dr?.id || envelope.entityId;
+    if (!dr || !id) return;
+    const now = new Date().toISOString();
+    const storeId = dr.storeId || dr.store_id || envelope.originStoreId || 'store_default';
+    const itemsJson = typeof dr.items_json === 'string' ? dr.items_json : JSON.stringify(dr.items || []);
+    const instJson =
+      typeof dr.installment_draft_json === 'string'
+        ? dr.installment_draft_json
+        : dr.installmentDraft
+          ? JSON.stringify(dr.installmentDraft)
+          : null;
+
+    this.db.prepare(`
+      INSERT INTO trade_draft_sales (
+        id, draft_number, store_id, salesman_id, salesman_name, customer_id, customer_name,
+        customer_phone, customer_cnic, customer_address, items_json, subtotal_cents, discount_cents,
+        tax_cents, total_cents, payment_preference, installment_draft_json, notes, status,
+        final_sale_id, final_invoice_number, cashier_id, cashier_name, created_at, updated_at, completed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        items_json = excluded.items_json,
+        subtotal_cents = excluded.subtotal_cents,
+        discount_cents = excluded.discount_cents,
+        tax_cents = excluded.tax_cents,
+        total_cents = excluded.total_cents,
+        status = excluded.status,
+        final_sale_id = COALESCE(excluded.final_sale_id, trade_draft_sales.final_sale_id),
+        final_invoice_number = COALESCE(excluded.final_invoice_number, trade_draft_sales.final_invoice_number),
+        cashier_id = COALESCE(excluded.cashier_id, trade_draft_sales.cashier_id),
+        cashier_name = COALESCE(excluded.cashier_name, trade_draft_sales.cashier_name),
+        completed_at = COALESCE(excluded.completed_at, trade_draft_sales.completed_at),
+        updated_at = excluded.updated_at
+    `).run(
+      id,
+      dr.draftNumber || dr.draft_number || `DRF-${id.slice(-6)}`,
+      storeId,
+      dr.salesmanId || dr.salesman_id || 'usr_sales',
+      dr.salesmanName || dr.salesman_name || 'Salesman',
+      dr.customerId ?? dr.customer_id ?? null,
+      dr.customerName || dr.customer_name || 'Walk-in Customer',
+      dr.customerPhone ?? dr.customer_phone ?? null,
+      dr.customerCnic ?? dr.customer_cnic ?? null,
+      dr.customerAddress ?? dr.customer_address ?? null,
+      itemsJson,
+      dr.subtotalCents ?? dr.subtotal_cents ?? 0,
+      dr.discountCents ?? dr.discount_cents ?? 0,
+      dr.taxCents ?? dr.tax_cents ?? 0,
+      dr.totalCents ?? dr.total_cents ?? 0,
+      dr.paymentPreference || dr.payment_preference || 'FULL_PAYMENT',
+      instJson,
+      dr.notes ?? null,
+      dr.status || 'PENDING_CASHIER',
+      dr.finalSaleId ?? dr.final_sale_id ?? null,
+      dr.finalInvoiceNumber ?? dr.final_invoice_number ?? null,
+      dr.cashierId ?? dr.cashier_id ?? null,
+      dr.cashierName ?? dr.cashier_name ?? null,
+      dr.createdAt || dr.created_at || now,
+      dr.updatedAt || dr.updated_at || now,
+      dr.completedAt ?? dr.completed_at ?? null
+    );
+  }
+
+  private replayRepairTicket(envelope: SyncEnvelope): void {
+    const rt = this.parsePayload(envelope);
+    const id = rt?.id || envelope.entityId;
+    if (!rt || !id) return;
+    const now = new Date().toISOString();
+    const storeId = rt.storeId || rt.store_id || envelope.originStoreId || 'store_default';
+
+    this.db.prepare(`
+      INSERT INTO repair_tickets (
+        id, ticket_number, repair_barcode, store_id, customer_id, customer_name, customer_phone,
+        device_name, manufacturer_serial, issue_description, quantity, third_party_vendor, third_party_phone,
+        status, third_party_cost_cents, customer_charge_cents, advance_paid_cents, customer_paid_cents,
+        customer_received, sent_at, returned_from_vendor_at, delivered_at, notes,
+        created_by_user_id, created_by_name, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        issue_description = excluded.issue_description,
+        quantity = excluded.quantity,
+        third_party_vendor = excluded.third_party_vendor,
+        third_party_phone = excluded.third_party_phone,
+        status = excluded.status,
+        third_party_cost_cents = excluded.third_party_cost_cents,
+        customer_charge_cents = excluded.customer_charge_cents,
+        advance_paid_cents = excluded.advance_paid_cents,
+        customer_paid_cents = excluded.customer_paid_cents,
+        customer_received = excluded.customer_received,
+        sent_at = COALESCE(excluded.sent_at, repair_tickets.sent_at),
+        returned_from_vendor_at = COALESCE(excluded.returned_from_vendor_at, repair_tickets.returned_from_vendor_at),
+        delivered_at = COALESCE(excluded.delivered_at, repair_tickets.delivered_at),
+        notes = excluded.notes,
+        updated_at = excluded.updated_at
+    `).run(
+      id,
+      rt.ticketNumber || rt.ticket_number || `RPR-${id.slice(-6)}`,
+      rt.repairBarcode || rt.repair_barcode || `28${id.replace(/\D/g, '').padEnd(11, '0').slice(0, 11)}`,
+      storeId,
+      rt.customerId ?? rt.customer_id ?? null,
+      rt.customerName || rt.customer_name || 'Customer',
+      rt.customerPhone ?? rt.customer_phone ?? '',
+      rt.deviceName || rt.device_name || 'Device',
+      rt.manufacturerSerial ?? rt.manufacturer_serial ?? null,
+      rt.issueDescription || rt.issue_description || 'Repair',
+      rt.quantity ?? 1,
+      rt.thirdPartyVendor ?? rt.third_party_vendor ?? null,
+      rt.thirdPartyPhone ?? rt.third_party_phone ?? null,
+      rt.status || 'RECEIVED_FROM_CUSTOMER',
+      rt.thirdPartyCostCents ?? rt.third_party_cost_cents ?? 0,
+      rt.customerChargeCents ?? rt.customer_charge_cents ?? 0,
+      rt.advancePaidCents ?? rt.advance_paid_cents ?? 0,
+      rt.customerPaidCents ?? rt.customer_paid_cents ?? 0,
+      rt.customerReceived || rt.customer_received ? 1 : 0,
+      rt.sentAt ?? rt.sent_at ?? null,
+      rt.returnedFromVendorAt ?? rt.returned_from_vendor_at ?? null,
+      rt.deliveredAt ?? rt.delivered_at ?? null,
+      rt.notes ?? null,
+      rt.createdByUserId ?? rt.created_by_user_id ?? null,
+      rt.createdByName ?? rt.created_by_name ?? 'Staff',
+      rt.createdAt || rt.created_at || now,
+      rt.updatedAt || rt.updated_at || now
     );
   }
 }
