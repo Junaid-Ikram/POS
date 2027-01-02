@@ -4259,6 +4259,15 @@ ipcMain.handle('pos:trade:refundVerifiedInvoice', async (_event: IpcMainInvokeEv
   }
 });
 
+ipcMain.handle('pos:trade:verifyDeviceOnSale', async (_event: IpcMainInvokeEvent, dto: { saleId: string; scannedCode: string; storeId?: string }) => {
+  const sid = resolveActiveStoreId(dto?.storeId);
+  return tradeRepo.verifyPhysicalDeviceAgainstSale({
+    saleId: dto?.saleId,
+    scannedCode: dto?.scannedCode,
+    storeId: sid
+  });
+});
+
 ipcMain.handle('pos:trade:createDraftSale', async (_event: IpcMainInvokeEvent, dto: any) => {
   try {
     const sid = resolveActiveStoreId(dto?.storeId);

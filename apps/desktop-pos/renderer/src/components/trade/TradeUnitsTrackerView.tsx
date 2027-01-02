@@ -21,7 +21,7 @@ import { POSBridge } from '../../api/pos-bridge.ts';
 import { EntitlementService } from '../../services/entitlement.ts';
 import { useBarcodeScannerGun } from '../../hooks/useBarcodeScannerGun.ts';
 import { Money } from '../../../../../../packages/domain/src/money.ts';
-import { renderBarcodeSvgMarkup } from '../../../../../../packages/domain/src/barcode-svg.ts';
+import { WarrantyStickerPrintModal, type WarrantyStickerUnitItem } from './WarrantyStickerPrintModal.tsx';
 
 interface TradeUnitsTrackerViewProps {
   user?: any;
@@ -94,6 +94,10 @@ export const TradeUnitsTrackerView: React.FC<TradeUnitsTrackerViewProps> = ({
   const [inspectedUnit, setInspectedUnit] = useState<any | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [selectedUnitIds, setSelectedUnitIds] = useState<string[]>([]);
+  const [stickerModalUnits, setStickerModalUnits] = useState<WarrantyStickerUnitItem[]>([]);
+  const [storeNameForStickers, setStoreNameForStickers] = useState('Authorized Computer & Electronics Store');
+  const [storePhoneForStickers, setStorePhoneForStickers] = useState('');
 
   // Admin-only Refund & Return Modal
   const [refundTarget, setRefundTarget] = useState<any | null>(null);
@@ -127,7 +131,11 @@ export const TradeUnitsTrackerView: React.FC<TradeUnitsTrackerViewProps> = ({
 
   useEffect(() => {
     loadUnits();
-  }, [loadUnits]);
+    POSBridge.trade.getConfig(activeStoreId).then((cfg) => {
+      if (cfg?.storeName) setStoreNameForStickers(cfg.storeName);
+      if (cfg?.storePhone) setStorePhoneForStickers(cfg.storePhone);
+    }).catch(() => {});
+  }, [loadUnits, activeStoreId]);
 
   const handleScanLookup = useCallback(
     async (rawCode: string) => {
@@ -153,7 +161,7 @@ export const TradeUnitsTrackerView: React.FC<TradeUnitsTrackerViewProps> = ({
 
   // Global handheld scanner gun listener (works without clicking the input)
   useBarcodeScannerGun({
-    enabled: !refundTarget,
+    enabled: !refundTarget && stickerModalUnits.length === 0,
     onScan: (code) => {
       handleScanLookup(code);
     }
@@ -212,28 +220,29 @@ export const TradeUnitsTrackerView: React.FC<TradeUnitsTrackerViewProps> = ({
     }
   };
 
-  const handlePrintUnitSticker = async (unit: any) => {
-    const code = unit.unitBarcode || unit.unitCode || unit.serialNumber;
-    const svg = renderBarcodeSvgMarkup(code, { height: 48, fontSize: 10 });
-    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"/><style>
-      @page { size: 58mm 38mm; margin: 2mm; }
-      body { margin: 0; font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; }
-      .tag { border: 1px solid #cbd5e1; border-radius: 4px; padding: 4px 6px; text-align: center; }
-      .name { font-size: 9.5px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .meta { font-size: 8px; color: #334155; font-family: Consolas, monospace; margin-top: 2px; }
-      .price { font-size: 10px; font-weight: 900; margin-top: 2px; }
-    </style></head><body>
-      <div class="tag">
-        <div class="name">${escHtml(unit.productName || 'Hardware Unit')}</div>
-        <div class="meta">${escHtml(unit.unitCode || '')} • S/N: ${escHtml(unit.serialNumber || '')}</div>
-        <div style="margin-top:2px;">${svg}</div>
-        <div class="price">${escHtml(Money.formatPKR(unit.sellingPriceCents || 0))}</div>
-      </div>
-    </body></html>`;
-    const res = await POSBridge.trade.printA4Html({ html });
-    if (!res?.success && res?.error) {
-      showBanner('error', res.error);
-    }
+  const toStickerUnit = (u: any): WarrantyStickerUnitItem => ({
+    unitId: u.id,
+    productName: u.productName || 'Hardware Unit',
+    unitCode: u.unitCode || null,
+    unitBarcode: u.unitBarcode || null,
+    serialNumber: u.serialNumber || null,
+    invoiceNumber: u.saleInvoiceNumber || null,
+    warrantyDays: Number(u.warrantyDays || 0),
+    warrantyExpiresAt: u.warrantyExpiresAt || null,
+    soldAt: u.soldAt || null
+  });
+
+  const handlePrintUnitSticker = (unit: any) => {
+    setStickerModalUnits([toStickerUnit(unit)]);
+  };
+
+  const handleBatchPrintSelectedStickers = () => {
+    const chosen =
+      selectedUnitIds.length > 0
+        ? units.filter((u) => selectedUnitIds.includes(u.id))
+        : units;
+    if (chosen.length === 0) return;
+    setStickerModalUnits(chosen.map(toStickerUnit));
   };
 
   const onDisplayCount = units.filter((u) => u.status === 'ON_DISPLAY').length;
@@ -256,9 +265,23 @@ export const TradeUnitsTrackerView: React.FC<TradeUnitsTrackerViewProps> = ({
               : 'Manage On-Display vs In-Stock backroom units, scan barcodes for full lifecycle & warranty, and process Admin-only returns.'}
           </p>
         </div>
-        <button type="button" className="btn-secondary" onClick={loadUnits} disabled={isLoading}>
-          <RefreshCw size={14} /> Refresh
-        </button>
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+          {units.length > 0 && (
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={handleBatchPrintSelectedStickers}
+            >
+              <Printer size={14} />{' '}
+              {selectedUnitIds.length > 0
+                ? `Print Selected Warranty Stickers (${selectedUnitIds.length})`
+                : `Bulk Print Warranty Stickers (${units.length})`}
+            </button>
+          )}
+          <button type="button" className="btn-secondary" onClick={loadUnits} disabled={isLoading}>
+            <RefreshCw size={14} /> Refresh
+          </button>
+        </div>
       </div>
 
       {notice && (
@@ -607,6 +630,15 @@ export const TradeUnitsTrackerView: React.FC<TradeUnitsTrackerViewProps> = ({
           <table className="data-table">
             <thead>
               <tr>
+                <th style={{ width: '36px', textAlign: 'center' }}>
+                  <input
+                    type="checkbox"
+                    checked={units.length > 0 && selectedUnitIds.length === units.length}
+                    onChange={(e) =>
+                      setSelectedUnitIds(e.target.checked ? units.map((u) => u.id) : [])
+                    }
+                  />
+                </th>
                 <th>Unit Code / Barcode</th>
                 <th>Product &amp; Mfr S/N</th>
                 <th>Status</th>
@@ -619,7 +651,7 @@ export const TradeUnitsTrackerView: React.FC<TradeUnitsTrackerViewProps> = ({
             <tbody>
               {units.length === 0 ? (
                 <tr>
-                  <td colSpan={7} style={{ textAlign: 'center', padding: '36px 16px', color: 'var(--text-muted)' }}>
+                  <td colSpan={8} style={{ textAlign: 'center', padding: '36px 16px', color: 'var(--text-muted)' }}>
                     {isSalesmanOnly
                       ? 'No On-Display units available right now. Ask Admin/Storekeeper to mark stocked items as On Display.'
                       : 'No serialized units found. Add stock via Stock In (GRN) to generate unique unit codes and barcodes.'}
@@ -628,8 +660,20 @@ export const TradeUnitsTrackerView: React.FC<TradeUnitsTrackerViewProps> = ({
               ) : (
                 units.map((u) => {
                   const st = STATUS_META[u.status] || STATUS_META.IN_STOCK;
+                  const isChecked = selectedUnitIds.includes(u.id);
                   return (
                     <tr key={u.id}>
+                      <td style={{ textAlign: 'center' }}>
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={(e) =>
+                            setSelectedUnitIds((prev) =>
+                              e.target.checked ? [...prev, u.id] : prev.filter((id) => id !== u.id)
+                            )
+                          }
+                        />
+                      </td>
                       <td className="mono" style={{ fontSize: '11.5px' }}>
                         <div style={{ fontWeight: 800, color: 'var(--text-primary)' }}>{u.unitCode || '—'}</div>
                         <div style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>{u.unitBarcode || '—'}</div>
@@ -818,6 +862,13 @@ export const TradeUnitsTrackerView: React.FC<TradeUnitsTrackerViewProps> = ({
           </div>
         </div>
       )}
+      <WarrantyStickerPrintModal
+        isOpen={stickerModalUnits.length > 0}
+        onClose={() => setStickerModalUnits([])}
+        storeName={storeNameForStickers}
+        storePhone={storePhoneForStickers}
+        units={stickerModalUnits}
+      />
     </div>
   );
 };

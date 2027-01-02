@@ -3386,6 +3386,11 @@ export const POSBridge = {
       if (win.billmateAPI?.trade?.refundVerifiedInvoice) return win.billmateAPI.trade.refundVerifiedInvoice(dto);
       return { success: false, error: 'Desktop IPC required' };
     },
+    verifyDeviceOnSale: async (dto: { saleId: string; scannedCode: string; storeId?: string }) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.verifyDeviceOnSale) return win.billmateAPI.trade.verifyDeviceOnSale(dto);
+      return { matched: false, verdict: 'UNKNOWN_STICKER_OR_SERIAL', message: 'Desktop IPC required' };
+    },
     createDraftSale: async (dto: any) => {
       const win = window as any;
       if (win.billmateAPI?.trade?.createDraftSale) return win.billmateAPI.trade.createDraftSale(dto);

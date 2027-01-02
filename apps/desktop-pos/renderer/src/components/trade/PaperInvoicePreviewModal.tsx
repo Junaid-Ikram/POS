@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { Printer, X, ShieldCheck, CheckCircle2, MessageSquare } from 'lucide-react';
+import { Printer, X, ShieldCheck, CheckCircle2, MessageSquare, Barcode } from 'lucide-react';
 import { POSBridge } from '../../api/pos-bridge.ts';
 import { Money } from '../../../../../../packages/domain/src/money.ts';
 import { renderBarcodeSvgMarkup } from '../../../../../../packages/domain/src/barcode-svg.ts';
 import type { PaperInvoiceTemplateConfig } from '../../../../../../packages/shared-types/src/index.ts';
+import { WarrantyStickerPrintModal, type WarrantyStickerUnitItem } from './WarrantyStickerPrintModal.tsx';
 
 export interface PrintableCommercialDocData {
   docTitle: string; // e.g. 'COMMERCIAL INVOICE', 'INSTALLMENT SALE AGREEMENT & INVOICE', 'QUOTATION / ESTIMATE', 'DELIVERY CHALLAN', 'INSTALLMENT PAYMENT RECEIPT'
@@ -49,6 +50,7 @@ export interface PrintableCommercialDocData {
     qrSvg: string;
   } | null;
   whatsappShareUrl?: string;
+  warrantyStickers?: WarrantyStickerUnitItem[];
 }
 
 function escHtml(v: unknown): string {
@@ -579,8 +581,41 @@ export const PaperInvoicePreviewModal: React.FC<{
 }> = ({ isOpen, onClose, storeName, storePhone, storeAddress, storeCity, config, doc }) => {
   const [isPrinting, setIsPrinting] = useState(false);
   const [printNotice, setPrintNotice] = useState<string | null>(null);
+  const [isStickerModalOpen, setIsStickerModalOpen] = useState(false);
 
   if (!isOpen || !doc) return null;
+
+  const stickerUnits: WarrantyStickerUnitItem[] =
+    Array.isArray(doc.warrantyStickers) && doc.warrantyStickers.length > 0
+      ? doc.warrantyStickers
+      : doc.items.flatMap((it) => {
+          if (!it.serialNumber) return [];
+          return String(it.serialNumber)
+            .split(',')
+            .map((chunk) => chunk.trim())
+            .filter(Boolean)
+            .map((chunk) => {
+              const m = chunk.match(/^(.+?)\s*\[Sticker:([^\]]+)\]$/i);
+              const sn = m ? m[1].trim() : chunk;
+              const bc = m ? m[2].trim() : chunk;
+              let expYmd: string | null = null;
+              if (Number(it.warrantyDays || 0) > 0 && doc.issuedAt) {
+                const exp = new Date(doc.issuedAt);
+                if (!Number.isNaN(exp.getTime())) {
+                  exp.setDate(exp.getDate() + Number(it.warrantyDays));
+                  expYmd = exp.toISOString().slice(0, 10);
+                }
+              }
+              return {
+                productName: it.name,
+                unitBarcode: bc,
+                serialNumber: sn,
+                invoiceNumber: doc.docNumber,
+                warrantyDays: Number(it.warrantyDays || 0),
+                warrantyExpiresAt: expYmd
+              };
+            });
+        });
 
   const html = buildSignedPaperInvoiceHtml({
     storeName,
@@ -634,7 +669,18 @@ export const PaperInvoicePreviewModal: React.FC<{
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            {stickerUnits.length > 0 && (
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ color: 'var(--accent-indigo)', borderColor: 'rgba(99, 102, 241, 0.4)', fontWeight: 800 }}
+                onClick={() => setIsStickerModalOpen(true)}
+              >
+                <Barcode size={14} />
+                <span>Print Warranty Seal Stickers ({stickerUnits.length})</span>
+              </button>
+            )}
             {doc.whatsappShareUrl && (
               <button
                 type="button"
@@ -694,6 +740,14 @@ export const PaperInvoicePreviewModal: React.FC<{
           />
         </div>
       </div>
+
+      <WarrantyStickerPrintModal
+        isOpen={isStickerModalOpen}
+        onClose={() => setIsStickerModalOpen(false)}
+        storeName={storeName}
+        storePhone={storePhone}
+        units={stickerUnits}
+      />
     </div>
   );
 };

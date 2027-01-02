@@ -51,6 +51,10 @@ import {
   buildSignedPaperInvoiceHtml,
   type PrintableCommercialDocData
 } from './PaperInvoicePreviewModal.tsx';
+import {
+  WarrantyStickerPrintModal,
+  type WarrantyStickerUnitItem
+} from './WarrantyStickerPrintModal.tsx';
 
 export type TradeSection =
   | 'INVOICING'
@@ -272,6 +276,26 @@ export const TradeElectronicsHubTab: React.FC<{
   const [sealRefundReason, setSealRefundReason] = useState('');
   const [sealRefundCustomAmountRupees, setSealRefundCustomAmountRupees] = useState<string>('');
   const [sealNoWarrantyOverride, setSealNoWarrantyOverride] = useState(false);
+  const [sealDeviceScanInput, setSealDeviceScanInput] = useState('');
+  const [verifiedDeviceUnitsOnSale, setVerifiedDeviceUnitsOnSale] = useState<
+    Array<{
+      unitId: string;
+      saleItemId?: string;
+      productName: string;
+      unitCode: string | null;
+      unitBarcode: string | null;
+      serialNumber: string;
+      scannedCode: string;
+    }>
+  >([]);
+  const [deviceCheckBanner, setDeviceCheckBanner] = useState<{
+    matched: boolean;
+    verdict: string;
+    message: string;
+  } | null>(null);
+  const [sealMissingStickerOverride, setSealMissingStickerOverride] = useState(false);
+  const [sealManualChassisSerialNote, setSealManualChassisSerialNote] = useState('');
+  const [sealStickerModalUnits, setSealStickerModalUnits] = useState<WarrantyStickerUnitItem[]>([]);
   const [isSubmittingSealRefund, setIsSubmittingSealRefund] = useState(false);
 
   const initializeRefundPanelFromOutcome = (outcome: any) => {
@@ -279,6 +303,34 @@ export const TradeElectronicsHubTab: React.FC<{
     setSealRefundReason('');
     setSealRefundCustomAmountRupees('');
     setSealNoWarrantyOverride(false);
+    setSealDeviceScanInput('');
+    setSealMissingStickerOverride(false);
+    setSealManualChassisSerialNote('');
+
+    // If the user verified directly by scanning the physical laptop warranty sticker (`27...`),
+    // automatically mark that exact physical unit as verified in hand!
+    if (outcome?.matchedByDeviceUnit && outcome.matchedByDeviceUnit.status === 'SOLD') {
+      const mu = outcome.matchedByDeviceUnit;
+      setVerifiedDeviceUnitsOnSale([
+        {
+          unitId: mu.unitId,
+          productName: 'Scanned Device Unit',
+          unitCode: mu.unitCode,
+          unitBarcode: mu.unitBarcode,
+          serialNumber: mu.serialNumber,
+          scannedCode: mu.unitBarcode || mu.unitCode || mu.serialNumber
+        }
+      ]);
+      setDeviceCheckBanner({
+        matched: true,
+        verdict: 'EXACT_DEVICE_MATCH',
+        message: `VERIFIED SAME DEVICE: Invoice loaded directly from physical device sticker ${mu.unitBarcode || mu.unitCode} (S/N: ${mu.serialNumber}).`
+      });
+    } else {
+      setVerifiedDeviceUnitsOnSale([]);
+      setDeviceCheckBanner(null);
+    }
+
     const items: any[] = outcome?.dossier?.items || [];
     const nextMap: Record<
       string,
@@ -297,6 +349,41 @@ export const TradeElectronicsHubTab: React.FC<{
       };
     }
     setRefundSelectionMap(nextMap);
+  };
+
+  const handleScanPhysicalDeviceForVerification = async (rawDeviceCode: string, targetSaleId?: string) => {
+    const clean = String(rawDeviceCode || '').trim();
+    const saleId = targetSaleId || verifyResult?.dossier?.saleId;
+    if (!clean || !saleId) return;
+    setSealDeviceScanInput('');
+    const check = await POSBridge.trade.verifyDeviceOnSale({
+      saleId,
+      scannedCode: clean,
+      storeId: activeStoreId
+    });
+    setDeviceCheckBanner({
+      matched: Boolean(check?.matched),
+      verdict: check?.verdict || 'UNKNOWN_STICKER_OR_SERIAL',
+      message: check?.message || 'Device verification failed.'
+    });
+    if (check?.matched && check.unit) {
+      const u = check.unit;
+      setVerifiedDeviceUnitsOnSale((prev) => {
+        if (prev.some((x) => x.unitId === u.unitId)) return prev;
+        return [
+          ...prev,
+          {
+            unitId: u.unitId,
+            saleItemId: u.saleItemId,
+            productName: u.productName,
+            unitCode: u.unitCode,
+            unitBarcode: u.unitBarcode,
+            serialNumber: u.serialNumber,
+            scannedCode: clean
+          }
+        ];
+      });
+    }
   };
 
   const showToast = (type: 'success' | 'error', text: string) => {
@@ -523,11 +610,29 @@ export const TradeElectronicsHubTab: React.FC<{
 
   // Global scanner gun support on Seal Verifier & Counter Invoicing
   useBarcodeScannerGun({
-    enabled: (activeSection === 'SEAL_VERIFIER' || activeSection === 'INVOICING') && !previewDoc && !collectingContract && !editingRecoveryContract,
+    enabled:
+      (activeSection === 'SEAL_VERIFIER' || activeSection === 'INVOICING') &&
+      !previewDoc &&
+      !collectingContract &&
+      !editingRecoveryContract &&
+      sealStickerModalUnits.length === 0,
     onScan: async (scannedCode) => {
       if (activeSection === 'SEAL_VERIFIER') {
-        setVerifyQuery(scannedCode);
-        const outcome = await POSBridge.trade.verifyInvoice(scannedCode, activeStoreId);
+        const clean = String(scannedCode || '').trim();
+        const looksLikeInvoiceOrSeal =
+          clean.includes('BMV1.') ||
+          /^SIG-/i.test(clean) ||
+          /^(INV|QTN|DC|RCP|EMI)-/i.test(clean);
+
+        // If an authentic invoice is already open AND the scanned code is a physical device barcode/serial
+        // (not a new SIG-... / INV-... / BMV1 QR), verify whether the physical laptop matches this open invoice!
+        if (verifyResult?.dossier?.saleId && !looksLikeInvoiceOrSeal) {
+          await handleScanPhysicalDeviceForVerification(clean, verifyResult.dossier.saleId);
+          return;
+        }
+
+        setVerifyQuery(clean);
+        const outcome = await POSBridge.trade.verifyInvoice(clean, activeStoreId);
         setVerifyResult(outcome);
         initializeRefundPanelFromOutcome(outcome);
       } else if (activeSection === 'INVOICING') {
@@ -538,12 +643,33 @@ export const TradeElectronicsHubTab: React.FC<{
 
   const handleAddProductToDraft = (prod: any) => {
     setDraftItems((prev) => {
-      const idx = prev.findIndex((x) => x.productId === prod.id && !prod.serialTrackingEnabled);
-      if (idx >= 0) {
-        const copy = [...prev];
-        copy[idx] = { ...copy[idx], quantity: copy[idx].quantity + 1 };
-        return copy;
+      // Automatically pre-pick the next available ON_DISPLAY (or IN_STOCK for Admin/Cashier) physical unit
+      // so clicking a laptop chip binds an exact scannable warranty unit right away!
+      const alreadyInCartSerials = new Set(
+        prev
+          .flatMap((row) => row.serialNumbersInput.split(/[\n,;]+/))
+          .map((s) => s.trim().toUpperCase())
+          .filter(Boolean)
+      );
+      const candidateUnit = serials.find(
+        (u) =>
+          (u.productId === prod.id || u.product_id === prod.id) &&
+          (isSalesmanOnly ? u.status === 'ON_DISPLAY' : u.status === 'ON_DISPLAY' || u.status === 'IN_STOCK') &&
+          !alreadyInCartSerials.has(String(u.serialNumber || u.serial_number || '').toUpperCase())
+      );
+
+      if (!candidateUnit) {
+        const idx = prev.findIndex((x) => x.productId === prod.id && !prod.serialTrackingEnabled);
+        if (idx >= 0) {
+          const copy = [...prev];
+          copy[idx] = { ...copy[idx], quantity: copy[idx].quantity + 1 };
+          return copy;
+        }
       }
+
+      const chosenSn = candidateUnit ? String(candidateUnit.serialNumber || candidateUnit.serial_number || '') : '';
+      const chosenCode = candidateUnit ? String(candidateUnit.unitCode || candidateUnit.unit_code || '') : '';
+
       return [
         ...prev,
         {
@@ -556,9 +682,11 @@ export const TradeElectronicsHubTab: React.FC<{
           quantity: 1,
           unitPriceRupees: Money.toRupees(prod.sellingPriceCents || 0),
           discountRupees: 0,
-          serialNumbersInput: '',
-          warrantyDays: prod.warrantyDays || 0,
-          technicalNote: prod.technicalSpecs || prod.description || ''
+          serialNumbersInput: chosenSn,
+          warrantyDays: candidateUnit?.warrantyDays ?? prod.warrantyDays ?? 0,
+          technicalNote: [prod.technicalSpecs || prod.description || '', chosenCode ? `Unit ${chosenCode}` : '']
+            .filter(Boolean)
+            .join(' • ')
         }
       ];
     });
@@ -691,7 +819,7 @@ export const TradeElectronicsHubTab: React.FC<{
           return;
         }
 
-        const { sale, installmentContract, signatureSeal } = finRes.data;
+        const { sale, installmentContract, signatureSeal, warrantyStickers } = finRes.data;
         const paidActual =
           paymentMode === 'FULL_PAYMENT'
             ? sale.totalCents
@@ -735,7 +863,8 @@ export const TradeElectronicsHubTab: React.FC<{
           balanceDueCents: dueActual,
           notes: sale.notes,
           installmentContract,
-          signatureSeal
+          signatureSeal,
+          warrantyStickers
         });
 
         setActiveDraftToFinalize(null);
@@ -804,7 +933,7 @@ export const TradeElectronicsHubTab: React.FC<{
         return;
       }
 
-      const { sale, installmentContract, signatureSeal } = res.data;
+      const { sale, installmentContract, signatureSeal, warrantyStickers } = res.data;
       const paidActual =
         paymentMode === 'FULL_PAYMENT'
           ? sale.totalCents
@@ -856,7 +985,8 @@ export const TradeElectronicsHubTab: React.FC<{
         notes: sale.notes,
         installmentContract,
         signatureSeal,
-        whatsappShareUrl: custPhone.trim() ? buildWhatsAppWebUrl(custPhone.trim(), waMsg) : undefined
+        whatsappShareUrl: custPhone.trim() ? buildWhatsAppWebUrl(custPhone.trim(), waMsg) : undefined,
+        warrantyStickers
       });
 
       setDraftItems([]);
@@ -1154,12 +1284,15 @@ export const TradeElectronicsHubTab: React.FC<{
       .map((it: any) => {
         const sel = refundSelectionMap[it.saleItemId];
         if (!sel?.selected || Number(sel.quantity || 0) <= 0) return null;
+        const activeSoldUnits = (it.units || []).filter((u: any) => u.status === 'SOLD');
         return {
           saleItemId: it.saleItemId,
           quantity: Math.min(Number(it.remainingRefundableQty || 0), Number(sel.quantity || 0)),
           disposition: sel.disposition,
           warrantySelected: Boolean(it.warrantySelected),
-          name: it.name
+          name: it.name,
+          requiresPhysicalUnitMatch: activeSoldUnits.length > 0,
+          activeSoldUnits
         };
       })
       .filter(Boolean) as Array<{
@@ -1168,10 +1301,37 @@ export const TradeElectronicsHubTab: React.FC<{
         disposition: 'ON_DISPLAY' | 'IN_STOCK' | 'UNDER_REPAIR' | 'RETURNED';
         warrantySelected: boolean;
         name: string;
+        requiresPhysicalUnitMatch: boolean;
+        activeSoldUnits: any[];
       }>;
 
     if (selectedLines.length === 0) {
       showToast('error', 'Select at least one refundable line item and quantity > 0.');
+      return;
+    }
+
+    // Enforce physical device sticker / serial verification on every tracked unit line before refunding!
+    const verifiedUnitIdSet = new Set(verifiedDeviceUnitsOnSale.map((v) => v.unitId));
+    const unverifiedDeviceLine = selectedLines.find((line) => {
+      if (!line.requiresPhysicalUnitMatch) return false;
+      const needed = Math.min(line.activeSoldUnits.length, Math.max(1, Math.round(line.quantity)));
+      const matchedCount = line.activeSoldUnits.filter((u: any) => verifiedUnitIdSet.has(u.unitId)).length;
+      return matchedCount < needed;
+    });
+
+    if (unverifiedDeviceLine && !sealMissingStickerOverride) {
+      showToast(
+        'error',
+        `Scan the warranty barcode sticker or manufacturer S/N on "${unverifiedDeviceLine.name}" first to verify it is the exact same device sold on this bill!`
+      );
+      return;
+    }
+
+    if (unverifiedDeviceLine && sealMissingStickerOverride && !sealManualChassisSerialNote.trim()) {
+      showToast(
+        'error',
+        'Enter the physical chassis / BIOS serial inspection note when overriding a missing or damaged warranty sticker.'
+      );
       return;
     }
 
@@ -1206,11 +1366,19 @@ export const TradeElectronicsHubTab: React.FC<{
         refundMethod: sealRefundMethod,
         reason: sealRefundReason.trim(),
         acknowledgeNoWarrantyOverride: sealNoWarrantyOverride,
+        scannedDeviceCodes: verifiedDeviceUnitsOnSale.map(
+          (v) => v.unitBarcode || v.unitCode || v.serialNumber || v.scannedCode
+        ),
+        acknowledgeMissingStickerOverride: sealMissingStickerOverride,
+        manualChassisSerialNote: sealManualChassisSerialNote.trim() || undefined,
         customTotalRefundCents,
         items: selectedLines.map((l) => ({
           saleItemId: l.saleItemId,
           quantity: l.quantity,
-          disposition: l.disposition
+          disposition: l.disposition,
+          unitIds: l.activeSoldUnits
+            .filter((u: any) => verifiedUnitIdSet.has(u.unitId))
+            .map((u: any) => u.unitId)
         }))
       });
 
@@ -3004,6 +3172,28 @@ export const TradeElectronicsHubTab: React.FC<{
         }, 0);
         const selectedContainsNoWarranty = selectedRefundLines.some((it) => !it.warrantySelected);
         const selectedContainsExpiredWarranty = selectedRefundLines.some((it) => it.warrantyStatus === 'EXPIRED');
+        const allDossierStickerUnits: WarrantyStickerUnitItem[] = dossierItems.flatMap((it: any) =>
+          (it.units || []).map((u: any) => ({
+            unitId: u.unitId,
+            productName: it.name,
+            unitCode: u.unitCode || null,
+            unitBarcode: u.unitBarcode || null,
+            serialNumber: u.serialNumber || null,
+            invoiceNumber: d?.invoiceNumber || null,
+            warrantyDays: Number(it.warrantyDays || 0),
+            warrantyExpiresAt: it.warrantyExpiresAt || null,
+            soldAt: d?.issuedAt || null
+          }))
+        );
+        const selectedNeedsPhysicalDeviceCheck = selectedRefundLines.some((it: any) => {
+          const soldUnits = (it.units || []).filter((u: any) => u.status === 'SOLD');
+          if (soldUnits.length === 0) return false;
+          const needed = Math.min(soldUnits.length, Math.max(1, Math.round(Number(refundSelectionMap[it.saleItemId]?.quantity || 0))));
+          const verifiedCount = soldUnits.filter((u: any) =>
+            verifiedDeviceUnitsOnSale.some((v) => v.unitId === u.unitId)
+          ).length;
+          return verifiedCount < needed;
+        });
 
         return (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', flex: 1, overflowY: 'auto', maxWidth: '1160px' }}>
@@ -3037,7 +3227,7 @@ export const TradeElectronicsHubTab: React.FC<{
                   type="text"
                   className="form-input mono"
                   style={{ flex: 1, fontSize: '13.5px' }}
-                  placeholder="Scan QR / 1D barcode, or type SIG-XXXX-XXXX-XXXX-XXXX / INV-..."
+                  placeholder="Scan Invoice QR / 1D Seal Barcode, Laptop Warranty Sticker (27...), or type SIG-... / INV-..."
                   value={verifyQuery}
                   onChange={(e) => setVerifyQuery(e.target.value)}
                   autoFocus
@@ -3127,7 +3317,24 @@ export const TradeElectronicsHubTab: React.FC<{
                     </div>
                   </div>
 
-                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                    {allDossierStickerUnits.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        style={{
+                          fontSize: '12px',
+                          padding: '7px 12px',
+                          color: 'var(--accent-indigo)',
+                          borderColor: 'rgba(99, 102, 241, 0.4)',
+                          fontWeight: 800
+                        }}
+                        onClick={() => setSealStickerModalUnits(allDossierStickerUnits)}
+                      >
+                        <Barcode size={13} />
+                        <span>Print Warranty Stickers ({allDossierStickerUnits.length})</span>
+                      </button>
+                    )}
                     {d && (
                       <button
                         type="button"
@@ -3188,6 +3395,103 @@ export const TradeElectronicsHubTab: React.FC<{
                           : 'Please escalate to an Administrator if the customer is requesting a return or refund.'}
                       </div>
                     </div>
+                  </div>
+                )}
+
+                {/* 2b. Physical Device Warranty Sticker & Serial Match Scanner (Proves customer brought the EXACT laptop sold on this bill!) */}
+                {d?.docKind === 'SALE' && d?.saleId && allDossierStickerUnits.length > 0 && (
+                  <div
+                    style={{
+                      backgroundColor: 'var(--bg-card)',
+                      border: '1.5px solid var(--border-accent)',
+                      borderRadius: '11px',
+                      padding: '14px 16px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '10px'
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <Barcode size={18} color="var(--accent-indigo)" />
+                        <div>
+                          <div style={{ fontSize: '13.5px', fontWeight: 900, color: 'var(--text-primary)' }}>
+                            Step 2 — Verify Physical Laptop / Device Warranty Sticker
+                          </div>
+                          <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                            Scan the &ldquo;DO NOT REMOVE&rdquo; warranty barcode sticker attached to the customer&rsquo;s laptop (or enter its Mfr S/N) to confirm it is the exact device sold on {d.invoiceNumber}.
+                          </div>
+                        </div>
+                      </div>
+                      <span
+                        style={{
+                          padding: '3px 10px',
+                          borderRadius: '999px',
+                          fontSize: '11px',
+                          fontWeight: 800,
+                          backgroundColor:
+                            verifiedDeviceUnitsOnSale.length > 0
+                              ? 'rgba(16, 185, 129, 0.16)'
+                              : 'rgba(245, 158, 11, 0.16)',
+                          color:
+                            verifiedDeviceUnitsOnSale.length > 0
+                              ? 'var(--accent-emerald)'
+                              : 'var(--accent-amber)'
+                        }}
+                      >
+                        {verifiedDeviceUnitsOnSale.length} / {allDossierStickerUnits.filter((u) => {
+                          const matchingLine = dossierItems.find((li: any) => (li.units || []).some((lu: any) => lu.unitId === u.unitId && lu.status === 'SOLD'));
+                          return Boolean(matchingLine);
+                        }).length || allDossierStickerUnits.length}{' '}
+                        Physical Device(s) Verified
+                      </span>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      <input
+                        type="text"
+                        className="form-input mono"
+                        style={{ flex: 1, fontSize: '12.5px' }}
+                        placeholder="Scan laptop warranty sticker barcode (27...) or type UNT-... / Manufacturer S/N..."
+                        value={sealDeviceScanInput}
+                        onChange={(e) => setSealDeviceScanInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleScanPhysicalDeviceForVerification(sealDeviceScanInput, d.saleId);
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        onClick={() => handleScanPhysicalDeviceForVerification(sealDeviceScanInput, d.saleId)}
+                      >
+                        Check Physical Device
+                      </button>
+                    </div>
+
+                    {deviceCheckBanner && (
+                      <div
+                        style={{
+                          padding: '10px 14px',
+                          borderRadius: '8px',
+                          backgroundColor: deviceCheckBanner.matched
+                            ? 'rgba(16, 185, 129, 0.14)'
+                            : 'rgba(239, 68, 68, 0.14)',
+                          border: `1.5px solid ${deviceCheckBanner.matched ? 'var(--accent-emerald)' : 'var(--accent-rose)'}`,
+                          color: deviceCheckBanner.matched ? 'var(--accent-emerald)' : 'var(--accent-rose)',
+                          fontSize: '12px',
+                          fontWeight: 800,
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '8px'
+                        }}
+                      >
+                        {deviceCheckBanner.matched ? <CheckCircle2 size={16} /> : <ShieldAlert size={16} />}
+                        <span>{deviceCheckBanner.message}</span>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -3344,31 +3648,73 @@ export const TradeElectronicsHubTab: React.FC<{
                             <td>
                               {(it.units || []).length > 0 ? (
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                                  {it.units.map((u: any) => (
-                                    <div
-                                      key={u.unitId}
-                                      className="mono"
-                                      style={{
-                                        fontSize: '10.5px',
-                                        padding: '3px 6px',
-                                        borderRadius: '5px',
-                                        backgroundColor: 'var(--bg-surface-elevated)',
-                                        border: '1px solid var(--border-subtle)'
-                                      }}
-                                    >
-                                      <strong>{u.unitCode || 'UNIT'}</strong> • S/N: {u.serialNumber}
-                                      {u.unitBarcode ? ` • BC: ${u.unitBarcode}` : ''}
-                                      <span
+                                  {it.units.map((u: any) => {
+                                    const isPhysicallyMatched = verifiedDeviceUnitsOnSale.some((v) => v.unitId === u.unitId);
+                                    return (
+                                      <div
+                                        key={u.unitId}
+                                        className="mono"
                                         style={{
-                                          marginLeft: '6px',
-                                          fontWeight: 800,
-                                          color: u.status === 'SOLD' ? 'var(--accent-indigo)' : 'var(--accent-amber)'
+                                          fontSize: '10.5px',
+                                          padding: '4px 7px',
+                                          borderRadius: '6px',
+                                          backgroundColor: isPhysicallyMatched
+                                            ? 'rgba(16, 185, 129, 0.14)'
+                                            : 'var(--bg-surface-elevated)',
+                                          border: isPhysicallyMatched
+                                            ? '1.5px solid var(--accent-emerald)'
+                                            : '1px solid var(--border-subtle)',
+                                          display: 'flex',
+                                          justifyContent: 'space-between',
+                                          alignItems: 'center',
+                                          gap: '6px',
+                                          flexWrap: 'wrap'
                                         }}
                                       >
-                                        [{u.status}]
-                                      </span>
-                                    </div>
-                                  ))}
+                                        <div>
+                                          <strong>{u.unitCode || 'UNIT'}</strong>
+                                          {u.unitBarcode ? ` • Sticker: ${u.unitBarcode}` : ''}
+                                          {` • S/N: ${u.serialNumber}`}
+                                          <span
+                                            style={{
+                                              marginLeft: '6px',
+                                              fontWeight: 800,
+                                              color: isPhysicallyMatched
+                                                ? 'var(--accent-emerald)'
+                                                : u.status === 'SOLD'
+                                                  ? 'var(--accent-indigo)'
+                                                  : 'var(--accent-amber)'
+                                            }}
+                                          >
+                                            {isPhysicallyMatched ? '[VERIFIED SAME DEVICE]' : `[${u.status}]`}
+                                          </span>
+                                        </div>
+                                        <button
+                                          type="button"
+                                          className="btn-secondary"
+                                          style={{ padding: '2px 6px', fontSize: '10px' }}
+                                          title="Print tamper-warning warranty sticker(s) for this device"
+                                          onClick={() =>
+                                            setSealStickerModalUnits([
+                                              {
+                                                unitId: u.unitId,
+                                                productName: it.name,
+                                                unitCode: u.unitCode || null,
+                                                unitBarcode: u.unitBarcode || null,
+                                                serialNumber: u.serialNumber || null,
+                                                invoiceNumber: d?.invoiceNumber || null,
+                                                warrantyDays: Number(it.warrantyDays || 0),
+                                                warrantyExpiresAt: it.warrantyExpiresAt || null,
+                                                soldAt: d?.issuedAt || null
+                                              }
+                                            ])
+                                          }
+                                        >
+                                          <Printer size={10} /> Sticker
+                                        </button>
+                                      </div>
+                                    );
+                                  })}
                                 </div>
                               ) : it.serialNumberText ? (
                                 <span className="mono" style={{ fontSize: '11px' }}>S/N: {it.serialNumberText}</span>
@@ -3657,6 +4003,49 @@ export const TradeElectronicsHubTab: React.FC<{
                         </tbody>
                       </table>
                     </div>
+
+                    {/* Physical Device Verification Guard Inside Admin Refund Panel */}
+                    {selectedNeedsPhysicalDeviceCheck && (
+                      <div
+                        style={{
+                          padding: '11px 14px',
+                          borderRadius: '9px',
+                          backgroundColor: 'rgba(239, 68, 68, 0.12)',
+                          border: '1.5px solid rgba(239, 68, 68, 0.45)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '8px'
+                        }}
+                      >
+                        <div style={{ fontSize: '12.5px', fontWeight: 900, color: 'var(--accent-rose)', display: 'flex', alignItems: 'center', gap: '7px' }}>
+                          <ShieldAlert size={16} />
+                          <span>PHYSICAL DEVICE STICKER NOT YET SCANNED</span>
+                        </div>
+                        <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>
+                          Scan the warranty barcode sticker on the laptop in the <strong>Step 2 — Verify Physical Laptop / Device Warranty Sticker</strong> box above to confirm the customer brought back the exact same device. If the customer&rsquo;s sticker was torn or removed and you inspected the BIOS/motherboard serial manually, use the Admin Override below:
+                        </div>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', fontWeight: 800, color: 'var(--accent-rose)', cursor: 'pointer' }}>
+                          <input
+                            type="checkbox"
+                            checked={sealMissingStickerOverride}
+                            onChange={(e) => setSealMissingStickerOverride(e.target.checked)}
+                          />
+                          <span>
+                            Sticker Damaged / Missing — Admin Physical Chassis / BIOS Serial Inspection Override
+                          </span>
+                        </label>
+                        {sealMissingStickerOverride && (
+                          <input
+                            type="text"
+                            className="form-input mono"
+                            style={{ fontSize: '12px' }}
+                            placeholder="Required: Enter inspected BIOS / motherboard / chassis serial & tamper note..."
+                            value={sealManualChassisSerialNote}
+                            onChange={(e) => setSealManualChassisSerialNote(e.target.value)}
+                          />
+                        )}
+                      </div>
+                    )}
 
                     {/* Explicit Admin Override Checkbox when refunding an item billed with No Warranty (0 days) or Expired Warranty */}
                     {(selectedContainsNoWarranty || selectedContainsExpiredWarranty) && (
@@ -4100,6 +4489,15 @@ export const TradeElectronicsHubTab: React.FC<{
         storeCity={tradeConfig.storeCity}
         config={tradeConfig.paperInvoiceConfig}
         doc={previewDoc}
+      />
+
+      {/* Multi-Copy / Multi-Device Tamper-Warning Warranty Seal Sticker Print Modal */}
+      <WarrantyStickerPrintModal
+        isOpen={sealStickerModalUnits.length > 0}
+        onClose={() => setSealStickerModalUnits([])}
+        storeName={tradeConfig.storeName}
+        storePhone={tradeConfig.storePhone}
+        units={sealStickerModalUnits}
       />
     </div>
   );

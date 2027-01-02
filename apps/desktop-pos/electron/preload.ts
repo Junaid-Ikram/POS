@@ -198,6 +198,7 @@ contextBridge.exposeInMainWorld('billmateAPI', {
     updateUnitStatus: (dto: any) => ipcRenderer.invoke('pos:trade:updateUnitStatus', dto),
     refundUnit: (dto: any) => ipcRenderer.invoke('pos:trade:refundUnit', dto),
     refundVerifiedInvoice: (dto: any) => ipcRenderer.invoke('pos:trade:refundVerifiedInvoice', dto),
+    verifyDeviceOnSale: (dto: any) => ipcRenderer.invoke('pos:trade:verifyDeviceOnSale', dto),
     createDraftSale: (dto: any) => ipcRenderer.invoke('pos:trade:createDraftSale', dto),
     listDraftSales: (filters?: any) => ipcRenderer.invoke('pos:trade:listDraftSales', filters),
     cancelDraftSale: (draftId: string, storeId?: string) => ipcRenderer.invoke('pos:trade:cancelDraftSale', draftId, storeId),

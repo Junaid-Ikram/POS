@@ -706,7 +706,12 @@ export class TradeOperationsRepository {
         const enrichedItems = itemRows.map((si) => {
           const parsedTokens = String(si.serial_number || '')
             .split(',')
-            .map((s) => s.trim())
+            .flatMap((chunk) => {
+              const trimmed = chunk.trim();
+              if (!trimmed) return [];
+              const m = trimmed.match(/^(.+?)\s*\[Sticker:([^\]]+)\]$/i);
+              return m ? [m[1].trim(), m[2].trim()] : [trimmed];
+            })
             .filter(Boolean);
 
           const matchedUnits = linkedSerials.filter(
@@ -721,7 +726,7 @@ export class TradeOperationsRepository {
                 ))
           );
 
-          // Also match returned units whose sale_id remained set or whose serial_number was on sale_items
+          // Also match returned units whose sale_id remained set or whose serial_number/sticker was on sale_items
           if (matchedUnits.length === 0 && parsedTokens.length > 0) {
             for (const tok of parsedTokens) {
               const directUnit = this.db
@@ -986,19 +991,63 @@ export class TradeOperationsRepository {
     const sid = this.resolveStoreId(storeId);
     const activeKey = this.ensureStoreInvoiceSigningKey(sid);
 
-    // Case 1: Lookup by Seal Code (SIG-...) or Invoice Number (INV-... / QTN-... / DC-... / RCP-...)
+    // Case 1: Lookup by Seal Code (SIG-...), Invoice Number (INV-... / QTN-... / DC-... / RCP-...),
+    // OR Physical Laptop Warranty Sticker Barcode (`27...`), Unit Code (`UNT-...`), or Manufacturer S/N!
     if (!raw.includes('BMV1.')) {
-      const localRow = this.db
+      let localRow = this.db
         .prepare(
           `SELECT * FROM invoice_signatures WHERE UPPER(seal_code) = UPPER(?) OR UPPER(invoice_number) = UPPER(?) ORDER BY signed_at DESC LIMIT 1`
         )
         .get(raw, raw) as any;
 
+      let matchedByDeviceUnit: {
+        unitId: string;
+        unitCode: string | null;
+        unitBarcode: string | null;
+        serialNumber: string;
+        status: string;
+      } | null = null;
+
+      if (!localRow) {
+        const unitRow = this.db
+          .prepare(`
+            SELECT * FROM product_serials
+            WHERE store_id = ?
+              AND (UPPER(unit_barcode) = UPPER(?) OR UPPER(unit_code) = UPPER(?) OR UPPER(serial_number) = UPPER(?))
+            ORDER BY updated_at DESC LIMIT 1
+          `)
+          .get(sid, raw, raw, raw) as any;
+
+        if (unitRow && unitRow.sale_id) {
+          localRow = this.db
+            .prepare(`SELECT * FROM invoice_signatures WHERE doc_kind = 'SALE' AND ref_id = ? ORDER BY signed_at DESC LIMIT 1`)
+            .get(unitRow.sale_id) as any;
+          if (localRow) {
+            matchedByDeviceUnit = {
+              unitId: unitRow.id,
+              unitCode: unitRow.unit_code || null,
+              unitBarcode: unitRow.unit_barcode || null,
+              serialNumber: unitRow.serial_number,
+              status: unitRow.status
+            };
+          }
+        } else if (unitRow && !unitRow.sale_id) {
+          return {
+            isAuthentic: false,
+            tamperCode: 'MALFORMED_TOKEN',
+            reason: `Device Sticker "${unitRow.unit_barcode || unitRow.serial_number}" (${unitRow.unit_code || 'UNIT'}) belongs to this store's inventory (Status: ${unitRow.status}) and has NOT been sold on any invoice yet.`,
+            authorityCertifiedKey: false,
+            registryMatchedKey: false,
+            localDatabaseMatch: true
+          };
+        }
+      }
+
       if (!localRow) {
         return {
           isAuthentic: false,
           tamperCode: 'MALFORMED_TOKEN',
-          reason: `No signed invoice or seal code matching "${raw}" exists in this store's cryptographic ledger. If a paper invoice shows this number, it is FORGED or from another merchant.`,
+          reason: `No signed invoice, seal code, or sold device warranty sticker matching "${raw}" exists in this store's cryptographic ledger. If a paper invoice or sticker shows this code, it is FORGED or from another merchant.`,
           authorityCertifiedKey: false,
           registryMatchedKey: false,
           localDatabaseMatch: false
@@ -1041,6 +1090,7 @@ export class TradeOperationsRepository {
           localDatabaseMatch: true,
           isVoidedOrRefunded: true,
           localRecordStatus: dossier?.saleStatus || 'VOIDED',
+          matchedByDeviceUnit,
           dossier
         } as any;
       }
@@ -1052,6 +1102,7 @@ export class TradeOperationsRepository {
         isVoidedOrRefunded: false,
         localRecordStatus:
           dossier?.saleStatus === 'PARTIALLY_REFUNDED' ? 'PARTIALLY_REFUNDED' : 'VERIFIED_IN_LEDGER',
+        matchedByDeviceUnit,
         dossier
       } as any;
     }
@@ -1136,11 +1187,141 @@ export class TradeOperationsRepository {
   }
 
   /**
+   * Verifies whether a scanned physical laptop/device warranty sticker barcode (`27...`),
+   * unit code (`UNT-...`), or manufacturer serial number matches the exact device sold on `saleId`!
+   * Prevents a customer from bringing a different/swapped broken laptop on a valid paper invoice.
+   */
+  public verifyPhysicalDeviceAgainstSale(params: {
+    saleId: string;
+    scannedCode: string;
+    storeId?: string;
+  }): {
+    matched: boolean;
+    verdict:
+      | 'EXACT_DEVICE_MATCH'
+      | 'ALREADY_RETURNED_ON_THIS_SALE'
+      | 'BELONGS_TO_DIFFERENT_INVOICE'
+      | 'UNSOLD_INVENTORY_UNIT'
+      | 'UNKNOWN_STICKER_OR_SERIAL';
+    message: string;
+    unit?: {
+      unitId: string;
+      saleItemId?: string;
+      productId: string;
+      productName: string;
+      unitCode: string | null;
+      unitBarcode: string | null;
+      serialNumber: string;
+      status: string;
+      saleId: string | null;
+      saleInvoiceNumber: string | null;
+      customerName: string | null;
+      warrantyDays: number;
+      warrantyExpiresAt: string | null;
+    };
+  } {
+    const sid = this.resolveStoreId(params.storeId);
+    const clean = String(params.scannedCode || '').trim();
+    if (!clean) {
+      return {
+        matched: false,
+        verdict: 'UNKNOWN_STICKER_OR_SERIAL',
+        message: 'Scan or enter the warranty sticker barcode / manufacturer S/N from the physical device.'
+      };
+    }
+
+    const saleRow = this.db
+      .prepare('SELECT id, invoice_number FROM sales WHERE id = ? AND store_id = ?')
+      .get(params.saleId, sid) as any;
+    if (!saleRow) {
+      return {
+        matched: false,
+        verdict: 'UNKNOWN_STICKER_OR_SERIAL',
+        message: 'Target invoice record not found on this terminal.'
+      };
+    }
+
+    const unitRow = this.db
+      .prepare(`
+        SELECT ps.*, p.name as product_name, s.invoice_number as linked_invoice_number
+        FROM product_serials ps
+        JOIN products p ON ps.product_id = p.id
+        LEFT JOIN sales s ON ps.sale_id = s.id
+        WHERE ps.store_id = ?
+          AND (UPPER(ps.unit_barcode) = UPPER(?) OR UPPER(ps.unit_code) = UPPER(?) OR UPPER(ps.serial_number) = UPPER(?))
+        LIMIT 1
+      `)
+      .get(sid, clean, clean, clean) as any;
+
+    if (!unitRow) {
+      return {
+        matched: false,
+        verdict: 'UNKNOWN_STICKER_OR_SERIAL',
+        message: `DEVICE MISMATCH ALERT: Barcode / Serial "${clean}" is NOT registered anywhere in this store's ledger! Do NOT accept this device as an original warranty unit.`
+      };
+    }
+
+    const matchingSaleItem = this.db
+      .prepare('SELECT id FROM sale_items WHERE sale_id = ? AND product_id = ? LIMIT 1')
+      .get(saleRow.id, unitRow.product_id) as any;
+
+    const unitSummary = {
+      unitId: unitRow.id,
+      saleItemId: matchingSaleItem?.id,
+      productId: unitRow.product_id,
+      productName: unitRow.product_name,
+      unitCode: unitRow.unit_code || null,
+      unitBarcode: unitRow.unit_barcode || null,
+      serialNumber: unitRow.serial_number,
+      status: unitRow.status,
+      saleId: unitRow.sale_id || null,
+      saleInvoiceNumber: unitRow.linked_invoice_number || null,
+      customerName: unitRow.customer_name || null,
+      warrantyDays: Number(unitRow.warranty_days || 0),
+      warrantyExpiresAt: unitRow.warranty_expires_at || null
+    };
+
+    if (unitRow.sale_id === saleRow.id) {
+      if (unitRow.status !== 'SOLD') {
+        return {
+          matched: false,
+          verdict: 'ALREADY_RETURNED_ON_THIS_SALE',
+          message: `ALREADY RETURNED: This exact device (${unitRow.unit_code || unitRow.serial_number} • Sticker ${unitRow.unit_barcode || 'N/A'}) was already returned earlier (Current status: ${unitRow.status}).`,
+          unit: unitSummary
+        };
+      }
+      return {
+        matched: true,
+        verdict: 'EXACT_DEVICE_MATCH',
+        message: `VERIFIED SAME DEVICE: Physical sticker ${unitRow.unit_barcode || unitRow.unit_code} (S/N: ${unitRow.serial_number}) matches the exact "${unitRow.product_name}" sold on ${saleRow.invoice_number}!`,
+        unit: unitSummary
+      };
+    }
+
+    if (unitRow.sale_id && unitRow.sale_id !== saleRow.id) {
+      return {
+        matched: false,
+        verdict: 'BELONGS_TO_DIFFERENT_INVOICE',
+        message: `WRONG DEVICE / SWAP DETECTED: "${unitRow.product_name}" (Sticker: ${unitRow.unit_barcode || unitRow.unit_code} • S/N: ${unitRow.serial_number}) was sold on a DIFFERENT Invoice (${unitRow.linked_invoice_number || unitRow.sale_id}) to ${unitRow.customer_name || 'another customer'} — NOT on ${saleRow.invoice_number}!`,
+        unit: unitSummary
+      };
+    }
+
+    return {
+      matched: false,
+      verdict: 'UNSOLD_INVENTORY_UNIT',
+      message: `DEVICE MISMATCH: Unit "${unitRow.product_name}" (Sticker: ${unitRow.unit_barcode || unitRow.unit_code} • S/N: ${unitRow.serial_number}) is marked "${unitRow.status}" in store inventory and was NEVER sold on ${saleRow.invoice_number}!`,
+      unit: unitSummary
+    };
+  }
+
+  /**
    * Admin-Only Verified Invoice Refund & Return Workflow (invoked directly from Seal Verification).
    * Supports both serialized units (`product_serials`) AND non-serialized line items (`sale_items`),
-   * enforces Admin role, checks no-warranty override acknowledgement when applicable, updates
-   * unit placement (`ON_DISPLAY`, `IN_STOCK`, `UNDER_REPAIR`, `RETURNED`), adjusts sellable stock
-   * ONLY for `ON_DISPLAY` / `IN_STOCK`, updates customer Khata / EMI contract balances, and syncs to peers.
+   * enforces Admin role, STRICTLY verifies physical device warranty sticker / serial match when
+   * tracked units exist on the invoice (blocking device-swap fraud!), checks no-warranty override
+   * acknowledgement when applicable, updates unit placement (`ON_DISPLAY`, `IN_STOCK`, `UNDER_REPAIR`, `RETURNED`),
+   * adjusts sellable stock ONLY for `ON_DISPLAY` / `IN_STOCK`, and syncs to peers.
    */
   public processAdminInvoiceRefundFromSeal(dto: {
     saleId: string;
@@ -1151,6 +1332,9 @@ export class TradeOperationsRepository {
     refundMethod?: PaymentMethod | string;
     reason: string;
     acknowledgeNoWarrantyOverride?: boolean;
+    scannedDeviceCodes?: string[];
+    acknowledgeMissingStickerOverride?: boolean;
+    manualChassisSerialNote?: string;
     customTotalRefundCents?: number;
     items: Array<{
       saleItemId: string;
@@ -1248,12 +1432,65 @@ export class TradeOperationsRepository {
 
         const restockToSellable = req.disposition === 'ON_DISPLAY' || req.disposition === 'IN_STOCK';
 
-        // Update linked serialized units (if this line item had tracked units)
+        // Update linked serialized units — and STRICTLY ENFORCE physical device warranty sticker / S/N match!
         const currentlySoldUnits = soldUnitsForLine.filter((u) => u.status === 'SOLD');
-        const targetUnits =
-          Array.isArray(req.unitIds) && req.unitIds.length > 0
-            ? currentlySoldUnits.filter((u) => req.unitIds!.includes(u.id))
-            : currentlySoldUnits.slice(0, Math.round(req.quantity));
+        let targetUnits: any[] = [];
+
+        if (currentlySoldUnits.length > 0) {
+          const neededUnitsCount = Math.min(currentlySoldUnits.length, Math.max(1, Math.round(req.quantity)));
+          const normalizedScanned = (dto.scannedDeviceCodes || [])
+            .map((c) => String(c || '').trim().toUpperCase())
+            .filter(Boolean);
+
+          // First check if any scanned code belongs to a DIFFERENT device/invoice so we give a crystal-clear fraud alert!
+          for (const codeUpper of normalizedScanned) {
+            const globalHit = db
+              .prepare(`
+                SELECT ps.*, s.invoice_number as other_inv
+                FROM product_serials ps
+                LEFT JOIN sales s ON ps.sale_id = s.id
+                WHERE ps.store_id = ?
+                  AND (UPPER(ps.unit_barcode) = ? OR UPPER(ps.unit_code) = ? OR UPPER(ps.serial_number) = ?)
+                LIMIT 1
+              `)
+              .get(sid, codeUpper, codeUpper, codeUpper) as any;
+            if (globalHit && globalHit.sale_id !== saleRow.id) {
+              throw new Error(
+                `DEVICE MISMATCH BLOCKED: Scanned sticker/serial "${codeUpper}" belongs to ${
+                  globalHit.other_inv ? `different Invoice ${globalHit.other_inv}` : `unsold inventory (${globalHit.status})`
+                } — NOT to ${saleRow.invoice_number}!`
+              );
+            }
+          }
+
+          const matchedScannedUnits = currentlySoldUnits.filter((u) => {
+            const bc = String(u.unit_barcode || '').toUpperCase();
+            const uc = String(u.unit_code || '').toUpperCase();
+            const sn = String(u.serial_number || '').toUpperCase();
+            return normalizedScanned.some((code) => code === bc || code === uc || code === sn);
+          });
+
+          if (matchedScannedUnits.length >= neededUnitsCount) {
+            targetUnits = matchedScannedUnits.slice(0, neededUnitsCount);
+          } else if (dto.acknowledgeMissingStickerOverride) {
+            if (!dto.manualChassisSerialNote || !dto.manualChassisSerialNote.trim()) {
+              throw new Error(
+                'MISSING STICKER OVERRIDE REQUIRES NOTE: Record the physical chassis/BIOS serial inspection note when overriding missing warranty sticker verification.'
+              );
+            }
+            targetUnits =
+              Array.isArray(req.unitIds) && req.unitIds.length > 0
+                ? currentlySoldUnits.filter((u) => req.unitIds!.includes(u.id)).slice(0, neededUnitsCount)
+                : currentlySoldUnits.slice(0, neededUnitsCount);
+          } else {
+            const expectedBadges = currentlySoldUnits
+              .map((u) => `${u.unit_code || 'UNIT'} (Sticker: ${u.unit_barcode || 'N/A'}, S/N: ${u.serial_number})`)
+              .join(' | ');
+            throw new Error(
+              `PHYSICAL DEVICE VERIFICATION REQUIRED: Scan the warranty barcode sticker or manufacturer S/N attached to "${si.product_name}" to confirm it is the exact same device sold on ${saleRow.invoice_number} [Expected: ${expectedBadges}].`
+            );
+          }
+        }
 
         const updatedUnitIds: string[] = [];
         for (const u of targetUnits) {
@@ -1339,6 +1576,9 @@ export class TradeOperationsRepository {
         refundMethod: String(dto.refundMethod || 'CASH'),
         reason: dto.reason.trim(),
         noWarrantyOverrideUsed: Boolean(dto.acknowledgeNoWarrantyOverride),
+        missingStickerOverrideUsed: Boolean(dto.acknowledgeMissingStickerOverride),
+        manualChassisSerialNote: dto.manualChassisSerialNote?.trim() || null,
+        verifiedDeviceCodes: (dto.scannedDeviceCodes || []).map((c) => String(c || '').trim()).filter(Boolean),
         totalRefundCents: finalRefundCents,
         items: syncRefundItems
       };
@@ -2497,11 +2737,30 @@ export class TradeOperationsRepository {
       }
     }
 
-    // 2b. STRICT ANTI-DOUBLE-SELL GUARD: Reject any unit/serial/barcode already marked SOLD!
-    for (const it of dto.items) {
-      for (const rawSn of it.serialNumbers || []) {
-        const token = String(rawSn || '').trim();
-        if (!token) continue;
+    // 2b. STRICT ANTI-DOUBLE-SELL GUARD & AUTOMATIC PHYSICAL WARRANTY BARCODE / UNIT BINDING:
+    // Every laptop/hardware item with serial_tracking_enabled = 1 (or warranty > 0 on Computer/Electronics/Solar shops)
+    // gets a concrete physical unit & scannable warranty sticker barcode bound to the invoice BEFORE signing — even if
+    // the cashier clicked the product chip without manually typing a serial number!
+    const claimedUnitIdsInBill = new Set<string>();
+    const preparedItems = dto.items.map((it) => {
+      const prodMeta = this.db
+        .prepare('SELECT id, name, serial_tracking_enabled, warranty_days, cost_price_cents FROM products WHERE id = ?')
+        .get(it.productId) as any;
+      const effectiveWarrantyDays = it.warrantyDays ?? prodMeta?.warranty_days ?? 0;
+      const isElectricalSanitaryStore = tradeCfg.tradeSubvertical === 'ELECTRICAL_SANITARY';
+
+      const explicitTokens = (it.serialNumbers || [])
+        .map((s) => String(s || '').trim())
+        .filter(Boolean);
+
+      const resolvedUnitsForLine: Array<{
+        existingId: string | null;
+        serialNumber: string;
+        unitCode: string;
+        unitBarcode: string;
+      }> = [];
+
+      for (const token of explicitTokens) {
         const unitHit = this.db
           .prepare(`
             SELECT ps.*, s.invoice_number as sale_invoice_number
@@ -2512,13 +2771,88 @@ export class TradeOperationsRepository {
             LIMIT 1
           `)
           .get(sid, token, token, token) as any;
-        if (unitHit && unitHit.status === 'SOLD') {
-          throw new Error(
-            `DOUBLE-SELL BLOCKED: Unit "${token}" (S/N: ${unitHit.serial_number}) was ALREADY SOLD on Invoice ${unitHit.sale_invoice_number || unitHit.sale_id || 'N/A'} (${(unitHit.sold_at || unitHit.updated_at || '').slice(0, 10)}) to ${unitHit.customer_name || 'Customer'}.`
-          );
+        if (unitHit) {
+          if (unitHit.status === 'SOLD') {
+            throw new Error(
+              `DOUBLE-SELL BLOCKED: Unit "${token}" (S/N: ${unitHit.serial_number}) was ALREADY SOLD on Invoice ${unitHit.sale_invoice_number || unitHit.sale_id || 'N/A'} (${(unitHit.sold_at || unitHit.updated_at || '').slice(0, 10)}) to ${unitHit.customer_name || 'Customer'}.`
+            );
+          }
+          claimedUnitIdsInBill.add(unitHit.id);
+          resolvedUnitsForLine.push({
+            existingId: unitHit.id,
+            serialNumber: unitHit.serial_number,
+            unitCode: unitHit.unit_code || `UNT-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+            unitBarcode: unitHit.unit_barcode || generateUniqueUnitBarcode(this.db, sid)
+          });
+        } else {
+          resolvedUnitsForLine.push({
+            existingId: null,
+            serialNumber: token,
+            unitCode: `UNT-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+            unitBarcode: generateUniqueUnitBarcode(this.db, sid)
+          });
         }
       }
-    }
+
+      const wholeUnitQty = Math.round(Number(it.quantity || 0));
+      const shouldAutoBindPhysicalWarrantyUnits =
+        wholeUnitQty > 0 &&
+        Math.abs(Number(it.quantity || 0) - wholeUnitQty) < 0.0001 &&
+        wholeUnitQty <= 30 &&
+        (Boolean(prodMeta?.serial_tracking_enabled) ||
+          (!isElectricalSanitaryStore && effectiveWarrantyDays > 0));
+
+      if (shouldAutoBindPhysicalWarrantyUnits && resolvedUnitsForLine.length < wholeUnitQty) {
+        const needed = wholeUnitQty - resolvedUnitsForLine.length;
+        // Prefer ON_DISPLAY units first, then IN_STOCK units not yet claimed in this bill
+        const availablePool = (this.db
+          .prepare(`
+            SELECT * FROM product_serials
+            WHERE store_id = ? AND product_id = ? AND status IN ('ON_DISPLAY', 'IN_STOCK')
+            ORDER BY CASE status WHEN 'ON_DISPLAY' THEN 0 ELSE 1 END, created_at ASC
+          `)
+          .all(sid, it.productId) as any[]).filter((u) => !claimedUnitIdsInBill.has(u.id));
+
+        for (let i = 0; i < needed; i++) {
+          const picked = availablePool[i];
+          if (picked) {
+            claimedUnitIdsInBill.add(picked.id);
+            resolvedUnitsForLine.push({
+              existingId: picked.id,
+              serialNumber: picked.serial_number,
+              unitCode: picked.unit_code || `UNT-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+              unitBarcode: picked.unit_barcode || generateUniqueUnitBarcode(this.db, sid)
+            });
+          } else {
+            // Mint a fresh tracked unit + physical warranty sticker barcode (27...) right on the invoice!
+            const unitCode = `UNT-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+            const unitBarcode = generateUniqueUnitBarcode(this.db, sid);
+            const autoSn = `SN-${Date.now().toString(36).toUpperCase().slice(-5)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+            resolvedUnitsForLine.push({
+              existingId: null,
+              serialNumber: autoSn,
+              unitCode,
+              unitBarcode
+            });
+          }
+        }
+      }
+
+      const invoiceSerialDisplayTokens = resolvedUnitsForLine.map((u) =>
+        u.unitBarcode && u.serialNumber !== u.unitBarcode
+          ? `${u.serialNumber} [Sticker:${u.unitBarcode}]`
+          : u.serialNumber
+      );
+
+      return {
+        ...it,
+        effectiveWarrantyDays,
+        unitCostCents: Number(prodMeta?.cost_price_cents || 0),
+        resolvedUnitsForLine,
+        serialNumbers: resolvedUnitsForLine.map((u) => u.serialNumber),
+        invoiceSerialDisplay: invoiceSerialDisplayTokens.join(', ') || undefined
+      };
+    });
 
     // 3. Ensure customer credit limit allows the financed/credit portion seamlessly
     const rawItemsGross = dto.items.reduce(
@@ -2609,15 +2943,15 @@ export class TradeOperationsRepository {
       transactionDiscountType: dto.transactionDiscountCents ? ('FIXED_AMOUNT' as any) : undefined,
       transactionDiscountValue: dto.transactionDiscountCents ? Math.round(dto.transactionDiscountCents) : undefined,
       notes: dto.notes,
-      items: dto.items.map((it) => ({
+      items: preparedItems.map((it) => ({
         productId: it.productId,
         variantId: it.variantId,
         quantity: it.quantity,
         unitPriceCents: it.unitPriceCents,
         discountType: it.discountCents ? ('FIXED_AMOUNT' as any) : undefined,
         discountValue: it.discountCents ? Math.round(it.discountCents) : undefined,
-        serialNumber: (it.serialNumbers || []).join(', ') || undefined,
-        warrantyDays: it.warrantyDays,
+        serialNumber: it.invoiceSerialDisplay || (it.serialNumbers || []).join(', ') || undefined,
+        warrantyDays: it.effectiveWarrantyDays,
         notes: it.technicalNote
       })),
       payments
@@ -2625,33 +2959,42 @@ export class TradeOperationsRepository {
 
     const sale = saleResult.sale as any;
     const nowIso = sale.createdAt || new Date().toISOString();
+    const soldWarrantyStickers: Array<{
+      unitId: string;
+      productId: string;
+      productName: string;
+      unitCode: string;
+      unitBarcode: string;
+      serialNumber: string;
+      warrantyDays: number;
+      warrantyExpiresAt: string | null;
+      invoiceNumber: string;
+    }> = [];
 
-    // 5. Update Serial / IMEI Lifecycle Registry to SOLD with exact warranty, salesman & cashier attribution!
+    // 5. Update Serial / IMEI Lifecycle Registry to SOLD with exact warranty, sticker barcode, salesman & cashier attribution!
     this.dbManager.runTransaction((db) => {
-      for (const it of dto.items) {
-        const prod = db.prepare('SELECT warranty_days FROM products WHERE id = ?').get(it.productId) as any;
-        const wDays = it.warrantyDays ?? prod?.warranty_days ?? 0;
+      for (const it of preparedItems) {
+        const prod = db.prepare('SELECT name, warranty_days FROM products WHERE id = ?').get(it.productId) as any;
+        const wDays = it.effectiveWarrantyDays;
         let warrantyExpiresAt: string | null = null;
         if (wDays > 0) {
           const exp = new Date(nowIso);
           exp.setDate(exp.getDate() + wDays);
           warrantyExpiresAt = computeLocalYmd(exp);
         }
-        for (const rawSn of it.serialNumbers || []) {
-          const sn = String(rawSn || '').trim();
-          if (!sn) continue;
-          const existingSn = db
-            .prepare(`
-              SELECT id FROM product_serials
-              WHERE store_id = ?
-                AND (UPPER(serial_number) = UPPER(?) OR UPPER(unit_barcode) = UPPER(?) OR UPPER(unit_code) = UPPER(?))
-              LIMIT 1
-            `)
-            .get(sid, sn, sn, sn) as any;
-          if (existingSn) {
+
+        // Also enable serial_tracking_enabled on product if physical units were bound
+        if (it.resolvedUnitsForLine.length > 0) {
+          db.prepare('UPDATE products SET serial_tracking_enabled = 1 WHERE id = ? AND serial_tracking_enabled = 0').run(it.productId);
+        }
+
+        for (const u of it.resolvedUnitsForLine) {
+          if (u.existingId) {
             db.prepare(`
               UPDATE product_serials
               SET status = 'SOLD',
+                  unit_code = COALESCE(unit_code, ?),
+                  unit_barcode = COALESCE(unit_barcode, ?),
                   sale_id = ?,
                   customer_id = ?,
                   customer_name = ?,
@@ -2665,6 +3008,8 @@ export class TradeOperationsRepository {
                   updated_at = ?
               WHERE id = ?
             `).run(
+              u.unitCode,
+              u.unitBarcode,
               sale.id,
               customerRow?.id || null,
               customerRow?.name || 'Walk-in Customer',
@@ -2676,31 +3021,41 @@ export class TradeOperationsRepository {
               resolvedCashierId,
               resolvedCashierName,
               nowIso,
-              existingSn.id
+              u.existingId
             );
-            const updatedSnRow = db.prepare('SELECT * FROM product_serials WHERE id = ?').get(existingSn.id) as any;
+            const updatedSnRow = db.prepare('SELECT * FROM product_serials WHERE id = ?').get(u.existingId) as any;
             if (updatedSnRow) {
-              this.enqueueSyncOnDb(db, 'PRODUCT_SERIAL', existingSn.id, SyncChangeType.UPDATE, updatedSnRow);
+              this.enqueueSyncOnDb(db, 'PRODUCT_SERIAL', u.existingId, SyncChangeType.UPDATE, updatedSnRow);
+              soldWarrantyStickers.push({
+                unitId: updatedSnRow.id,
+                productId: it.productId,
+                productName: prod?.name || 'Device',
+                unitCode: updatedSnRow.unit_code || u.unitCode,
+                unitBarcode: updatedSnRow.unit_barcode || u.unitBarcode,
+                serialNumber: updatedSnRow.serial_number,
+                warrantyDays: wDays,
+                warrantyExpiresAt,
+                invoiceNumber: sale.invoiceNumber
+              });
             }
           } else {
             const newSerId = `ser_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
-            const unitCode = `UNT-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-            const unitBarcode = generateUniqueUnitBarcode(db, sid);
             db.prepare(`
               INSERT INTO product_serials (
                 id, store_id, product_id, variant_id, serial_number, unit_code, unit_barcode,
-                status, sale_id, customer_id, customer_name, warranty_days, warranty_expires_at,
+                unit_cost_cents, status, sale_id, customer_id, customer_name, warranty_days, warranty_expires_at,
                 imported_at, sold_at, sold_by_salesman_id, sold_by_salesman_name,
                 sold_by_cashier_id, sold_by_cashier_name, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, 'SOLD', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'SOLD', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `).run(
               newSerId,
               sid,
               it.productId,
               it.variantId || null,
-              sn,
-              unitCode,
-              unitBarcode,
+              u.serialNumber,
+              u.unitCode,
+              u.unitBarcode,
+              it.unitCostCents,
               sale.id,
               customerRow?.id || null,
               customerRow?.name || 'Walk-in Customer',
@@ -2718,6 +3073,17 @@ export class TradeOperationsRepository {
             const insertedSnRow = db.prepare('SELECT * FROM product_serials WHERE id = ?').get(newSerId) as any;
             if (insertedSnRow) {
               this.enqueueSyncOnDb(db, 'PRODUCT_SERIAL', newSerId, SyncChangeType.INSERT, insertedSnRow);
+              soldWarrantyStickers.push({
+                unitId: insertedSnRow.id,
+                productId: it.productId,
+                productName: prod?.name || 'Device',
+                unitCode: u.unitCode,
+                unitBarcode: u.unitBarcode,
+                serialNumber: u.serialNumber,
+                warrantyDays: wDays,
+                warrantyExpiresAt,
+                invoiceNumber: sale.invoiceNumber
+              });
             }
           }
         }
@@ -2896,7 +3262,8 @@ export class TradeOperationsRepository {
       sale,
       changeDueCents: saleResult.changeDueCents,
       installmentContract: createdContractId ? this.getInstallmentContractById(createdContractId) : null,
-      signatureSeal
+      signatureSeal,
+      warrantyStickers: soldWarrantyStickers
     };
   }
 

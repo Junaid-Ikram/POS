@@ -348,7 +348,7 @@ test('2. Full Computer Shop Workflow: Display vs Backroom, Barcode Lookup, Sales
     assert.equal(sealByQr.isAuthentic, true);
     assert.equal(sealByQr.dossier.invoiceNumber, finalized.sale.invoiceNumber);
 
-    // G2. Non-serialized walk-in invoice with 0 Days Warranty (No Warranty selected on bill) + Admin Verified Seal Refund Workflow
+    // G2. Walk-in invoice WITHOUT manually typed serial -> AUTOMATICALLY binds physical unit & 13-digit warranty sticker barcode (`27...`)!
     const noWarrantySale = trade1.createSignedCommercialInvoice({
       storeId,
       userId: 'usr_cashier',
@@ -366,6 +366,17 @@ test('2. Full Computer Shop Workflow: Display vs Backroom, Barcode Lookup, Sales
         }
       ]
     });
+    assert.equal(noWarrantySale.warrantyStickers.length, 1, 'Must auto-bind a physical warranty sticker barcode even when serial was not manually typed');
+    const autoBoundSticker = noWarrantySale.warrantyStickers[0];
+    assert.equal(autoBoundSticker.unitBarcode.length, 13);
+    assert.ok(autoBoundSticker.unitBarcode.startsWith('27'));
+
+    // Scanning the physical laptop warranty sticker barcode directly on Seal Verifier resolves the signed invoice & marks exact device match!
+    const verifiedViaPhysicalSticker = trade1.verifyInvoiceOffline(autoBoundSticker.unitBarcode, storeId) as any;
+    assert.equal(verifiedViaPhysicalSticker.isAuthentic, true);
+    assert.equal(verifiedViaPhysicalSticker.dossier.invoiceNumber, noWarrantySale.sale.invoiceNumber);
+    assert.equal(verifiedViaPhysicalSticker.matchedByDeviceUnit.unitBarcode, autoBoundSticker.unitBarcode);
+
     const verifiedNoWarranty = trade1.verifyInvoiceOffline(noWarrantySale.signatureSeal.sealCode, storeId);
     assert.equal(verifiedNoWarranty.isAuthentic, true);
     assert.equal(verifiedNoWarranty.isVoidedOrRefunded, false);
@@ -374,7 +385,34 @@ test('2. Full Computer Shop Workflow: Display vs Backroom, Barcode Lookup, Sales
     assert.equal(verifiedNoWarranty.dossier.items[0].warrantyDays, 0);
     assert.equal(verifiedNoWarranty.dossier.items[0].warrantySelected, false);
     assert.equal(verifiedNoWarranty.dossier.items[0].warrantyStatus, 'NO_WARRANTY');
+    assert.equal(verifiedNoWarranty.dossier.items[0].units.length, 1, 'Dossier line item must display bound physical unit sticker');
+    assert.equal(verifiedNoWarranty.dossier.items[0].units[0].unitBarcode, autoBoundSticker.unitBarcode);
     assert.equal(verifiedNoWarranty.dossier.canAdminRefund, true);
+
+    // Physical Device Identity Check (`verifyPhysicalDeviceAgainstSale`) catches device-swap fraud!
+    const exactMatchCheck = trade1.verifyPhysicalDeviceAgainstSale({
+      saleId: noWarrantySale.sale.id,
+      scannedCode: autoBoundSticker.unitBarcode,
+      storeId
+    });
+    assert.equal(exactMatchCheck.matched, true);
+    assert.equal(exactMatchCheck.verdict, 'EXACT_DEVICE_MATCH');
+
+    const swappedOtherInvoiceCheck = trade1.verifyPhysicalDeviceAgainstSale({
+      saleId: noWarrantySale.sale.id,
+      scannedCode: displayUnit.unitBarcode, // Sold on `finalized.sale.id`, NOT `noWarrantySale.sale.id`!
+      storeId
+    });
+    assert.equal(swappedOtherInvoiceCheck.matched, false);
+    assert.equal(swappedOtherInvoiceCheck.verdict, 'BELONGS_TO_DIFFERENT_INVOICE');
+
+    const unknownFakeStickerCheck = trade1.verifyPhysicalDeviceAgainstSale({
+      saleId: noWarrantySale.sale.id,
+      scannedCode: '2799999999998',
+      storeId
+    });
+    assert.equal(unknownFakeStickerCheck.matched, false);
+    assert.equal(unknownFakeStickerCheck.verdict, 'UNKNOWN_STICKER_OR_SERIAL');
 
     const noWarrantyItemId = verifiedNoWarranty.dossier.items[0].saleItemId;
     const stockBeforeNoWarRefund = Number(
@@ -391,6 +429,7 @@ test('2. Full Computer Shop Workflow: Display vs Backroom, Barcode Lookup, Sales
           callerRole: 'CASHIER',
           reason: 'Cashier tried refunding',
           acknowledgeNoWarrantyOverride: true,
+          scannedDeviceCodes: [autoBoundSticker.unitBarcode],
           items: [{ saleItemId: noWarrantyItemId, quantity: 1, disposition: 'IN_STOCK' }]
         }),
       /ACCESS DENIED/i
@@ -406,12 +445,45 @@ test('2. Full Computer Shop Workflow: Display vs Backroom, Barcode Lookup, Sales
           callerRole: 'ADMIN',
           reason: 'Admin refund without ticking override',
           acknowledgeNoWarrantyOverride: false,
+          scannedDeviceCodes: [autoBoundSticker.unitBarcode],
           items: [{ saleItemId: noWarrantyItemId, quantity: 1, disposition: 'IN_STOCK' }]
         }),
       /NO WARRANTY ALERT/i
     );
 
-    // Admin approves exception refund with UNDER_REPAIR disposition -> does NOT add faulty laptop back into sellable stock!
+    // Admin refund WITHOUT scanning physical device warranty sticker is BLOCKED!
+    assert.throws(
+      () =>
+        trade1.processAdminInvoiceRefundFromSeal({
+          saleId: noWarrantySale.sale.id,
+          storeId,
+          callerUserId: 'usr_admin',
+          callerRole: 'ADMIN',
+          reason: 'Admin tried refunding without scanning physical laptop sticker',
+          acknowledgeNoWarrantyOverride: true,
+          scannedDeviceCodes: [],
+          items: [{ saleItemId: noWarrantyItemId, quantity: 1, disposition: 'UNDER_REPAIR' }]
+        }),
+      /PHYSICAL DEVICE VERIFICATION REQUIRED/i
+    );
+
+    // Admin refund with a SWAPPED laptop sticker from another invoice is BLOCKED (`DEVICE MISMATCH BLOCKED`)!
+    assert.throws(
+      () =>
+        trade1.processAdminInvoiceRefundFromSeal({
+          saleId: noWarrantySale.sale.id,
+          storeId,
+          callerUserId: 'usr_admin',
+          callerRole: 'ADMIN',
+          reason: 'Customer brought a different laptop sticker',
+          acknowledgeNoWarrantyOverride: true,
+          scannedDeviceCodes: [displayUnit.unitBarcode],
+          items: [{ saleItemId: noWarrantyItemId, quantity: 1, disposition: 'UNDER_REPAIR' }]
+        }),
+      /DEVICE MISMATCH BLOCKED/i
+    );
+
+    // Admin approves exception refund AFTER scanning exact matching physical laptop sticker (`autoBoundSticker.unitBarcode`) with UNDER_REPAIR disposition!
     const adminSealRefund = trade1.processAdminInvoiceRefundFromSeal({
       saleId: noWarrantySale.sale.id,
       storeId,
@@ -421,10 +493,12 @@ test('2. Full Computer Shop Workflow: Display vs Backroom, Barcode Lookup, Sales
       refundMethod: 'CASH',
       reason: 'Goodwill exception return — faulty display sent to repair',
       acknowledgeNoWarrantyOverride: true,
+      scannedDeviceCodes: [autoBoundSticker.unitBarcode],
       items: [{ saleItemId: noWarrantyItemId, quantity: 1, disposition: 'UNDER_REPAIR' }]
     });
     assert.equal(adminSealRefund.newStatus, 'REFUNDED');
     assert.equal(adminSealRefund.totalRefundCents, 6000000);
+    assert.equal(trade1.lookupUnitByBarcodeOrSerial(autoBoundSticker.unitBarcode, storeId)?.status, 'UNDER_REPAIR');
 
     const stockAfterUnderRepairRefund = Number(
       (t1.db.prepare('SELECT current_stock FROM inventory_levels WHERE store_id = ? AND product_id = ? AND variant_id IS NULL').get(storeId, laptop.id) as any)?.current_stock || 0
