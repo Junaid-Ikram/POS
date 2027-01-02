@@ -286,41 +286,74 @@ export const AdminHubScreen: React.FC<AdminHubScreenProps> = ({
     }
   }, [isTradeLicensed, licensePayload, user, activeNavTab, defaultHubTab]);
 
-  // Build dynamic navigation items strictly gated by BOTH License Entitlements AND User Role/Permissions
+  // Build grouped, easy-to-scan navigation items strictly gated by BOTH License Entitlements AND User Role/Permissions
   // Trade / Computer / Solar / Electronics / Sanitary shops NEVER use the thermal grocery register
   const canOpenRegister = !isTradeLicensed && EntitlementService.hasPermission(user, 'pos:checkout');
   const canOpenTradeInvoicing =
     isTradeLicensed && EntitlementService.canUserAccessAdminTab(licensePayload, user, 'TRADE_INVOICING');
-  const candidateNavItems = [
-    { id: 'OVERVIEW', label: 'Overview', icon: <LayoutGrid size={17} /> },
-    { id: 'TRADE_INVOICING', label: roleUp === 'SALES_EXEC' ? 'Salesman Counter' : roleUp === 'CASHIER' ? 'Cashier Counter' : 'Counter & Invoicing', icon: <FileText size={17} /> },
-    { id: 'TRADE_UNITS', label: 'Units & Barcodes', icon: <ScanBarcode size={17} /> },
-    { id: 'TRADE_REPAIRS', label: 'Customer Repairs', icon: <Wrench size={17} /> },
-    { id: 'TRADE_STOCK_IN', label: 'Stock In (GRN)', icon: <PackagePlus size={17} /> },
-    { id: 'TRADE_STOCK_OUT', label: 'Stock Out & Challans', icon: <PackageMinus size={17} /> },
-    { id: 'TRADE_INSTALLMENTS', label: 'EMI Installments', icon: <CalendarClock size={17} /> },
-    { id: 'TRADE_DEFAULTERS', label: 'Defaulters List', icon: <AlertOctagon size={17} /> },
-    { id: 'TRADE_WHATSAPP', label: 'WhatsApp Reminders', icon: <MessageSquare size={17} /> },
-    { id: 'TRADE_INVOICE_DESIGNER', label: 'Invoice Designer', icon: <Palette size={17} /> },
-    { id: 'TRADE_SEAL_VERIFIER', label: 'Seal Verification', icon: <ShieldCheck size={17} /> },
-    { id: 'TRADE_SETTINGS', label: 'Trade Settings', icon: <Sliders size={17} /> },
-    { id: 'SALES', label: 'Sales History', icon: <ShoppingBag size={17} /> },
-    { id: 'PRODUCTS', label: 'Products & Catalog', icon: <Package size={17} /> },
-    { id: 'BOUTIQUE', label: 'Boutique & Matrix', icon: <Layers size={17} /> },
-    { id: 'PHARMACY', label: 'Pharmacy & Formulary', icon: <Pill size={17} /> },
-    { id: 'RESTAURANT', label: 'Restaurant Floor', icon: <Utensils size={17} /> },
-    { id: 'INVENTORY', label: 'Inventory & Stock', icon: <Layers size={17} /> },
-    { id: 'PURCHASING', label: 'Vendors & POs', icon: <Truck size={17} /> },
-    { id: 'CUSTOMERS', label: 'Customers & Khata', icon: <Users size={17} /> },
-    { id: 'REPORTS', label: 'Reports & P&L', icon: <BarChart3 size={17} /> },
-    { id: 'STAFF', label: 'Staff Accounts', icon: <UserCheck size={17} /> },
-    { id: 'HARDWARE', label: 'Hardware', icon: <Cpu size={17} /> },
-    { id: 'SETTINGS', label: 'Store Settings', icon: <Settings size={17} /> },
-    { id: 'SUPPORT', label: 'Report Issue / Support', icon: <HelpCircle size={17} /> }
-  ];
+  const candidateNavItems: Array<{ id: string; label: string; group: string; icon: React.ReactNode }> = isTradeLicensed
+    ? [
+        // 1. Counter & Billing
+        { id: 'OVERVIEW', group: 'Counter & Billing', label: 'Dashboard', icon: <LayoutGrid size={16} /> },
+        {
+          id: 'TRADE_INVOICING',
+          group: 'Counter & Billing',
+          label: roleUp === 'SALES_EXEC' ? 'Salesman Counter' : roleUp === 'CASHIER' ? 'Cashier Counter' : 'Counter & Billing',
+          icon: <FileText size={16} />
+        },
+        { id: 'SALES', group: 'Counter & Billing', label: 'Sales History', icon: <ShoppingBag size={16} /> },
+        { id: 'TRADE_SEAL_VERIFIER', group: 'Counter & Billing', label: 'Verify Invoice Seal', icon: <ShieldCheck size={16} /> },
+
+        // 2. Catalog, Stock & Repairs
+        { id: 'PRODUCTS', group: 'Catalog & Stock', label: 'Products & Specs', icon: <Package size={16} /> },
+        { id: 'TRADE_UNITS', group: 'Catalog & Stock', label: 'Display & Barcodes', icon: <ScanBarcode size={16} /> },
+        { id: 'TRADE_STOCK_IN', group: 'Catalog & Stock', label: 'Stock In (GRN)', icon: <PackagePlus size={16} /> },
+        { id: 'TRADE_STOCK_OUT', group: 'Catalog & Stock', label: 'Stock Out & Challans', icon: <PackageMinus size={16} /> },
+        { id: 'TRADE_REPAIRS', group: 'Catalog & Stock', label: 'Customer Repairs', icon: <Wrench size={16} /> },
+        { id: 'PURCHASING', group: 'Catalog & Stock', label: 'Vendors & POs', icon: <Truck size={16} /> },
+
+        // 3. Installments & Khata
+        { id: 'TRADE_INSTALLMENTS', group: 'Installments & Khata', label: 'EMI Installments', icon: <CalendarClock size={16} /> },
+        { id: 'TRADE_DEFAULTERS', group: 'Installments & Khata', label: 'Defaulters', icon: <AlertOctagon size={16} /> },
+        { id: 'TRADE_WHATSAPP', group: 'Installments & Khata', label: 'WhatsApp Reminders', icon: <MessageSquare size={16} /> },
+        { id: 'CUSTOMERS', group: 'Installments & Khata', label: 'Customers & Khata', icon: <Users size={16} /> },
+
+        // 4. Design & Administration
+        { id: 'TRADE_INVOICE_DESIGNER', group: 'Design & Admin', label: 'Invoice Designer', icon: <Palette size={16} /> },
+        { id: 'REPORTS', group: 'Design & Admin', label: 'Reports & P&L', icon: <BarChart3 size={16} /> },
+        { id: 'STAFF', group: 'Design & Admin', label: 'Staff Accounts', icon: <UserCheck size={16} /> },
+        { id: 'TRADE_SETTINGS', group: 'Design & Admin', label: 'EMI & Defaulter Rules', icon: <Sliders size={16} /> },
+        { id: 'SETTINGS', group: 'Design & Admin', label: 'Store & Backups', icon: <Settings size={16} /> },
+        { id: 'SUPPORT', group: 'Design & Admin', label: 'Help & Support', icon: <HelpCircle size={16} /> }
+      ]
+    : [
+        { id: 'OVERVIEW', group: 'Operations', label: 'Overview', icon: <LayoutGrid size={16} /> },
+        { id: 'SALES', group: 'Operations', label: 'Sales History', icon: <ShoppingBag size={16} /> },
+        { id: 'PRODUCTS', group: 'Catalog & Stock', label: 'Products & Catalog', icon: <Package size={16} /> },
+        { id: 'BOUTIQUE', group: 'Catalog & Stock', label: 'Boutique & Matrix', icon: <Layers size={16} /> },
+        { id: 'PHARMACY', group: 'Catalog & Stock', label: 'Pharmacy & Formulary', icon: <Pill size={16} /> },
+        { id: 'RESTAURANT', group: 'Operations', label: 'Restaurant Floor', icon: <Utensils size={16} /> },
+        { id: 'INVENTORY', group: 'Catalog & Stock', label: 'Inventory & Stock', icon: <Layers size={16} /> },
+        { id: 'PURCHASING', group: 'Catalog & Stock', label: 'Vendors & POs', icon: <Truck size={16} /> },
+        { id: 'CUSTOMERS', group: 'Customers & Reports', label: 'Customers & Khata', icon: <Users size={16} /> },
+        { id: 'REPORTS', group: 'Customers & Reports', label: 'Reports & P&L', icon: <BarChart3 size={16} /> },
+        { id: 'STAFF', group: 'Administration', label: 'Staff Accounts', icon: <UserCheck size={16} /> },
+        { id: 'HARDWARE', group: 'Administration', label: 'Hardware', icon: <Cpu size={16} /> },
+        { id: 'SETTINGS', group: 'Administration', label: 'Store Settings', icon: <Settings size={16} /> },
+        { id: 'SUPPORT', group: 'Administration', label: 'Help & Support', icon: <HelpCircle size={16} /> }
+      ];
   const navItems = candidateNavItems.filter((item) =>
     item.id === 'SUPPORT' || EntitlementService.canUserAccessAdminTab(licensePayload, user, item.id)
   );
+  const groupedNavSections: Array<{ group: string; items: typeof navItems }> = [];
+  for (const item of navItems) {
+    let sec = groupedNavSections.find((g) => g.group === item.group);
+    if (!sec) {
+      sec = { group: item.group, items: [] };
+      groupedNavSections.push(sec);
+    }
+    sec.items.push(item);
+  }
 
   return (
     <div style={{
@@ -389,37 +422,61 @@ export const AdminHubScreen: React.FC<AdminHubScreenProps> = ({
             </button>
           </div>
 
-          {/* Navigation Links */}
-          <nav style={{ padding: '12px 10px', display: 'flex', flexDirection: 'column', gap: '3px', overflowY: 'auto', flex: 1 }}>
-            {navItems.map((nav) => {
-              const isActive = activeNavTab === nav.id;
-              return (
-                <button
-                  key={nav.id}
-                  type="button"
-                  onClick={() => setActiveNavTab(nav.id as any)}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '12px',
-                    width: '100%',
-                    padding: isSidebarCollapsed ? '10px 0' : '10px 14px',
-                    justifyContent: isSidebarCollapsed ? 'center' : 'flex-start',
-                    borderRadius: '8px',
-                    border: 'none',
-                    backgroundColor: isActive ? 'rgba(99, 102, 241, 0.16)' : 'transparent',
-                    color: isActive ? '#818cf8' : 'var(--text-secondary)',
-                    fontWeight: isActive ? 700 : 500,
-                    fontSize: '13px',
-                    cursor: 'pointer',
-                    transition: 'all 0.15s ease'
-                  }}
-                >
-                  <span style={{ display: 'flex', alignItems: 'center' }}>{nav.icon}</span>
-                  {!isSidebarCollapsed && <span>{nav.label}</span>}
-                </button>
-              );
-            })}
+          {/* Grouped Navigation Links */}
+          <nav style={{ padding: '8px 10px 12px', display: 'flex', flexDirection: 'column', gap: '10px', overflowY: 'auto', flex: 1 }}>
+            {groupedNavSections.map((section) => (
+              <div key={section.group} style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                {!isSidebarCollapsed && (
+                  <div
+                    style={{
+                      fontSize: '9.5px',
+                      fontWeight: 800,
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.07em',
+                      color: 'var(--text-muted)',
+                      padding: '4px 10px 3px',
+                      userSelect: 'none'
+                    }}
+                  >
+                    {section.group}
+                  </div>
+                )}
+                {section.items.map((nav) => {
+                  const isActive = activeNavTab === nav.id;
+                  return (
+                    <button
+                      key={nav.id}
+                      type="button"
+                      onClick={() => setActiveNavTab(nav.id as any)}
+                      title={isSidebarCollapsed ? `${section.group}: ${nav.label}` : undefined}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '10px',
+                        width: '100%',
+                        padding: isSidebarCollapsed ? '8px 0' : '7px 11px',
+                        justifyContent: isSidebarCollapsed ? 'center' : 'flex-start',
+                        borderRadius: '7px',
+                        border: 'none',
+                        backgroundColor: isActive ? 'rgba(99, 102, 241, 0.16)' : 'transparent',
+                        color: isActive ? '#818cf8' : 'var(--text-secondary)',
+                        fontWeight: isActive ? 700 : 500,
+                        fontSize: '12.5px',
+                        cursor: 'pointer',
+                        transition: 'all 0.15s ease'
+                      }}
+                    >
+                      <span style={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>{nav.icon}</span>
+                      {!isSidebarCollapsed && (
+                        <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {nav.label}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
           </nav>
         </div>
 

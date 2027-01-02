@@ -58,6 +58,93 @@ interface ProductManagementTabProps {
 
 type SizeGroupKey = keyof typeof STANDARD_SIZE_GROUPS;
 
+type ComputerHardwareItemType =
+  | 'LAPTOP'
+  | 'DESKTOP'
+  | 'GPU'
+  | 'MONITOR'
+  | 'STORAGE_RAM'
+  | 'COMPONENT'
+  | 'ACCESSORY';
+
+interface StructuredHardwareSpecs {
+  itemType: ComputerHardwareItemType;
+  brand: string;
+  condition: string;
+  cpu: string;
+  ram: string;
+  storage: string;
+  gpu: string;
+  display: string;
+  extras: string;
+}
+
+const HW_SPEC_MARKER = '__BM_HW_SPECS__:';
+
+const BRAND_PRESETS_BY_BIZ: Record<string, string[]> = {
+  computer_laptop: ['Lenovo', 'HP', 'Dell', 'Apple', 'ASUS', 'MSI', 'Acer', 'NVIDIA', 'AMD', 'Samsung', 'Kingston', 'Corsair'],
+  electronics_appliances: ['Gree', 'Haier', 'Dawlance', 'PEL', 'TCL', 'Samsung', 'LG', 'Kenwood', 'Orient'],
+  electrical_sanitary: ['Pakistan Cables', 'Fast Cables', 'Schneider', 'ABB', 'Popular Pipes', 'Master', 'Faisal', 'Sonex'],
+  solar_inverter: ['Jinko', 'Longi', 'Canadian Solar', 'JA Solar', 'Inverex', 'GoodWe', 'Solis', 'Growatt', 'Narada', 'Pylontech']
+};
+
+function inferHardwareTypeFromCategoryName(catName: string): ComputerHardwareItemType {
+  const low = (catName || '').toLowerCase();
+  if (low.includes('laptop') || low.includes('notebook')) return 'LAPTOP';
+  if (low.includes('desktop') || low.includes('workstation')) return 'DESKTOP';
+  if (low.includes('gpu') || low.includes('graphic')) return 'GPU';
+  if (low.includes('monitor') || low.includes('display')) return 'MONITOR';
+  if (low.includes('ram') || low.includes('ssd') || low.includes('storage')) return 'STORAGE_RAM';
+  if (low.includes('cpu') || low.includes('board')) return 'COMPONENT';
+  if (low.includes('peripheral') || low.includes('accessor')) return 'ACCESSORY';
+  return 'LAPTOP';
+}
+
+function composeStructuredTechnicalSpecs(bizType: string, s: StructuredHardwareSpecs, manualFallback: string): string {
+  const parts: string[] = [];
+  if (s.brand.trim()) parts.push(s.brand.trim());
+  if (bizType === 'computer_laptop') {
+    if (s.condition.trim()) parts.push(s.condition.trim());
+    if (s.cpu.trim()) parts.push(s.cpu.trim());
+    if (s.ram.trim()) parts.push(s.ram.trim());
+    if (s.storage.trim()) parts.push(s.storage.trim());
+    if (s.gpu.trim()) parts.push(s.gpu.trim());
+    if (s.display.trim()) parts.push(s.display.trim());
+    if (s.extras.trim()) parts.push(s.extras.trim());
+  } else {
+    if (s.cpu.trim()) parts.push(s.cpu.trim());
+    if (s.ram.trim()) parts.push(s.ram.trim());
+    if (s.storage.trim()) parts.push(s.storage.trim());
+    if (s.extras.trim()) parts.push(s.extras.trim());
+  }
+  return parts.length > 0 ? parts.join(' • ') : manualFallback.trim();
+}
+
+function parseStructuredSpecsFromDescription(desc?: string | null): StructuredHardwareSpecs | null {
+  if (!desc || !desc.includes(HW_SPEC_MARKER)) return null;
+  const idx = desc.indexOf(HW_SPEC_MARKER);
+  const rawJson = desc.slice(idx + HW_SPEC_MARKER.length).trim();
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (parsed && typeof parsed === 'object') {
+      return {
+        itemType: parsed.itemType || 'LAPTOP',
+        brand: parsed.brand || '',
+        condition: parsed.condition || 'Brand New (Box Pack)',
+        cpu: parsed.cpu || '',
+        ram: parsed.ram || '',
+        storage: parsed.storage || '',
+        gpu: parsed.gpu || '',
+        display: parsed.display || '',
+        extras: parsed.extras || ''
+      };
+    }
+  } catch {
+    // Fallback to plain technicalSpecs
+  }
+  return null;
+}
+
 interface MedicineVariantDraft {
   id?: string;
   key: string;
@@ -183,6 +270,19 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
   const [technicalSpecs, setTechnicalSpecs] = useState<string>('');
   const [bundlePromo, setBundlePromo] = useState<string>('');
   const [bulkTier, setBulkTier] = useState<string>('');
+
+  // Structured Hardware / Trade Specification State
+  const [hwItemType, setHwItemType] = useState<ComputerHardwareItemType>('LAPTOP');
+  const [hwBrand, setHwBrand] = useState<string>('');
+  const [hwCondition, setHwCondition] = useState<string>('Brand New (Box Pack)');
+  const [hwCpu, setHwCpu] = useState<string>('');
+  const [hwRam, setHwRam] = useState<string>('');
+  const [hwStorage, setHwStorage] = useState<string>('');
+  const [hwGpu, setHwGpu] = useState<string>('');
+  const [hwDisplay, setHwDisplay] = useState<string>('');
+  const [hwExtras, setHwExtras] = useState<string>('');
+  const [initialUnitPlacement, setInitialUnitPlacement] = useState<'ON_DISPLAY' | 'IN_STOCK'>('ON_DISPLAY');
+  const [initialSerialsInput, setInitialSerialsInput] = useState<string>('');
 
   const [isLoading, setIsLoading] = useState(false);
 
@@ -521,10 +621,10 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
       }).catch(() => {});
     }
     setSku(`SKU-${Date.now().toString().slice(-6)}`);
-    setCostPriceRupees(isBoutiqueLicensed ? 1800 : 100);
-    setSellingPriceRupees(isBoutiqueLicensed ? 2800 : 150);
-    setInitialStock(20);
-    setLowStockThreshold(10);
+    setCostPriceRupees(activeBusinessType === 'computer_laptop' ? 85000 : isBoutiqueLicensed ? 1800 : 100);
+    setSellingPriceRupees(activeBusinessType === 'computer_laptop' ? 98000 : isBoutiqueLicensed ? 2800 : 150);
+    setInitialStock(activeBusinessType === 'computer_laptop' ? 1 : isTradeLicensed ? 5 : 20);
+    setLowStockThreshold(activeBusinessType === 'computer_laptop' ? 2 : 10);
     setTaxRateId('');
     setUnit('PIECE');
     setIsWeighingScale(false);
@@ -565,10 +665,25 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
 
     // Grocery, Trade & General Retail defaults
     setWholesalePriceRupees(0);
-    setSerialTrackingEnabled(isTradeLicensed);
+    setSerialTrackingEnabled(
+      activeBusinessType === 'computer_laptop' ||
+      activeBusinessType === 'electronics_appliances' ||
+      activeBusinessType === 'solar_inverter'
+    );
     setWarrantyDays(isTradeLicensed ? 365 : 0);
     setModelNumber('');
     setTechnicalSpecs('');
+    setHwItemType(categories[0] ? inferHardwareTypeFromCategoryName(categories[0].name) : 'LAPTOP');
+    setHwBrand('');
+    setHwCondition('Brand New (Box Pack)');
+    setHwCpu('');
+    setHwRam('');
+    setHwStorage('');
+    setHwGpu('');
+    setHwDisplay('');
+    setHwExtras('');
+    setInitialUnitPlacement('ON_DISPLAY');
+    setInitialSerialsInput('');
     setBundlePromo('');
     setBulkTier('');
 
@@ -695,7 +810,33 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
     setSerialTrackingEnabled(Boolean(p.serialTrackingEnabled));
     setWarrantyDays(p.warrantyDays || 0);
     setModelNumber(p.modelNumber || '');
-    setTechnicalSpecs(p.technicalSpecs || p.description || '');
+    const cleanTech = String(p.technicalSpecs || '').split(HW_SPEC_MARKER)[0].trim();
+    const parsedHw = parseStructuredSpecsFromDescription(p.description) || parseStructuredSpecsFromDescription(p.technicalSpecs);
+    if (parsedHw) {
+      setHwItemType(parsedHw.itemType);
+      setHwBrand(parsedHw.brand);
+      setHwCondition(parsedHw.condition);
+      setHwCpu(parsedHw.cpu);
+      setHwRam(parsedHw.ram);
+      setHwStorage(parsedHw.storage);
+      setHwGpu(parsedHw.gpu);
+      setHwDisplay(parsedHw.display);
+      setHwExtras(parsedHw.extras);
+      setTechnicalSpecs(cleanTech);
+    } else {
+      const matchedCat = categories.find((c) => c.id === p.categoryId);
+      setHwItemType(matchedCat ? inferHardwareTypeFromCategoryName(matchedCat.name) : 'LAPTOP');
+      setHwBrand('');
+      setHwCondition('Brand New (Box Pack)');
+      setHwCpu('');
+      setHwRam('');
+      setHwStorage('');
+      setHwGpu('');
+      setHwDisplay('');
+      setHwExtras(cleanTech || String(p.description || '').split(HW_SPEC_MARKER)[0].trim());
+      setTechnicalSpecs(cleanTech);
+    }
+    setInitialSerialsInput('');
     setBundlePromo(typeof p.bundlePromo === 'string' ? p.bundlePromo : '');
     setBulkTier(typeof p.bulkTier === 'string' ? p.bulkTier : '');
     setShowMedicineDetails(isMed);
@@ -825,9 +966,42 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
 
       const resolvedUnit = isWeighingScale ? 'KG' : (unit || 'PIECE');
 
+      const structuredHwObj: StructuredHardwareSpecs = {
+        itemType: hwItemType,
+        brand: hwBrand.trim(),
+        condition: activeBusinessType === 'computer_laptop' ? hwCondition : '',
+        cpu: hwCpu.trim(),
+        ram: hwRam.trim(),
+        storage: hwStorage.trim(),
+        gpu: hwGpu.trim(),
+        display: hwDisplay.trim(),
+        extras: hwExtras.trim()
+      };
+      const composedTechSpecs = isTradeLicensed
+        ? composeStructuredTechnicalSpecs(activeBusinessType, structuredHwObj, technicalSpecs)
+        : '';
+      const structuredDescPayload = isTradeLicensed
+        ? `${composedTechSpecs ? `${composedTechSpecs}\n` : ''}${HW_SPEC_MARKER}${JSON.stringify(structuredHwObj)}`
+        : undefined;
+
+      const parsedInitialSerials = initialSerialsInput
+        .split(/[\n,;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const effectiveCreateStock =
+        !editingProduct && isTradeLicensed && serialTrackingEnabled && parsedInitialSerials.length > effectiveInitialStock
+          ? parsedInitialSerials.length
+          : effectiveInitialStock;
+      const shouldRegisterTrackedUnitsOnCreate =
+        !editingProduct &&
+        isTradeLicensed &&
+        serialTrackingEnabled &&
+        effectiveCreateStock > 0 &&
+        activeBusinessType !== 'electrical_sanitary';
+
       const payload: any = {
         name: name.trim(),
-        urduName: urduName.trim() || undefined,
+        urduName: !isTradeLicensed ? (urduName.trim() || undefined) : undefined,
         sku: cleanBaseSku,
         barcode: barcode.trim(),
         categoryId: categoryId || undefined,
@@ -838,10 +1012,10 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
         sellingPriceCents: hasPharmacyMultiVariants ? builtVariants![0].sellingPriceCents : sellCents,
         wholesalePriceCents: (isGeneralRetail || isTradeLicensed) && wholesalePriceRupees > 0 ? Money.toCents(wholesalePriceRupees) : 0,
         lowStockThreshold,
-        currentStock: effectiveInitialStock,
+        currentStock: shouldRegisterTrackedUnitsOnCreate ? 0 : effectiveCreateStock,
         fabric: isBoutiqueLicensed ? (fabric.trim() || undefined) : undefined,
         modelNumber: isTradeLicensed ? (modelNumber.trim() || undefined) : undefined,
-        technicalSpecs: isTradeLicensed ? (technicalSpecs.trim() || undefined) : undefined,
+        technicalSpecs: isTradeLicensed ? (composedTechSpecs || undefined) : undefined,
         hasVariants: Boolean(builtVariants && builtVariants.length > 0),
         variants: isBoutiqueLicensed || isPharmacyLicensed ? (builtVariants || []) : undefined,
         isWeighingScale: !isBoutiqueLicensed && !isTradeLicensed ? Boolean(isWeighingScale) : false,
@@ -853,7 +1027,7 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
         nearExpiryDiscountPct: effectiveMed && nearExpiryDiscountPct > 0 ? nearExpiryDiscountPct : 0,
         isControlledMedicine: effectiveMed ? isControlledMedicine : false,
         description: isTradeLicensed
-          ? technicalSpecs.trim() || undefined
+          ? structuredDescPayload
           : effectiveMed
             ? hasPharmacyMultiVariants
               ? [
@@ -876,13 +1050,39 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
       };
 
       if (editingProduct) {
-        await POSBridge.products.update(editingProduct.id, payload);
+        const updRes = await POSBridge.products.update(editingProduct.id, payload);
+        if (updRes && updRes.success === false) {
+          throw new Error(updRes.error || 'Failed to update product.');
+        }
       } else {
-        await POSBridge.products.create({
+        const createRes = await POSBridge.products.create({
           ...payload,
           storeId: activeStoreId,
-          initialStock: effectiveInitialStock
+          initialStock: shouldRegisterTrackedUnitsOnCreate ? 0 : effectiveCreateStock
         });
+        if (createRes && createRes.success === false) {
+          throw new Error(createRes.error || 'Failed to create product.');
+        }
+        const createdProdId = createRes?.data?.id || createRes?.id;
+        if (shouldRegisterTrackedUnitsOnCreate && createdProdId) {
+          const stockInRes = await POSBridge.trade.stockIn({
+            storeId: activeStoreId,
+            userId: user?.id,
+            productId: createdProdId,
+            quantity: effectiveCreateStock,
+            unitCostCents: costCents,
+            newSellingPriceCents: sellCents,
+            purchaseRef: 'INITIAL-CATALOG',
+            serialNumbers: parsedInitialSerials,
+            initialStatus: initialUnitPlacement,
+            autoGenerateUnitBarcodes: true,
+            warrantyDays: warrantyDays > 0 ? warrantyDays : 0,
+            notes: `Initial stock added on catalog creation (${initialUnitPlacement === 'ON_DISPLAY' ? 'On Display' : 'In Stock'})`
+          });
+          if (stockInRes && stockInRes.success === false) {
+            throw new Error(stockInRes.error || 'Product created, but unit serial/barcode registration failed.');
+          }
+        }
       }
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('billmate:products-updated'));
@@ -894,17 +1094,24 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
     }
   };
 
-  const namePlaceholder = isTradeLicensed
-    ? 'e.g. Inverex Nitrox 6kW Hybrid Inverter, 7/29 Copper Cable Coil, or HP EliteBook G9'
-    : isBoutiqueLicensed
-    ? "e.g. Men's Embroidered Cotton Kurta or Silk Dupatta"
-    : isPharmacyLicensed
-    ? 'e.g. Panadol Extra 500mg or Surgical Mask Box'
-    : isGroceryLicensed
-    ? 'e.g. Super Kernel Basmati Rice 5kg'
-    : isRestaurantLicensed
-    ? 'e.g. Chicken Karahi (Full) or Mint Margarita'
-    : 'e.g. Wireless Keyboard or Power Adapter';
+  const namePlaceholder =
+    activeBusinessType === 'computer_laptop'
+      ? 'e.g. Lenovo ThinkPad T14 Gen 4, HP EliteBook 840 G8, or ASUS RTX 4060'
+      : activeBusinessType === 'electronics_appliances'
+        ? 'e.g. Gree 1.5 Ton Fairy DC Inverter AC or Samsung 55" 4K QLED TV'
+        : activeBusinessType === 'electrical_sanitary'
+          ? 'e.g. Pakistan Cables 7/29 Pure Copper Coil or Popular 25mm PPRC Pipe'
+          : activeBusinessType === 'solar_inverter' || isTradeLicensed
+            ? 'e.g. Jinko 585W N-Type Bifacial Panel or Inverex Nitrox 6kW Hybrid Inverter'
+            : isBoutiqueLicensed
+              ? "e.g. Men's Embroidered Cotton Kurta or Silk Dupatta"
+              : isPharmacyLicensed
+                ? 'e.g. Panadol Extra 500mg or Surgical Mask Box'
+                : isGroceryLicensed
+                  ? 'e.g. Super Kernel Basmati Rice 5kg'
+                  : isRestaurantLicensed
+                    ? 'e.g. Chicken Karahi (Full) or Mint Margarita'
+                    : 'e.g. Wireless Keyboard or Power Adapter';
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: '14px' }}>
@@ -986,7 +1193,11 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
             <Search size={15} color="var(--text-muted)" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
             <input
               type="text"
-              placeholder="Search products by Name, Urdu, SKU, or Barcode..."
+              placeholder={
+                isTradeLicensed
+                  ? 'Search by Product, Brand, Model #, CPU/RAM/SSD Specs, SKU, or Barcode...'
+                  : 'Search products by Name, Urdu, SKU, or Barcode...'
+              }
               className="form-input"
               style={{ paddingLeft: '36px', height: '38px' }}
               value={searchQuery}
@@ -1203,9 +1414,52 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
                         {isMedicine ? <Pill size={14} color="var(--accent-indigo)" /> : null}
                         <span>{p.name}</span>
                       </div>
-                      {p.urduName && (
+                      {p.urduName && !isTradeLicensed && (
                         <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)', marginTop: '2px' }}>
                           {p.urduName}
+                        </div>
+                      )}
+                      {isTradeLicensed && (p.modelNumber || p.technicalSpecs) && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '4px' }}>
+                          {p.modelNumber && (
+                            <span
+                              className="mono"
+                              style={{
+                                fontSize: '10px',
+                                fontWeight: 700,
+                                padding: '1px 6px',
+                                borderRadius: '4px',
+                                backgroundColor: 'rgba(99, 102, 241, 0.12)',
+                                color: 'var(--accent-indigo)',
+                                border: '1px solid rgba(99, 102, 241, 0.28)'
+                              }}
+                            >
+                              Model: {p.modelNumber}
+                            </span>
+                          )}
+                          {p.technicalSpecs &&
+                            String(p.technicalSpecs)
+                              .split(HW_SPEC_MARKER)[0]
+                              .split('•')
+                              .map((s: string) => s.trim())
+                              .filter(Boolean)
+                              .slice(0, 6)
+                              .map((chip: string, cIdx: number) => (
+                                <span
+                                  key={cIdx}
+                                  style={{
+                                    fontSize: '10.5px',
+                                    fontWeight: 600,
+                                    padding: '1px 7px',
+                                    borderRadius: '4px',
+                                    backgroundColor: 'var(--bg-surface-elevated)',
+                                    color: 'var(--text-secondary)',
+                                    border: '1px solid var(--border-subtle)'
+                                  }}
+                                >
+                                  {chip}
+                                </span>
+                              ))}
                         </div>
                       )}
                       {isPharmacyLicensed && p.genericFormula && (
@@ -1408,7 +1662,7 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
       {/* Add / Edit Product Modal */}
       {isModalOpen && (
         <div className="modal-backdrop">
-          <div className="modal-container" style={{ maxWidth: isBoutiqueLicensed || (isPharmacyLicensed && useMedicineVariants) ? '860px' : '660px', width: '100%', maxHeight: '90vh', display: 'flex', flexDirection: 'column' }}>
+          <div className="modal-container" style={{ maxWidth: isTradeLicensed || isBoutiqueLicensed || (isPharmacyLicensed && useMedicineVariants) ? '860px' : '660px', width: '100%', maxHeight: '90vh', display: 'flex', flexDirection: 'column' }}>
             <div className="modal-header">
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                 <div style={{
@@ -1472,32 +1726,112 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
                 </div>
               )}
 
-              {/* Product Names */}
-              <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr', gap: '14px' }}>
-                <div className="form-group">
-                  <label className="form-label">Product Name (English) *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder={namePlaceholder}
-                    className="form-input"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    autoFocus
-                  />
+              {/* Product Name + Brand (for Trade/Computer) OR Urdu Name (for Retail/Grocery/Boutique/Restaurant) */}
+              {isTradeLicensed ? (
+                <div style={{ marginBottom: '12px' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1.45fr 0.9fr 0.85fr', gap: '12px' }}>
+                    <div className="form-group" style={{ marginBottom: 0 }}>
+                      <label className="form-label">
+                        {activeBusinessType === 'computer_laptop' ? 'Product / Laptop / Part Name *' : 'Product / Item Name *'}
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        placeholder={namePlaceholder}
+                        className="form-input"
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                        autoFocus
+                      />
+                    </div>
+                    <div className="form-group" style={{ marginBottom: 0 }}>
+                      <label className="form-label">Brand / Manufacturer</label>
+                      <input
+                        type="text"
+                        placeholder={
+                          activeBusinessType === 'computer_laptop'
+                            ? 'e.g. Lenovo, HP, Dell, ASUS'
+                            : activeBusinessType === 'electronics_appliances'
+                              ? 'e.g. Gree, Haier, Samsung'
+                              : activeBusinessType === 'electrical_sanitary'
+                                ? 'e.g. Pakistan Cables, Popular'
+                                : 'e.g. Jinko, Inverex, GoodWe'
+                        }
+                        className="form-input"
+                        value={hwBrand}
+                        onChange={(e) => setHwBrand(e.target.value)}
+                      />
+                    </div>
+                    <div className="form-group" style={{ marginBottom: 0 }}>
+                      <label className="form-label">Model / Part #</label>
+                      <input
+                        type="text"
+                        placeholder={
+                          activeBusinessType === 'computer_laptop'
+                            ? 'e.g. T14-G4 / RTX4060-O8G'
+                            : activeBusinessType === 'electronics_appliances'
+                              ? 'e.g. GS-18FITH / QA55Q60'
+                              : activeBusinessType === 'electrical_sanitary'
+                                ? 'e.g. 7/29-90M / PN20-25MM'
+                                : 'e.g. JKM585N / NITROX-6KW'
+                        }
+                        className="form-input mono"
+                        value={modelNumber}
+                        onChange={(e) => setModelNumber(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                  {/* Quick 1-Click Brand Pills */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap', marginTop: '7px' }}>
+                    <span style={{ fontSize: '10.5px', fontWeight: 700, color: 'var(--text-muted)' }}>Quick Brand:</span>
+                    {(BRAND_PRESETS_BY_BIZ[activeBusinessType] || BRAND_PRESETS_BY_BIZ.computer_laptop).map((b) => (
+                      <button
+                        key={b}
+                        type="button"
+                        onClick={() => setHwBrand(b)}
+                        style={{
+                          padding: '2px 8px',
+                          borderRadius: '999px',
+                          fontSize: '10.5px',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                          border: hwBrand.toLowerCase() === b.toLowerCase() ? '1.5px solid var(--accent-indigo)' : '1px solid var(--border-subtle)',
+                          backgroundColor: hwBrand.toLowerCase() === b.toLowerCase() ? 'var(--accent-soft)' : 'var(--bg-surface-elevated)',
+                          color: hwBrand.toLowerCase() === b.toLowerCase() ? 'var(--accent-indigo)' : 'var(--text-secondary)'
+                        }}
+                      >
+                        {b}
+                      </button>
+                    ))}
+                  </div>
                 </div>
+              ) : (
+                <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr', gap: '14px' }}>
+                  <div className="form-group">
+                    <label className="form-label">Product Name (English) *</label>
+                    <input
+                      type="text"
+                      required
+                      placeholder={namePlaceholder}
+                      className="form-input"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      autoFocus
+                    />
+                  </div>
 
-                <div className="form-group">
-                  <label className="form-label">Urdu / Regional Name</label>
-                  <input
-                    type="text"
-                    placeholder={isBoutiqueLicensed ? 'مثلاً کاٹن کرتا' : 'اردو نام'}
-                    className="form-input"
-                    value={urduName}
-                    onChange={(e) => setUrduName(e.target.value)}
-                  />
+                  <div className="form-group">
+                    <label className="form-label">Urdu / Regional Name</label>
+                    <input
+                      type="text"
+                      placeholder={isBoutiqueLicensed ? 'مثلاً کاٹن کرتا' : 'اردو نام'}
+                      className="form-input"
+                      value={urduName}
+                      onChange={(e) => setUrduName(e.target.value)}
+                    />
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* SKU, Barcode & Category */}
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.3fr 1.2fr', gap: '14px' }}>
@@ -1634,7 +1968,14 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
                       if (e.target.value === '__ADD_NEW__') {
                         setIsAddingCategory(true);
                       } else {
-                        setCategoryId(e.target.value);
+                        const nextCatId = e.target.value;
+                        setCategoryId(nextCatId);
+                        if (activeBusinessType === 'computer_laptop') {
+                          const catObj = categories.find((c) => c.id === nextCatId);
+                          if (catObj) {
+                            setHwItemType(inferHardwareTypeFromCategoryName(catObj.name));
+                          }
+                        }
                       }
                     }}
                   >
@@ -1787,6 +2128,303 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
                   </div>
                 </div>
               ) : null}
+
+              {/* ========================================================================
+                  STRUCTURED HARDWARE & TECHNICAL SPECIFICATIONS (RIGHT ABOVE PRICING!)
+                  ======================================================================== */}
+              {isTradeLicensed && (
+                <div
+                  style={{
+                    marginBottom: '14px',
+                    padding: '14px 16px',
+                    borderRadius: '11px',
+                    border: '1.5px solid rgba(99, 102, 241, 0.38)',
+                    backgroundColor: 'var(--accent-soft)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '11px'
+                  }}
+                >
+                  {activeBusinessType === 'computer_laptop' ? (
+                    <>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                        <div style={{ fontSize: '13px', fontWeight: 800, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '7px' }}>
+                          <Cpu size={16} color="var(--accent-indigo)" />
+                          <span>Laptop &amp; PC Hardware Specifications</span>
+                        </div>
+                        <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
+                          {(['Brand New (Box Pack)', 'Used / Imported (A+)', 'Open Box', 'Refurbished'] as const).map((cond) => (
+                            <button
+                              key={cond}
+                              type="button"
+                              onClick={() => setHwCondition(cond)}
+                              style={{
+                                padding: '3px 9px',
+                                borderRadius: '999px',
+                                fontSize: '10.5px',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                                border: hwCondition === cond ? '1.5px solid var(--accent-indigo)' : '1px solid var(--border-subtle)',
+                                backgroundColor: hwCondition === cond ? 'var(--accent-indigo)' : 'var(--bg-card)',
+                                color: hwCondition === cond ? '#ffffff' : 'var(--text-secondary)'
+                              }}
+                            >
+                              {cond}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Hardware Item Type Selector */}
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                        {(
+                          [
+                            { id: 'LAPTOP', label: 'Laptop / Notebook' },
+                            { id: 'DESKTOP', label: 'Desktop / Workstation' },
+                            { id: 'GPU', label: 'Graphics Card (GPU)' },
+                            { id: 'MONITOR', label: 'Monitor / Display' },
+                            { id: 'STORAGE_RAM', label: 'RAM / SSD / Storage' },
+                            { id: 'COMPONENT', label: 'CPU / Motherboard / PSU' },
+                            { id: 'ACCESSORY', label: 'Peripheral / Accessory' }
+                          ] as const
+                        ).map((ht) => (
+                          <button
+                            key={ht.id}
+                            type="button"
+                            onClick={() => setHwItemType(ht.id)}
+                            style={{
+                              padding: '5px 10px',
+                              borderRadius: '7px',
+                              fontSize: '11px',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                              border: hwItemType === ht.id ? '2px solid var(--accent-indigo)' : '1px solid var(--border-subtle)',
+                              backgroundColor: hwItemType === ht.id ? 'var(--bg-card)' : 'var(--bg-surface-elevated)',
+                              color: hwItemType === ht.id ? 'var(--accent-indigo)' : 'var(--text-secondary)'
+                            }}
+                          >
+                            {ht.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {(hwItemType === 'LAPTOP' || hwItemType === 'DESKTOP') && (
+                        <>
+                          <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr 1fr', gap: '10px' }}>
+                            <div>
+                              <label className="form-label" style={{ fontSize: '11px' }}>Processor (CPU &amp; Generation) *</label>
+                              <input
+                                type="text"
+                                className="form-input"
+                                style={{ fontSize: '12px' }}
+                                placeholder="e.g. Core i7-1365U (13th Gen) / Ryzen 7 / M3"
+                                value={hwCpu}
+                                onChange={(e) => setHwCpu(e.target.value)}
+                              />
+                            </div>
+                            <div>
+                              <label className="form-label" style={{ fontSize: '11px' }}>RAM (Capacity &amp; Type)</label>
+                              <input
+                                type="text"
+                                className="form-input"
+                                style={{ fontSize: '12px' }}
+                                placeholder="e.g. 16GB DDR5"
+                                value={hwRam}
+                                onChange={(e) => setHwRam(e.target.value)}
+                              />
+                              <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', marginTop: '4px' }}>
+                                {['8GB DDR4', '16GB DDR4', '16GB DDR5', '32GB DDR5'].map((r) => (
+                                  <button key={r} type="button" onClick={() => setHwRam(r)} style={{ fontSize: '9.5px', padding: '1px 6px', borderRadius: '4px', border: '1px solid var(--border-subtle)', backgroundColor: 'var(--bg-card)', color: 'var(--text-secondary)', cursor: 'pointer' }}>{r}</button>
+                                ))}
+                              </div>
+                            </div>
+                            <div>
+                              <label className="form-label" style={{ fontSize: '11px' }}>Storage (SSD / NVMe / HDD)</label>
+                              <input
+                                type="text"
+                                className="form-input"
+                                style={{ fontSize: '12px' }}
+                                placeholder="e.g. 512GB NVMe SSD"
+                                value={hwStorage}
+                                onChange={(e) => setHwStorage(e.target.value)}
+                              />
+                              <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', marginTop: '4px' }}>
+                                {['256GB NVMe', '512GB NVMe', '1TB NVMe', '2TB NVMe'].map((st) => (
+                                  <button key={st} type="button" onClick={() => setHwStorage(st)} style={{ fontSize: '9.5px', padding: '1px 6px', borderRadius: '4px', border: '1px solid var(--border-subtle)', backgroundColor: 'var(--bg-card)', color: 'var(--text-secondary)', cursor: 'pointer' }}>{st}</button>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1.2fr', gap: '10px' }}>
+                            <div>
+                              <label className="form-label" style={{ fontSize: '11px' }}>Graphics (GPU / VRAM)</label>
+                              <input
+                                type="text"
+                                className="form-input"
+                                style={{ fontSize: '12px' }}
+                                placeholder="e.g. Intel Iris Xe / RTX 4060 8GB"
+                                value={hwGpu}
+                                onChange={(e) => setHwGpu(e.target.value)}
+                              />
+                            </div>
+                            <div>
+                              <label className="form-label" style={{ fontSize: '11px' }}>
+                                {hwItemType === 'LAPTOP' ? 'Display / Screen Size' : 'Casing & Power Supply (PSU)'}
+                              </label>
+                              <input
+                                type="text"
+                                className="form-input"
+                                style={{ fontSize: '12px' }}
+                                placeholder={hwItemType === 'LAPTOP' ? 'e.g. 14" FHD+ IPS Touch / 15.6" 144Hz' : 'e.g. Lian Li Mesh • 750W 80+ Gold'}
+                                value={hwDisplay}
+                                onChange={(e) => setHwDisplay(e.target.value)}
+                              />
+                            </div>
+                            <div>
+                              <label className="form-label" style={{ fontSize: '11px' }}>OS / Battery / Keyboard / Color</label>
+                              <input
+                                type="text"
+                                className="form-input"
+                                style={{ fontSize: '12px' }}
+                                placeholder="e.g. Win 11 Pro • Backlit KB • Fingerprint"
+                                value={hwExtras}
+                                onChange={(e) => setHwExtras(e.target.value)}
+                              />
+                            </div>
+                          </div>
+                        </>
+                      )}
+
+                      {hwItemType === 'GPU' && (
+                        <div style={{ display: 'grid', gridTemplateColumns: '1.1fr 0.9fr 1fr 1fr', gap: '10px' }}>
+                          <div>
+                            <label className="form-label" style={{ fontSize: '11px' }}>GPU Chipset *</label>
+                            <input type="text" className="form-input" style={{ fontSize: '12px' }} placeholder="e.g. GeForce RTX 4060 Ti" value={hwCpu} onChange={(e) => setHwCpu(e.target.value)} />
+                          </div>
+                          <div>
+                            <label className="form-label" style={{ fontSize: '11px' }}>VRAM Memory</label>
+                            <input type="text" className="form-input" style={{ fontSize: '12px' }} placeholder="e.g. 8GB GDDR6 / 16GB" value={hwRam} onChange={(e) => setHwRam(e.target.value)} />
+                          </div>
+                          <div>
+                            <label className="form-label" style={{ fontSize: '11px' }}>Cooling / Edition</label>
+                            <input type="text" className="form-input" style={{ fontSize: '12px' }} placeholder="e.g. Triple Fan Gaming OC" value={hwDisplay} onChange={(e) => setHwDisplay(e.target.value)} />
+                          </div>
+                          <div>
+                            <label className="form-label" style={{ fontSize: '11px' }}>Bus / Power Connector</label>
+                            <input type="text" className="form-input" style={{ fontSize: '12px' }} placeholder="e.g. PCIe 4.0 • 8-Pin • 650W" value={hwExtras} onChange={(e) => setHwExtras(e.target.value)} />
+                          </div>
+                        </div>
+                      )}
+
+                      {hwItemType === 'MONITOR' && (
+                        <div style={{ display: 'grid', gridTemplateColumns: '0.8fr 1fr 1.1fr 1.1fr', gap: '10px' }}>
+                          <div>
+                            <label className="form-label" style={{ fontSize: '11px' }}>Screen Size *</label>
+                            <input type="text" className="form-input" style={{ fontSize: '12px' }} placeholder='e.g. 27" / 24" / 32"' value={hwDisplay} onChange={(e) => setHwDisplay(e.target.value)} />
+                          </div>
+                          <div>
+                            <label className="form-label" style={{ fontSize: '11px' }}>Resolution</label>
+                            <input type="text" className="form-input" style={{ fontSize: '12px' }} placeholder="e.g. 2K QHD (2560x1440)" value={hwCpu} onChange={(e) => setHwCpu(e.target.value)} />
+                          </div>
+                          <div>
+                            <label className="form-label" style={{ fontSize: '11px' }}>Refresh Rate &amp; Panel</label>
+                            <input type="text" className="form-input" style={{ fontSize: '12px' }} placeholder="e.g. 165Hz Fast IPS / 1ms" value={hwRam} onChange={(e) => setHwRam(e.target.value)} />
+                          </div>
+                          <div>
+                            <label className="form-label" style={{ fontSize: '11px' }}>Ports &amp; Stand</label>
+                            <input type="text" className="form-input" style={{ fontSize: '12px' }} placeholder="e.g. HDMI 2.1 + DP • Height Adj" value={hwExtras} onChange={(e) => setHwExtras(e.target.value)} />
+                          </div>
+                        </div>
+                      )}
+
+                      {(hwItemType === 'STORAGE_RAM' || hwItemType === 'COMPONENT' || hwItemType === 'ACCESSORY') && (
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1.1fr', gap: '10px' }}>
+                          <div>
+                            <label className="form-label" style={{ fontSize: '11px' }}>Capacity / Socket / Type *</label>
+                            <input type="text" className="form-input" style={{ fontSize: '12px' }} placeholder="e.g. 1TB NVMe / 16GB DDR5 / AM5" value={hwCpu} onChange={(e) => setHwCpu(e.target.value)} />
+                          </div>
+                          <div>
+                            <label className="form-label" style={{ fontSize: '11px' }}>Speed / Wattage / Rating</label>
+                            <input type="text" className="form-input" style={{ fontSize: '12px' }} placeholder="e.g. 7000 MB/s / 5600MHz / 750W" value={hwRam} onChange={(e) => setHwRam(e.target.value)} />
+                          </div>
+                          <div>
+                            <label className="form-label" style={{ fontSize: '11px' }}>Form Factor / Interface</label>
+                            <input type="text" className="form-input" style={{ fontSize: '12px' }} placeholder="e.g. M.2 2280 / SODIMM / USB-C" value={hwStorage} onChange={(e) => setHwStorage(e.target.value)} />
+                          </div>
+                          <div>
+                            <label className="form-label" style={{ fontSize: '11px' }}>Extra Details / Color</label>
+                            <input type="text" className="form-input" style={{ fontSize: '12px' }} placeholder="e.g. Heatsink / Wireless RGB" value={hwExtras} onChange={(e) => setHwExtras(e.target.value)} />
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <div style={{ fontSize: '13px', fontWeight: 800, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '7px' }}>
+                        <Cpu size={16} color="var(--accent-indigo)" />
+                        <span>
+                          {activeBusinessType === 'electronics_appliances'
+                            ? 'Appliance Capacity & Technical Specifications'
+                            : activeBusinessType === 'electrical_sanitary'
+                              ? 'Cable / Pipe Gauge, Material & Specifications'
+                              : 'Solar / Inverter Capacity & Technical Specifications'}
+                        </span>
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1.1fr', gap: '10px' }}>
+                        <div>
+                          <label className="form-label" style={{ fontSize: '11px' }}>
+                            {activeBusinessType === 'electronics_appliances' ? 'Capacity / Screen Size' : activeBusinessType === 'electrical_sanitary' ? 'Gauge / Size / Rating' : 'Wattage / kW Rating'}
+                          </label>
+                          <input
+                            type="text"
+                            className="form-input"
+                            style={{ fontSize: '12px' }}
+                            placeholder={activeBusinessType === 'electronics_appliances' ? 'e.g. 1.5 Ton / 55-inch / 16 Cu.Ft' : activeBusinessType === 'electrical_sanitary' ? 'e.g. 7/29 / 25mm / 32A' : 'e.g. 585W / 6kW / 51.2V 100Ah'}
+                            value={hwCpu}
+                            onChange={(e) => setHwCpu(e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          <label className="form-label" style={{ fontSize: '11px' }}>
+                            {activeBusinessType === 'electronics_appliances' ? 'Technology / Series' : activeBusinessType === 'electrical_sanitary' ? 'Material / Grade' : 'Cell / Inverter Type'}
+                          </label>
+                          <input
+                            type="text"
+                            className="form-input"
+                            style={{ fontSize: '12px' }}
+                            placeholder={activeBusinessType === 'electronics_appliances' ? 'e.g. DC Inverter T3 / 4K QLED' : activeBusinessType === 'electrical_sanitary' ? 'e.g. 99.9% Pure Copper / PN-20' : 'e.g. N-Type Bifacial / Dual MPPT IP65'}
+                            value={hwRam}
+                            onChange={(e) => setHwRam(e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          <label className="form-label" style={{ fontSize: '11px' }}>Voltage / Standard</label>
+                          <input
+                            type="text"
+                            className="form-input"
+                            style={{ fontSize: '12px' }}
+                            placeholder={activeBusinessType === 'electrical_sanitary' ? 'e.g. 450/750V / Hot & Cold' : 'e.g. 220V / 48V LiFePO4'}
+                            value={hwStorage}
+                            onChange={(e) => setHwStorage(e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          <label className="form-label" style={{ fontSize: '11px' }}>Additional Invoice Specs</label>
+                          <input
+                            type="text"
+                            className="form-input"
+                            style={{ fontSize: '12px' }}
+                            placeholder="Printed on A4 Invoice & Quotations"
+                            value={hwExtras}
+                            onChange={(e) => setHwExtras(e.target.value)}
+                          />
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
 
               {/* Pricing, Stock & Tax Rate */}
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1.15fr', gap: '12px' }}>
@@ -2783,35 +3421,46 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
               )}
 
               {/* ========================================================================
-                  TRADE, ELECTRONICS, SOLAR, COMPUTERS & SANITARY: Specs, Serial/IMEI & Warranty
+                  TRADE, ELECTRONICS, SOLAR, COMPUTERS & SANITARY: Display Placement, Serials & Warranty
                   ======================================================================== */}
               {isTradeLicensed && (
-                <div style={{ marginBottom: '14px', padding: '14px', border: '1px solid rgba(99, 102, 241, 0.35)', borderRadius: '10px', backgroundColor: 'var(--accent-soft)', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div style={{ marginBottom: '14px', padding: '14px', border: '1px solid var(--border-subtle)', borderRadius: '10px', backgroundColor: 'var(--bg-surface-elevated)', display: 'flex', flexDirection: 'column', gap: '12px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
                     <div style={{ fontSize: '12.5px', fontWeight: 800, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
                       <ShieldCheck size={15} color="var(--accent-indigo)" />
-                      <span>Model #, Technical Specs (A4 Invoice), Serial/IMEI &amp; Warranty</span>
+                      <span>
+                        {activeBusinessType === 'computer_laptop'
+                          ? 'Unit Barcodes, Showroom Display Placement & Warranty'
+                          : 'Serial Tracking, Trade Pricing & Warranty'}
+                      </span>
                     </div>
-                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 700, color: 'var(--accent-text)', cursor: 'pointer' }}>
-                      <input type="checkbox" checked={serialTrackingEnabled} onChange={(e) => setSerialTrackingEnabled(e.target.checked)} />
-                      <span>Track Individual Serial / IMEI Numbers</span>
-                    </label>
+                    {activeBusinessType !== 'electrical_sanitary' && (
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 700, color: 'var(--accent-text)', cursor: 'pointer' }}>
+                        <input type="checkbox" checked={serialTrackingEnabled} onChange={(e) => setSerialTrackingEnabled(e.target.checked)} />
+                        <span>Track Per-Unit Barcode &amp; Manufacturer Serial #</span>
+                      </label>
+                    )}
                   </div>
 
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: !editingProduct && serialTrackingEnabled && activeBusinessType !== 'electrical_sanitary' ? '1.15fr 1fr 1fr' : '1fr 1fr', gap: '10px' }}>
+                    {!editingProduct && serialTrackingEnabled && activeBusinessType !== 'electrical_sanitary' && (
+                      <div className="form-group" style={{ margin: 0 }}>
+                        <label className="form-label" style={{ fontSize: '11px' }}>Initial Stock Placement</label>
+                        <select
+                          className="form-select"
+                          style={{ fontSize: '12px' }}
+                          value={initialUnitPlacement}
+                          onChange={(e) => setInitialUnitPlacement(e.target.value as 'ON_DISPLAY' | 'IN_STOCK')}
+                        >
+                          <option value="ON_DISPLAY">On Display (Showroom — Ready for Salesmen)</option>
+                          <option value="IN_STOCK">In Stock (Backroom — Hidden from Salesmen)</option>
+                        </select>
+                      </div>
+                    )}
                     <div className="form-group" style={{ margin: 0 }}>
-                      <label className="form-label" style={{ fontSize: '11px' }}>Model / Part Number</label>
-                      <input
-                        type="text"
-                        placeholder="e.g. NITROX-6KW-48V or G9-I7-16-512"
-                        className="form-input mono"
-                        style={{ fontSize: '12px' }}
-                        value={modelNumber}
-                        onChange={(e) => setModelNumber(e.target.value)}
-                      />
-                    </div>
-                    <div className="form-group" style={{ margin: 0 }}>
-                      <label className="form-label" style={{ fontSize: '11px' }}>Contractor / Trade Price (PKR)</label>
+                      <label className="form-label" style={{ fontSize: '11px' }}>
+                        {activeBusinessType === 'electrical_sanitary' ? 'Contractor / Trade Price (PKR)' : 'Dealer / Wholesale Price (PKR)'}
+                      </label>
                       <input
                         type="number"
                         min="0"
@@ -2837,14 +3486,42 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                     <span style={{ fontSize: '10.5px', fontWeight: 700, color: 'var(--text-muted)' }}>Quick Warranty:</span>
-                    {[
-                      { label: 'No Warranty', days: 0 },
-                      { label: '6 Months', days: 180 },
-                      { label: '1 Year', days: 365 },
-                      { label: '2 Years', days: 730 },
-                      { label: '5 Years (Inverter/Battery)', days: 1825 },
-                      { label: '10 Years (Solar/Pipes)', days: 3650 }
-                    ].map((preset) => (
+                    {(activeBusinessType === 'computer_laptop'
+                      ? [
+                          { label: 'No Warranty', days: 0 },
+                          { label: '7 Days Check', days: 7 },
+                          { label: '15 Days Check', days: 15 },
+                          { label: '1 Month', days: 30 },
+                          { label: '6 Months', days: 180 },
+                          { label: '1 Year Official', days: 365 },
+                          { label: '2 Years', days: 730 },
+                          { label: '3 Years (GPU/SSD/Monitor)', days: 1095 }
+                        ]
+                      : activeBusinessType === 'electronics_appliances'
+                        ? [
+                            { label: 'No Warranty', days: 0 },
+                            { label: '1 Year Parts', days: 365 },
+                            { label: '2 Years', days: 730 },
+                            { label: '3 Years PCB', days: 1095 },
+                            { label: '5 Years Compressor', days: 1825 },
+                            { label: '10 Years Inverter Comp.', days: 3650 }
+                          ]
+                        : activeBusinessType === 'electrical_sanitary'
+                          ? [
+                              { label: 'No Warranty', days: 0 },
+                              { label: '6 Months', days: 180 },
+                              { label: '1 Year', days: 365 },
+                              { label: '5 Years', days: 1825 },
+                              { label: '10 Years (Pipes/Fittings)', days: 3650 }
+                            ]
+                          : [
+                              { label: 'No Warranty', days: 0 },
+                              { label: '1 Year', days: 365 },
+                              { label: '5 Years (Inverter/Battery)', days: 1825 },
+                              { label: '10 Years (Lithium/Product)', days: 3650 },
+                              { label: '12 Years (PV Panel)', days: 4380 }
+                            ]
+                    ).map((preset) => (
                       <button
                         key={preset.days}
                         type="button"
@@ -2863,17 +3540,21 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
                     ))}
                   </div>
 
-                  <div className="form-group" style={{ margin: 0 }}>
-                    <label className="form-label" style={{ fontSize: '11px' }}>Technical Specifications (Printed on Signed A4 Invoice &amp; BOQ Quotations)</label>
-                    <input
-                      type="text"
-                      placeholder="e.g. Dual MPPT 6000W, IP65 Waterproof, Pure Sinewave | Core i7-1355U, 16GB DDR5, 512GB NVMe"
-                      className="form-input"
-                      style={{ fontSize: '12px' }}
-                      value={technicalSpecs}
-                      onChange={(e) => setTechnicalSpecs(e.target.value)}
-                    />
-                  </div>
+                  {!editingProduct && serialTrackingEnabled && initialStock > 0 && activeBusinessType !== 'electrical_sanitary' && (
+                    <div className="form-group" style={{ margin: 0 }}>
+                      <label className="form-label" style={{ fontSize: '11px' }}>
+                        Manufacturer Serial Numbers for {initialStock} Initial Unit(s) (Optional — Unique Unit Codes &amp; Barcodes Auto-Generated)
+                      </label>
+                      <input
+                        type="text"
+                        className="form-input mono"
+                        style={{ fontSize: '12px' }}
+                        placeholder="Scan or type manufacturer S/N (comma-separated), or leave blank to auto-generate unique unit barcodes..."
+                        value={initialSerialsInput}
+                        onChange={(e) => setInitialSerialsInput(e.target.value)}
+                      />
+                    </div>
+                  )}
                 </div>
               )}
 

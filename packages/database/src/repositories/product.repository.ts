@@ -257,8 +257,8 @@ export class ProductRepository {
 
     if (trimmed) {
       const q = `%${trimmed}%`;
-      sql += ` AND (p.name LIKE ? OR p.sku LIKE ? OR p.barcode LIKE ? OR p.urdu_name LIKE ? OR p.description LIKE ? OR p.rack_location LIKE ?)`;
-      params.push(q, q, q, q, q, q);
+      sql += ` AND (p.name LIKE ? OR p.sku LIKE ? OR p.barcode LIKE ? OR p.urdu_name LIKE ? OR p.description LIKE ? OR p.rack_location LIKE ? OR p.model_number LIKE ? OR p.technical_specs LIKE ?)`;
+      params.push(q, q, q, q, q, q, q, q);
     }
 
     sql += ` ORDER BY p.name ASC LIMIT ?`;
@@ -290,8 +290,8 @@ export class ProductRepository {
 
     if (filters?.search && filters.search.trim()) {
       const q = `%${filters.search.trim()}%`;
-      sql += ` AND (p.name LIKE ? OR p.sku LIKE ? OR p.barcode LIKE ? OR p.urdu_name LIKE ? OR p.description LIKE ?)`;
-      params.push(q, q, q, q, q);
+      sql += ` AND (p.name LIKE ? OR p.sku LIKE ? OR p.barcode LIKE ? OR p.urdu_name LIKE ? OR p.description LIKE ? OR p.model_number LIKE ? OR p.technical_specs LIKE ?)`;
+      params.push(q, q, q, q, q, q, q);
     }
 
     if (filters?.lowStockOnly) {

@@ -660,11 +660,20 @@ export class EntitlementService {
       'TRADE_SETTINGS'
     ];
 
+    const isTrade = this.isFeatureLicensed(licensePayload, 'trade_electronics');
+    const resolvedBizType = resolveBusinessTypeFromFeatures(licensePayload?.features, licensePayload?.business_type);
+
     // License-level vertical checks first
     if (tabId === 'BOUTIQUE' && !this.isFeatureLicensed(licensePayload, 'boutique')) return false;
     if (tabId === 'PHARMACY' && !this.isFeatureLicensed(licensePayload, 'pharmacy')) return false;
     if (tabId === 'RESTAURANT' && !this.isFeatureLicensed(licensePayload, 'restaurant')) return false;
-    if (TRADE_TABS.includes(tabId) && !this.isFeatureLicensed(licensePayload, 'trade_electronics')) return false;
+    if (TRADE_TABS.includes(tabId) && !isTrade) return false;
+    // Electrical & Sanitary shops deal in bulk pipes/cables/fittings, not 3rd-party laptop repairs or display serial units
+    if (tabId === 'TRADE_REPAIRS' && resolvedBizType === 'electrical_sanitary' && roleUpper !== 'SUPER_ADMIN') return false;
+    if (tabId === 'TRADE_REPAIRS' && resolvedBizType === 'solar_inverter' && roleUpper !== 'SUPER_ADMIN') return false;
+    if (tabId === 'TRADE_UNITS' && resolvedBizType === 'electrical_sanitary') return false;
+    // Trade / Computer shops use dedicated Stock In (GRN), Stock Out & Display/Units tabs + A4 printer — hide duplicate grocery Inventory & thermal Hardware tabs
+    if (isTrade && (tabId === 'INVENTORY' || tabId === 'HARDWARE')) return false;
     if (tabId === 'INVENTORY' && !this.isFeatureLicensed(licensePayload, 'inventory')) return false;
     if (tabId === 'PURCHASING' && !this.isFeatureLicensed(licensePayload, 'purchasing')) return false;
     if (tabId === 'CUSTOMERS' && !this.isFeatureLicensed(licensePayload, 'customer_credit')) return false;

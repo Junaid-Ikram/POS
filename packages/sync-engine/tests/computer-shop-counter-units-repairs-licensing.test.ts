@@ -340,10 +340,29 @@ test('2. Full Computer Shop Workflow: Display vs Backroom, Barcode Lookup, Sales
     assert.equal(sealByQr.isAuthentic, true);
 
     const computerLicense = { features: resolveFeaturesForBusinessType('computer_laptop'), business_type: 'computer_laptop' };
+    const sanitaryLicense = { features: resolveFeaturesForBusinessType('electrical_sanitary'), business_type: 'electrical_sanitary' };
     assert.equal(
       EntitlementService.canUserAccessAdminTab(computerLicense, { role: 'CASHIER' }, 'TRADE_SEAL_VERIFIER'),
       true
     );
+    // Duplicate generic grocery INVENTORY and thermal HARDWARE tabs are hidden on trade/computer licenses
+    assert.equal(EntitlementService.canUserAccessAdminTab(computerLicense, { role: 'ADMIN' }, 'INVENTORY'), false);
+    assert.equal(EntitlementService.canUserAccessAdminTab(computerLicense, { role: 'ADMIN' }, 'HARDWARE'), false);
+    assert.equal(EntitlementService.canUserAccessAdminTab(computerLicense, { role: 'ADMIN' }, 'TRADE_REPAIRS'), true);
+    assert.equal(EntitlementService.canUserAccessAdminTab(sanitaryLicense, { role: 'ADMIN' }, 'TRADE_REPAIRS'), false);
+    assert.equal(EntitlementService.canUserAccessAdminTab(sanitaryLicense, { role: 'ADMIN' }, 'TRADE_UNITS'), false);
+
+    // Structured laptop specs & modelNumber search
+    const prodRepoSearch = new ProductRepository(t1.db);
+    prodRepoSearch.updateProduct(laptop.id, {
+      modelNumber: 'T14-G4-21HD',
+      technicalSpecs: 'Lenovo • Brand New (Box Pack) • Core i7-1365U • 16GB DDR5 • 512GB NVMe • 14" FHD+ IPS'
+    });
+    const bySpec = prodRepoSearch.listAll({ storeId, search: '16GB DDR5' });
+    assert.equal(bySpec.length, 1);
+    assert.equal(bySpec[0].id, laptop.id);
+    const byModel = prodRepoSearch.search('T14-G4-21HD', 50, storeId);
+    assert.equal(byModel.length, 1);
     assert.equal(EntitlementService.canViewCostPrice({ role: 'SALES_EXEC' }), false);
     assert.equal(EntitlementService.canViewCostPrice({ role: 'ADMIN' }), true);
 

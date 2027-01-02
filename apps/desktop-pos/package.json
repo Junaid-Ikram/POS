@@ -1,7 +1,7 @@
 {
   "name": "billmate-pos",
   "productName": "Billmate POS",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "type": "module",
   "private": true,
   "description": "Billmate Desktop POS - Commercial Cashier Terminal",

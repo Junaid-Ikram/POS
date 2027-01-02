@@ -376,7 +376,7 @@ export const TradeElectronicsHubTab: React.FC<{
         discountRupees: 0,
         serialNumbersInput: unit.serialNumber,
         warrantyDays: unit.warrantyDays || 365,
-        technicalNote: unit.unitCode ? `Unit ${unit.unitCode}` : ''
+        technicalNote: [unit.technical_specs, unit.unitCode ? `Unit ${unit.unitCode}` : ''].filter(Boolean).join(' • ')
       }
     ]);
     showToast('success', `Added ${unit.productName} (Code: ${unit.unitCode || unit.serialNumber}) to counter bill.`);
@@ -1150,16 +1150,24 @@ export const TradeElectronicsHubTab: React.FC<{
 
   const filteredCatalog = useMemo(() => {
     const q = productSearch.trim().toLowerCase();
-    if (!q) return products.slice(0, 30);
-    return products
+    const onDisplayProductIds = isSalesmanOnly
+      ? new Set(serials.filter((s) => s.status === 'ON_DISPLAY').map((s) => s.productId || s.product_id))
+      : null;
+    const base = isSalesmanOnly
+      ? products.filter((p) => !p.serialTrackingEnabled || onDisplayProductIds?.has(p.id))
+      : products;
+    if (!q) return base.slice(0, 30);
+    return base
       .filter(
         (p) =>
           (p.name || '').toLowerCase().includes(q) ||
           (p.sku || '').toLowerCase().includes(q) ||
-          (p.barcode || '').toLowerCase().includes(q)
+          (p.barcode || '').toLowerCase().includes(q) ||
+          (p.modelNumber || '').toLowerCase().includes(q) ||
+          (p.technicalSpecs || '').toLowerCase().includes(q)
       )
       .slice(0, 30);
-  }, [products, productSearch]);
+  }, [products, productSearch, isSalesmanOnly, serials]);
 
   const sectionTitleMap: Record<TradeSection, { title: string; subtitle: string }> = {
     INVOICING: {
@@ -1463,10 +1471,16 @@ export const TradeElectronicsHubTab: React.FC<{
                     type="button"
                     className="btn-secondary"
                     style={{ padding: '5px 10px', fontSize: '11px' }}
+                    title={p.technicalSpecs ? `${p.name} — ${p.technicalSpecs}` : p.name}
                     onClick={() => handleAddProductToDraft(p)}
                   >
                     <Plus size={11} />
                     <span>{p.name}</span>
+                    {p.technicalSpecs && (
+                      <span style={{ fontSize: '10px', color: 'var(--text-muted)', maxWidth: '180px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        • {p.technicalSpecs}
+                      </span>
+                    )}
                     <span className="mono" style={{ color: 'var(--price-text)', fontWeight: 800 }}>
                       {Money.formatPKR(p.sellingPriceCents)}
                     </span>
