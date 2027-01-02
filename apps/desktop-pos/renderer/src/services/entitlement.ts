@@ -127,6 +127,12 @@ export const BUSINESS_TYPE_STAFF_ROLES: Record<BusinessType, CreatableRoleOption
 };
 
 export function resolveBusinessTypeFromFeatures(features: string[] = [], explicitBusinessType?: string): BusinessType {
+  // Specific feature tags signed into the license always take priority over any stale outlet vertical
+  if (features.includes('computer_laptop') || features.some((f) => f.startsWith('computer_laptop:'))) return 'computer_laptop';
+  if (features.includes('electronics_appliances') || features.some((f) => f.startsWith('electronics_appliances:'))) return 'electronics_appliances';
+  if (features.includes('electrical_sanitary') || features.some((f) => f.startsWith('electrical_sanitary:'))) return 'electrical_sanitary';
+  if (features.includes('solar_inverter') || features.some((f) => f.startsWith('solar_inverter:'))) return 'solar_inverter';
+
   const exp = String(explicitBusinessType || '').toLowerCase();
   if (
     exp === 'computer_laptop' ||
@@ -142,10 +148,6 @@ export function resolveBusinessTypeFromFeatures(features: string[] = [], explici
   ) {
     return exp as BusinessType;
   }
-  if (features.includes('computer_laptop') || features.some((f) => f.startsWith('computer_laptop:'))) return 'computer_laptop';
-  if (features.includes('electronics_appliances') || features.some((f) => f.startsWith('electronics_appliances:'))) return 'electronics_appliances';
-  if (features.includes('electrical_sanitary') || features.some((f) => f.startsWith('electrical_sanitary:'))) return 'electrical_sanitary';
-  if (features.includes('solar_inverter') || features.some((f) => f.startsWith('solar_inverter:'))) return 'solar_inverter';
   if (features.includes('restaurant') || features.some((f) => f.startsWith('restaurant:'))) return 'restaurant';
   if (features.includes('grocery') || features.some((f) => f.startsWith('grocery:'))) return 'grocery';
   if (features.includes('boutique') || features.some((f) => f.startsWith('boutique:'))) return 'boutique';

@@ -372,7 +372,15 @@ function getActiveLicenseContext(): {
   const explicitType = String(artifact?.payload?.business_type || '').toLowerCase();
 
   let businessType: BusinessType = 'general_retail';
-  if (
+  if (features.includes('computer_laptop') || features.some((f) => f.startsWith('computer_laptop:'))) {
+    businessType = 'computer_laptop';
+  } else if (features.includes('electronics_appliances') || features.some((f) => f.startsWith('electronics_appliances:'))) {
+    businessType = 'electronics_appliances';
+  } else if (features.includes('electrical_sanitary') || features.some((f) => f.startsWith('electrical_sanitary:'))) {
+    businessType = 'electrical_sanitary';
+  } else if (features.includes('solar_inverter') || features.some((f) => f.startsWith('solar_inverter:'))) {
+    businessType = 'solar_inverter';
+  } else if (
     explicitType === 'computer_laptop' ||
     explicitType === 'electronics_appliances' ||
     explicitType === 'electrical_sanitary' ||
@@ -385,14 +393,6 @@ function getActiveLicenseContext(): {
     explicitType === 'general_retail'
   ) {
     businessType = explicitType as BusinessType;
-  } else if (features.includes('computer_laptop') || features.some((f) => f.startsWith('computer_laptop:'))) {
-    businessType = 'computer_laptop';
-  } else if (features.includes('electronics_appliances') || features.some((f) => f.startsWith('electronics_appliances:'))) {
-    businessType = 'electronics_appliances';
-  } else if (features.includes('electrical_sanitary') || features.some((f) => f.startsWith('electrical_sanitary:'))) {
-    businessType = 'electrical_sanitary';
-  } else if (features.includes('solar_inverter') || features.some((f) => f.startsWith('solar_inverter:'))) {
-    businessType = 'solar_inverter';
   } else if (features.includes('restaurant') || features.some((f) => f.startsWith('restaurant:'))) {
     businessType = 'restaurant';
   } else if (features.includes('grocery') || features.some((f) => f.startsWith('grocery:'))) {
@@ -1112,6 +1112,144 @@ async function syncTrustStoreWithAuthority(): Promise<void> {
   }
 }
 
+const DEFAULT_VERTICAL_CATEGORIES: Record<string, Array<{ name: string; code: string; desc: string }>> = {
+  PHARMACY: [
+    { name: 'Medicines & Antibiotics (Oral)', code: 'MED_ORAL', desc: 'Tablets, capsules and oral antibiotics' },
+    { name: 'Syrups, Drops & Suspensions', code: 'MED_SYRUP', desc: 'Liquid formulations and pediatric drops' },
+    { name: 'Injections & Vaccines', code: 'MED_INJ', desc: 'Injectables and cold-chain temperature vaccines' },
+    { name: 'Surgical & Medical Devices', code: 'MED_SURG', desc: 'Bandages, cannulas, syringes, diagnostic kits' },
+    { name: 'Baby Care & Nutrition', code: 'BABY_CARE', desc: 'Infant formula, diapers and baby wellness' },
+    { name: 'OTC & General Healthcare', code: 'MED_OTC', desc: 'Over-the-counter pain relief and supplements' }
+  ],
+  GROCERY: [
+    { name: 'Grains, Flour & Pulses', code: 'GRAINS_PULSES', desc: 'Atta, chawal, daal, sugar' },
+    { name: 'Dairy, Bakery & Eggs', code: 'DAIRY_BAKERY', desc: 'Fresh milk, yogurt, butter, bread' },
+    { name: 'Beverages, Tea & Juices', code: 'BEVERAGES', desc: 'Packaged tea, soft drinks, mineral water' },
+    { name: 'Spices, Oils & Condiments', code: 'SPICES_OIL', desc: 'Cooking oils, recipe spices, salt' },
+    { name: 'Snacks & Confectionery', code: 'SNACKS', desc: 'Biscuits, chips, chocolates' },
+    { name: 'Personal & Household Care', code: 'HOUSEHOLD', desc: 'Soaps, detergents, cleaning essentials' }
+  ],
+  BOUTIQUE: [
+    { name: 'Ready-to-Wear Stitched (Women)', code: 'STITCHED_WOMEN', desc: 'Pret, kurti, formal 3-piece suites' },
+    { name: 'Unstitched Fabric (Lawn & Silk)', code: 'UNSTITCHED', desc: 'Unstitched seasonal fabric' },
+    { name: 'Men Shalwar Kameez & Kurtas', code: 'MEN_WEAR', desc: 'Men formal and casual wear' },
+    { name: 'Footwear & Khussas', code: 'FOOTWEAR', desc: 'Traditional and casual footwear' },
+    { name: 'Accessories & Shawls', code: 'ACCESSORIES', desc: 'Dupattas, shawls, bags' }
+  ],
+  RESTAURANT: [
+    { name: 'Fast Food & Burgers', code: 'FAST_FOOD', desc: 'Burgers, sandwiches, fries' },
+    { name: 'Traditional Karahi & Handi', code: 'DESI_MAINS', desc: 'Chicken/Mutton karahi and curries' },
+    { name: 'Barbecue & Tandoor', code: 'BBQ_TANDOOR', desc: 'Seekh kabab, tikka, naan, roti' },
+    { name: 'Hot & Cold Beverages', code: 'CAFE_BEV', desc: 'Chai, green tea, cold drinks' },
+    { name: 'Desserts & Sweets', code: 'DESSERTS', desc: 'Kheer, gulab jamun, ice cream' }
+  ],
+  COMPUTER_LAPTOP: [
+    { name: 'Laptops & Notebooks', code: 'LAPTOPS', desc: 'Business laptops, gaming notebooks & ultrabooks' },
+    { name: 'Desktop PCs & Workstations', code: 'DESKTOPS', desc: 'Custom PC builds, towers & mini PCs' },
+    { name: 'Graphics Cards (GPUs) & CPUs', code: 'GPU_CPU', desc: 'NVIDIA/AMD GPUs, Intel/Ryzen processors & motherboards' },
+    { name: 'Monitors & Displays', code: 'MONITORS', desc: 'IPS, OLED & high-refresh gaming monitors' },
+    { name: 'RAM, SSDs & Storage', code: 'RAM_STORAGE', desc: 'DDR4/DDR5 memory, NVMe SSDs & HDDs' },
+    { name: 'Peripherals & Accessories', code: 'PERIPHERALS', desc: 'Keyboards, mice, headsets, chargers & docks' }
+  ],
+  ELECTRONICS_APPLIANCES: [
+    { name: 'Air Conditioners (Inverter AC)', code: 'INVERTER_AC', desc: 'Split & floor-standing DC inverter air conditioners' },
+    { name: 'LED & Smart TVs', code: 'SMART_TV', desc: '4K QLED, UHD & Smart LED televisions' },
+    { name: 'Refrigerators & Deep Freezers', code: 'FRIDGE_FREEZER', desc: 'Inverter refrigerators, dispensers & deep freezers' },
+    { name: 'Washing Machines & Dryers', code: 'WASHERS', desc: 'Automatic front/top-load washers & spinners' },
+    { name: 'Kitchen & Home Appliances', code: 'HOME_APPL', desc: 'Microwaves, ovens, geysers, fans & irons' }
+  ],
+  ELECTRICAL_SANITARY: [
+    { name: 'Electrical Cables & Wires', code: 'ELEC_CABLES', desc: 'Copper coils, power cables & flexible wiring' },
+    { name: 'Breakers, DB Boxes & Switchgear', code: 'SWITCHGEAR', desc: 'MCB/MCCB breakers, distribution boards & sockets' },
+    { name: 'LED Lighting & Ceiling Fans', code: 'LIGHT_FANS', desc: 'Panel lights, floodlights & inverter fans' },
+    { name: 'PPRC / uPVC Pipes & Fittings', code: 'PIPES_FIT', desc: 'Water supply & drainage pipes, elbows, valves & tees' },
+    { name: 'Sanitary Ware, Taps & Water Pumps', code: 'SANITARY_PUMPS', desc: 'Mixers, basins, tanks & domestic water motors' }
+  ],
+  SOLAR_INVERTER: [
+    { name: 'Solar PV Panels', code: 'SOLAR_PANELS', desc: 'Tier-1 N-Type / Bifacial solar modules' },
+    { name: 'Hybrid & On-Grid Inverters', code: 'SOLAR_INV', desc: 'Single-phase & three-phase IP65 solar inverters' },
+    { name: 'Lithium & Tubular Batteries', code: 'BATTERIES', desc: 'LiFePO4 wall/rack batteries & deep-cycle banks' },
+    { name: 'Mounting Structures & DC Cables', code: 'SOLAR_BOS', desc: 'L2/L3 galvanized frames, PV DC wire & MC4 connectors' },
+    { name: 'Solar Breakers, SPD & Earthing', code: 'SOLAR_PROT', desc: 'DC breakers, surge arrestors, changeovers & earthing kits' }
+  ],
+  TRADE_ELECTRONICS: [
+    { name: 'Computers, Laptops & Components', code: 'COMPUTERS_IT', desc: 'Laptops, GPUs, monitors, SSDs & custom PC hardware' },
+    { name: 'Home Appliances & Electronics', code: 'APPLIANCES', desc: 'Inverter ACs, LED TVs, refrigerators & washing machines' },
+    { name: 'Solar Panels, Inverters & Batteries', code: 'SOLAR_EPC', desc: 'Tier-1 PV panels, hybrid inverters, lithium & tubular batteries' },
+    { name: 'Electrical Cables, Breakers & Switchgear', code: 'ELEC_SUPPLIES', desc: 'Copper cables, DB boxes, breakers, lighting & switches' },
+    { name: 'Sanitary, Pipes, Fittings & Pumps', code: 'SANITARY_PIPES', desc: 'PPRC/uPVC pipes, bathroom fittings, water motors & tanks' }
+  ],
+  GENERAL_RETAIL: [
+    { name: 'Consumer Electronics & Gadgets', code: 'ELECTRONICS', desc: 'Mobile accessories, chargers, cables' },
+    { name: 'Stationery & Office Supplies', code: 'STATIONERY', desc: 'Notebooks, pens, paper' },
+    { name: 'Personal Care & Beauty', code: 'BEAUTY', desc: 'Cosmetics, skincare, perfumes' },
+    { name: 'Home & Kitchen Essentials', code: 'HOME_GOODS', desc: 'Kitchenware, home appliances' }
+  ]
+};
+
+function reconcileStoreVerticalOnLicenseRefresh(): void {
+  if (!dbManager) return;
+  try {
+    const ctx = getActiveLicenseContext();
+    if (!ctx.licenseId) return;
+    const dbVert =
+      ctx.businessType === 'pharmacy' ? 'PHARMACY' :
+      ctx.businessType === 'grocery' ? 'GROCERY' :
+      ctx.businessType === 'boutique' ? 'BOUTIQUE' :
+      ctx.businessType === 'restaurant' ? 'RESTAURANT' :
+      (ctx.businessType === 'computer_laptop' ||
+       ctx.businessType === 'electronics_appliances' ||
+       ctx.businessType === 'electrical_sanitary' ||
+       ctx.businessType === 'solar_inverter' ||
+       ctx.businessType === 'trade_electronics') ? 'TRADE_ELECTRONICS' :
+      'GENERAL_RETAIL';
+    const catKey =
+      ctx.businessType === 'computer_laptop' ? 'COMPUTER_LAPTOP' :
+      ctx.businessType === 'electronics_appliances' ? 'ELECTRONICS_APPLIANCES' :
+      ctx.businessType === 'electrical_sanitary' ? 'ELECTRICAL_SANITARY' :
+      ctx.businessType === 'solar_inverter' ? 'SOLAR_INVERTER' :
+      dbVert;
+    const targetCats = DEFAULT_VERTICAL_CATEGORIES[catKey] || DEFAULT_VERTICAL_CATEGORIES.GENERAL_RETAIL;
+
+    dbManager.runTransaction((db) => {
+      const stores = db.prepare('SELECT id, vertical FROM stores WHERE license_id = ?').all(ctx.licenseId) as any[];
+      const now = new Date().toISOString();
+      for (const st of stores) {
+        if (st.vertical !== dbVert) {
+          db.prepare('UPDATE stores SET vertical = ?, updated_at = ? WHERE id = ?').run(dbVert, now, st.id);
+        }
+        const targetIds = new Set(targetCats.map((c) => `cat_${c.code.toLowerCase()}_${String(st.id).slice(-6)}`));
+        const hasTargetAlready = db
+          .prepare('SELECT COUNT(*) as cnt FROM categories WHERE store_id = ? AND id = ?')
+          .get(st.id, Array.from(targetIds)[0] || '') as any;
+        if (!hasTargetAlready?.cnt) {
+          // Prune unused auto-seeded categories from a previous vertical ONLY when they have 0 products
+          const existingAutoCats = db
+            .prepare(`SELECT id FROM categories WHERE store_id = ? AND id LIKE 'cat_%'`)
+            .all(st.id) as any[];
+          for (const ec of existingAutoCats) {
+            if (!targetIds.has(ec.id)) {
+              const used = db.prepare('SELECT COUNT(*) as cnt FROM products WHERE category_id = ?').get(ec.id) as any;
+              if (!used?.cnt) {
+                db.prepare('DELETE FROM categories WHERE id = ?').run(ec.id);
+              }
+            }
+          }
+          for (const cat of targetCats) {
+            const catId = `cat_${cat.code.toLowerCase()}_${String(st.id).slice(-6)}`;
+            db.prepare(`
+              INSERT OR IGNORE INTO categories (id, store_id, name, code, description, sort_order, is_active, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?)
+            `).run(catId, st.id, cat.name, `${cat.code}_${String(st.id).slice(-6)}`, cat.desc, now, now);
+          }
+        }
+      }
+    });
+  } catch {
+    // Non-fatal reconciliation
+  }
+}
+
 async function attemptLeaseRenewal(customAuthorityUrl?: string): Promise<OnlineLicenseRefreshResult> {
   if (customAuthorityUrl && customAuthorityUrl.trim()) {
     let clean = customAuthorityUrl.trim();
@@ -1155,6 +1293,7 @@ async function attemptLeaseRenewal(customAuthorityUrl?: string): Promise<OnlineL
       }
     },
     onArtifactRefreshed: (artifact, syncToken) => {
+      reconcileStoreVerticalOnLicenseRefresh();
       updateSyncEngineStoreContext(
         resolveActiveStoreId(artifact.payload.business_id),
         artifact.payload.max_devices,
@@ -1963,53 +2102,13 @@ ipcMain.handle('pos:onboarding:complete', async (event: IpcMainInvokeEvent, payl
     }
 
     // 4. Insert Default Vertical Taxonomy / Categories scoped to storeId
-    const verticalCategories: Record<string, Array<{ name: string; code: string; desc: string }>> = {
-      PHARMACY: [
-        { name: 'Medicines & Antibiotics (Oral)', code: 'MED_ORAL', desc: 'Tablets, capsules and oral antibiotics' },
-        { name: 'Syrups, Drops & Suspensions', code: 'MED_SYRUP', desc: 'Liquid formulations and pediatric drops' },
-        { name: 'Injections & Vaccines', code: 'MED_INJ', desc: 'Injectables and cold-chain temperature vaccines' },
-        { name: 'Surgical & Medical Devices', code: 'MED_SURG', desc: 'Bandages, cannulas, syringes, diagnostic kits' },
-        { name: 'Baby Care & Nutrition', code: 'BABY_CARE', desc: 'Infant formula, diapers and baby wellness' },
-        { name: 'OTC & General Healthcare', code: 'MED_OTC', desc: 'Over-the-counter pain relief and supplements' }
-      ],
-      GROCERY: [
-        { name: 'Grains, Flour & Pulses', code: 'GRAINS_PULSES', desc: 'Atta, chawal, daal, sugar' },
-        { name: 'Dairy, Bakery & Eggs', code: 'DAIRY_BAKERY', desc: 'Fresh milk, yogurt, butter, bread' },
-        { name: 'Beverages, Tea & Juices', code: 'BEVERAGES', desc: 'Packaged tea, soft drinks, mineral water' },
-        { name: 'Spices, Oils & Condiments', code: 'SPICES_OIL', desc: 'Cooking oils, recipe spices, salt' },
-        { name: 'Snacks & Confectionery', code: 'SNACKS', desc: 'Biscuits, chips, chocolates' },
-        { name: 'Personal & Household Care', code: 'HOUSEHOLD', desc: 'Soaps, detergents, cleaning essentials' }
-      ],
-      BOUTIQUE: [
-        { name: 'Ready-to-Wear Stitched (Women)', code: 'STITCHED_WOMEN', desc: 'Pret, kurti, formal 3-piece suites' },
-        { name: 'Unstitched Fabric (Lawn & Silk)', code: 'UNSTITCHED', desc: 'Unstitched seasonal fabric' },
-        { name: 'Men Shalwar Kameez & Kurtas', code: 'MEN_WEAR', desc: 'Men formal and casual wear' },
-        { name: 'Footwear & Khussas', code: 'FOOTWEAR', desc: 'Traditional and casual footwear' },
-        { name: 'Accessories & Shawls', code: 'ACCESSORIES', desc: 'Dupattas, shawls, bags' }
-      ],
-      RESTAURANT: [
-        { name: 'Fast Food & Burgers', code: 'FAST_FOOD', desc: 'Burgers, sandwiches, fries' },
-        { name: 'Traditional Karahi & Handi', code: 'DESI_MAINS', desc: 'Chicken/Mutton karahi and curries' },
-        { name: 'Barbecue & Tandoor', code: 'BBQ_TANDOOR', desc: 'Seekh kabab, tikka, naan, roti' },
-        { name: 'Hot & Cold Beverages', code: 'CAFE_BEV', desc: 'Chai, green tea, cold drinks' },
-        { name: 'Desserts & Sweets', code: 'DESSERTS', desc: 'Kheer, gulab jamun, ice cream' }
-      ],
-      TRADE_ELECTRONICS: [
-        { name: 'Solar Panels, Inverters & Batteries', code: 'SOLAR_EPC', desc: 'Tier-1 PV panels, hybrid inverters, lithium & tubular batteries' },
-        { name: 'Electrical Cables, Breakers & Switchgear', code: 'ELEC_SUPPLIES', desc: 'Copper cables, DB boxes, breakers, lighting & switches' },
-        { name: 'Sanitary, Pipes, Fittings & Pumps', code: 'SANITARY_PIPES', desc: 'PPRC/uPVC pipes, bathroom fittings, water motors & tanks' },
-        { name: 'Computers, Laptops & Components', code: 'COMPUTERS_IT', desc: 'Laptops, GPUs, monitors, SSDs & custom PC hardware' },
-        { name: 'Home Appliances & Electronics', code: 'APPLIANCES', desc: 'Inverter ACs, LED TVs, refrigerators & washing machines' }
-      ],
-      GENERAL_RETAIL: [
-        { name: 'Consumer Electronics & Gadgets', code: 'ELECTRONICS', desc: 'Mobile accessories, chargers, cables' },
-        { name: 'Stationery & Office Supplies', code: 'STATIONERY', desc: 'Notebooks, pens, paper' },
-        { name: 'Personal Care & Beauty', code: 'BEAUTY', desc: 'Cosmetics, skincare, perfumes' },
-        { name: 'Home & Kitchen Essentials', code: 'HOME_GOODS', desc: 'Kitchenware, home appliances' }
-      ]
-    };
-
-    const categories = verticalCategories[payload.vertical] || verticalCategories.GENERAL_RETAIL;
+    const mappedCategoryKey =
+      businessType === 'computer_laptop' ? 'COMPUTER_LAPTOP' :
+      businessType === 'electronics_appliances' ? 'ELECTRONICS_APPLIANCES' :
+      businessType === 'electrical_sanitary' ? 'ELECTRICAL_SANITARY' :
+      businessType === 'solar_inverter' ? 'SOLAR_INVERTER' :
+      payload.vertical;
+    const categories = DEFAULT_VERTICAL_CATEGORIES[mappedCategoryKey] || DEFAULT_VERTICAL_CATEGORIES[payload.vertical] || DEFAULT_VERTICAL_CATEGORIES.GENERAL_RETAIL;
     for (const cat of categories) {
       const catId = `cat_${cat.code.toLowerCase()}_${storeId.slice(-6)}`;
       db.prepare(`
@@ -2095,10 +2194,16 @@ ipcMain.handle('pos:onboarding:complete', async (event: IpcMainInvokeEvent, payl
       const cashierId = `usr_cashier_${Date.now()}`;
       const cashierSalt = crypto.randomBytes(16).toString('hex');
       const cashierPinHash = crypto.pbkdf2Sync(payload.cashierPin.trim(), cashierSalt, 10000, 32, 'sha256').toString('hex');
+      const isTradeType =
+        businessType === 'computer_laptop' ||
+        businessType === 'electronics_appliances' ||
+        businessType === 'electrical_sanitary' ||
+        businessType === 'solar_inverter' ||
+        businessType === 'trade_electronics';
       const cashierRole =
         businessType === 'pharmacy'
           ? 'PHARMACIST'
-          : businessType === 'trade_electronics'
+          : isTradeType
             ? 'SALES_EXEC'
             : 'CASHIER';
       const defaultCashierPerms =

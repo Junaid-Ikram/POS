@@ -37,7 +37,8 @@ export const StaffManagementTab: React.FC<StaffManagementTabProps> = ({ currentU
   const creatableRoles: CreatableRoleOption[] = EntitlementService.getCreatableRoles(licensePayload).filter(
     (r) => isCurrentUserAdmin || r.role !== 'ADMIN'
   );
-  const businessType = resolveBusinessTypeFromFeatures(licensePayload?.features);
+  const businessType = resolveBusinessTypeFromFeatures(licensePayload?.features, licensePayload?.business_type);
+  const isTradeLicensed = EntitlementService.isFeatureLicensed(licensePayload, 'trade_electronics');
 
   // Group built-in roles by group
   const roleGroups: Record<string, CreatableRoleOption[]> = {};
@@ -52,15 +53,32 @@ export const StaffManagementTab: React.FC<StaffManagementTabProps> = ({ currentU
   const isPharmacy = features.includes('pharmacy') || features.some((f: string) => f.startsWith('pharmacy:'));
 
   const PERMISSION_GROUPS = [
-    {
-      title: 'POS & Billing',
-      permissions: [
-        { id: 'pos:checkout', label: 'Ring up sales & process payments' },
-        { id: 'pos:apply_discount', label: 'Apply line item or order discounts' },
-        { id: 'pos:process_refund', label: 'Process product refunds & returns' },
-        { id: 'pos:reprint_receipt', label: 'Reprint past transaction slips' }
-      ]
-    },
+    ...(isTradeLicensed
+      ? [
+          {
+            title: 'Counter, Units, Repairs & Anti-Forgery',
+            permissions: [
+              { id: 'trade:draft_sales', label: 'Create Salesman Draft Sales from On-Display units' },
+              { id: 'trade:invoicing', label: 'Finalize Cashier payments & issue signed A4 invoices' },
+              { id: 'trade:verify_invoice', label: 'Verify signed paper invoice seals (QR / Barcode)' },
+              { id: 'trade:repairs', label: 'Log customer repair intake & 3rd-party handovers' },
+              { id: 'trade:stock_in', label: 'Record Stock-In (GRN) & unit barcode generation' },
+              { id: 'trade:stock_out', label: 'Issue Stock-Out & site delivery challans' },
+              { id: 'trade:whatsapp_reminders', label: 'Dispatch WhatsApp reminders & follow up defaulters' }
+            ]
+          }
+        ]
+      : [
+          {
+            title: 'POS & Billing',
+            permissions: [
+              { id: 'pos:checkout', label: 'Ring up sales & process payments' },
+              { id: 'pos:apply_discount', label: 'Apply line item or order discounts' },
+              { id: 'pos:process_refund', label: 'Process product refunds & returns' },
+              { id: 'pos:reprint_receipt', label: 'Reprint past transaction slips' }
+            ]
+          }
+        ]),
     ...(isRestaurant ? [{
       title: 'Restaurant Operations',
       permissions: [

@@ -25,7 +25,11 @@ import {
   ShieldCheck
 } from 'lucide-react';
 import { POSBridge } from '../../api/pos-bridge.ts';
-import { EntitlementService } from '../../services/entitlement.ts';
+import {
+  BUSINESS_TYPE_DISPLAY_LABELS,
+  EntitlementService,
+  resolveBusinessTypeFromFeatures
+} from '../../services/entitlement.ts';
 import { Money } from '../../../../../../packages/domain/src/money.ts';
 import {
   generateValidEan13Barcode,
@@ -111,6 +115,7 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
   const isBoutiqueLicensed = EntitlementService.isFeatureLicensed(licensePayload, 'boutique');
   const isRestaurantLicensed = EntitlementService.isFeatureLicensed(licensePayload, 'restaurant');
   const isTradeLicensed = EntitlementService.isFeatureLicensed(licensePayload, 'trade_electronics');
+  const activeBusinessType = resolveBusinessTypeFromFeatures(licensePayload?.features, licensePayload?.business_type);
   const canViewCostPrice = EntitlementService.canViewCostPrice(user);
   const isGeneralRetail =
     !isPharmacyLicensed &&
@@ -1425,7 +1430,7 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
                   </h3>
                   <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
                     {isTradeLicensed
-                      ? 'Solar, Electrical, Sanitary, Computer & Electronics Catalog'
+                      ? `${BUSINESS_TYPE_DISPLAY_LABELS[activeBusinessType] || 'Trade & Electronics'} Catalog`
                       : isBoutiqueLicensed
                       ? 'Boutique Apparel & Accessories Catalog'
                       : isPharmacyLicensed
@@ -1658,23 +1663,41 @@ export const ProductManagementTab: React.FC<ProductManagementTabProps> = ({
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap', gap: '6px' }}>
                     <label className="form-label" style={{ margin: 0, display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
                       <Cpu size={13} color="var(--accent-indigo)" />
-                      <span>Trade / Engineering Unit of Measure</span>
+                      <span>Unit of Measure</span>
                     </label>
                     <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                      Supports piece items, cable coils/metres, pipe lengths, complete sets &amp; solar kW systems
+                      {activeBusinessType === 'computer_laptop' || activeBusinessType === 'electronics_appliances'
+                        ? 'Individual hardware units, complete sets, boxes & cartons'
+                        : activeBusinessType === 'electrical_sanitary'
+                          ? 'Piece items, cable coils, metres, pipe lengths & cartons'
+                          : 'Solar panels, inverters, complete kW systems & cable metres'}
                     </span>
                   </div>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                    {[
-                      { id: 'PIECE', label: 'Piece / Unit' },
-                      { id: 'SET', label: 'Complete Set' },
-                      { id: 'BOX', label: 'Box / Pack' },
-                      { id: 'CARTON', label: 'Carton' },
-                      { id: 'COIL', label: 'Cable Coil (90m)' },
-                      { id: 'METRE', label: 'Metre (m)' },
-                      { id: 'FOOT', label: 'Foot / Pipe (ft)' },
-                      { id: 'KW', label: 'Kilowatt (kW)' }
-                    ].map((u) => {
+                    {(activeBusinessType === 'computer_laptop' || activeBusinessType === 'electronics_appliances'
+                      ? [
+                          { id: 'PIECE', label: 'Piece / Unit' },
+                          { id: 'SET', label: 'Complete Set / System' },
+                          { id: 'BOX', label: 'Box / Pack' },
+                          { id: 'CARTON', label: 'Carton' }
+                        ]
+                      : activeBusinessType === 'electrical_sanitary'
+                        ? [
+                            { id: 'PIECE', label: 'Piece / Unit' },
+                            { id: 'COIL', label: 'Cable Coil (90m)' },
+                            { id: 'METRE', label: 'Metre (m)' },
+                            { id: 'FOOT', label: 'Foot / Pipe (ft)' },
+                            { id: 'BOX', label: 'Box / Pack' },
+                            { id: 'CARTON', label: 'Carton' }
+                          ]
+                        : [
+                            { id: 'PIECE', label: 'Piece / Unit' },
+                            { id: 'SET', label: 'Complete System / Set' },
+                            { id: 'KW', label: 'Kilowatt (kW)' },
+                            { id: 'METRE', label: 'DC Cable Metre (m)' },
+                            { id: 'BOX', label: 'Box / Pack' }
+                          ]
+                    ).map((u) => {
                       const active = unit === u.id;
                       return (
                         <button

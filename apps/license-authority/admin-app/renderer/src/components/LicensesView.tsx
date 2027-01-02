@@ -195,6 +195,7 @@ export const LicensesView: React.FC<LicensesViewProps> = ({
           <thead>
             <tr>
               <th>Customer & Outlet</th>
+              <th>Business Type</th>
               <th>Activation Code</th>
               <th>Plan</th>
               <th>Status</th>
@@ -206,7 +207,7 @@ export const LicensesView: React.FC<LicensesViewProps> = ({
           <tbody>
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={7} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '32px' }}>
+                <td colSpan={8} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '32px' }}>
                   {licenses.length === 0 ? 'No commercial licenses issued yet. Click "+ Issue New License" to generate an activation key.' : 'No licenses found matching query.'}
                 </td>
               </tr>
@@ -216,6 +217,20 @@ export const LicensesView: React.FC<LicensesViewProps> = ({
                 const biz = businesses.find((b) => b.id === lic.businessId);
                 const activeDevs = devices.filter((d) => d.licenseId === lic.id && d.isActive).length;
                 const isFull = activeDevs >= lic.maxDevices;
+                const verticalLabelMap: Record<string, string> = {
+                  computer_laptop: 'Computer & Laptop Shop',
+                  electronics_appliances: 'Electronics & Appliances',
+                  electrical_sanitary: 'Electrical & Sanitary',
+                  solar_inverter: 'Solar & Inverters',
+                  trade_electronics: 'Electronic Store (Legacy)',
+                  grocery: 'Grocery / Mart',
+                  restaurant: 'Restaurant & Cafe',
+                  pharmacy: 'Pharmacy',
+                  boutique: 'Boutique & Apparel',
+                  general_retail: 'General Retail'
+                };
+                const rawVert = String(biz?.vertical || 'general_retail').toLowerCase();
+                const verticalDisplay = verticalLabelMap[rawVert] || rawVert.replace(/_/g, ' ');
 
                 return (
                   <tr key={lic.id}>
@@ -228,6 +243,11 @@ export const LicensesView: React.FC<LicensesViewProps> = ({
                           <User size={11} /> <span>{cust?.name || 'Unknown'} {cust?.city ? `(${cust.city})` : ''}</span>
                         </div>
                       </div>
+                    </td>
+                    <td>
+                      <span className="badge badge-feature" style={{ fontWeight: 700, fontSize: '11px' }}>
+                        {verticalDisplay}
+                      </span>
                     </td>
                     <td>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>

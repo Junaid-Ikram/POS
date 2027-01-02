@@ -106,6 +106,70 @@ test('1. Licensing Authority splits 4 independent trade business types & reassig
     assert.ok(updatedLic.features.includes('trade_electronics'));
     assert.ok(updatedLic.features.includes('fbr_integration'));
     assert.equal(updatedLic.id, license.id);
+
+    // Regression: Outlet initially created with 'grocery' vertical, then issued a 'computer_laptop' license
+    const nxtBiz = svc.createBusiness({
+      customerId: customer.id,
+      name: 'NXTGEN Store',
+      vertical: 'grocery'
+    });
+    const nxtIssued = svc.createLicense({
+      customerId: customer.id,
+      businessId: nxtBiz.id,
+      businessType: 'computer_laptop',
+      plan: 'professional',
+      features: resolveFeaturesForBusinessType('computer_laptop'),
+      maxDevices: 2,
+      maxBranches: 1,
+      maxUsers: 5,
+      expiresAt: new Date(Date.now() + 365 * 86400000).toISOString()
+    });
+    assert.equal(nxtIssued.signedArtifact.payload.business_type, 'computer_laptop');
+    assert.ok(nxtIssued.signedArtifact.payload.features.includes('computer_laptop'));
+    assert.ok(!nxtIssued.signedArtifact.payload.features.includes('grocery'));
+
+    const nxtActivated = svc.activateDevice({
+      licenseKey: nxtIssued.license.licenseKey,
+      deviceId: 'dev_nxtgen_01',
+      deviceName: 'Omen',
+      platform: 'win32',
+      appVersion: '1.0.5'
+    });
+    assert.equal(nxtActivated.licenseArtifact.payload.business_type, 'computer_laptop');
+    assert.equal(EntitlementService.isFeatureLicensed(nxtActivated.licenseArtifact.payload, 'trade_electronics'), true);
+    assert.equal(EntitlementService.isFeatureLicensed(nxtActivated.licenseArtifact.payload, 'grocery'), false);
+
+    // Regression: Reassigning an already-issued 'grocery' license to 'computer_laptop' via updateLicense
+    // hot-refreshes the signed artifact on heartbeat without data loss
+    const groceryBiz = svc.createBusiness({
+      customerId: customer.id,
+      name: 'Accidental Grocery Outlet',
+      vertical: 'grocery'
+    });
+    const groceryLic = svc.createLicense({
+      customerId: customer.id,
+      businessId: groceryBiz.id,
+      businessType: 'grocery',
+      plan: 'professional',
+      features: resolveFeaturesForBusinessType('grocery'),
+      maxDevices: 2,
+      maxBranches: 1,
+      maxUsers: 5,
+      expiresAt: new Date(Date.now() + 365 * 86400000).toISOString()
+    });
+    svc.activateDevice({
+      licenseKey: groceryLic.license.licenseKey,
+      deviceId: 'dev_rebind_01',
+      deviceName: 'Counter PC',
+      platform: 'win32',
+      appVersion: '1.0.5'
+    });
+    svc.updateLicense(groceryLic.license.id, { businessType: 'computer_laptop' });
+    const hb = svc.validateHeartbeat(groceryLic.license.id, 'dev_rebind_01');
+    assert.equal(hb.licenseArtifact?.payload.business_type, 'computer_laptop');
+    assert.ok(hb.licenseArtifact?.payload.features.includes('computer_laptop'));
+    assert.ok(!hb.licenseArtifact?.payload.features.includes('grocery'));
+    assert.equal(EntitlementService.isFeatureLicensed(hb.licenseArtifact?.payload, 'trade_electronics'), true);
   } finally {
     fs.rmSync(authDir, { recursive: true, force: true });
   }

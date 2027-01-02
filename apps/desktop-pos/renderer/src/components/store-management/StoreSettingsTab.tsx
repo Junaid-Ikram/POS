@@ -29,6 +29,7 @@ import {
   KeyRound
 } from 'lucide-react';
 import { POSBridge } from '../../api/pos-bridge.ts';
+import { EntitlementService } from '../../services/entitlement.ts';
 import { THEME_OPTIONS, getStoredTheme, applyTheme, type AppTheme } from '../ThemeSwitcher.tsx';
 import { AboutAndUpdatesModal } from '../AboutAndUpdatesModal.tsx';
 import { ReceiptPaperView } from '../ReceiptPaperView.tsx';
@@ -68,6 +69,7 @@ const VERTICAL_LABELS: Record<BusinessBillVertical, string> = {
 
 export const StoreSettingsTab: React.FC<StoreSettingsTabProps> = ({ storeId, licensePayload }) => {
   const activeStoreId = storeId || 'store_default';
+  const isTradeLicensed = EntitlementService.isFeatureLicensed(licensePayload, 'trade_electronics');
   const [activeSection, setActiveSection] = useState<
     'PROFILE' | 'TAX_CHARGES' | 'RECEIPT' | 'APPEARANCE' | 'BACKUPS' | 'UPDATES'
   >('PROFILE');
@@ -918,7 +920,7 @@ export const StoreSettingsTab: React.FC<StoreSettingsTabProps> = ({ storeId, lic
         {[
           { id: 'PROFILE', label: 'Store Profile', icon: <Store size={14} /> },
           { id: 'TAX_CHARGES', label: 'Taxes & POS Charges', icon: <Percent size={14} /> },
-          { id: 'RECEIPT', label: 'Bill / Receipt Designer', icon: <Receipt size={14} /> },
+          ...(!isTradeLicensed ? [{ id: 'RECEIPT', label: 'Bill / Receipt Designer', icon: <Receipt size={14} /> }] : []),
           { id: 'APPEARANCE', label: 'Themes & Startup', icon: <Palette size={14} /> },
           { id: 'BACKUPS', label: 'Data Backups', icon: <Database size={14} /> },
           { id: 'UPDATES', label: 'Updates & About', icon: <Info size={14} /> }

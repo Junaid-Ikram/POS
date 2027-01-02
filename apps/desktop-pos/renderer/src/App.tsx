@@ -331,6 +331,14 @@ export function App() {
               return;
             } else if (liveStatus.payload) {
               setLicensePayload(liveStatus.payload);
+              // If Authority reassigned this license into one of the 4 trade/computer business types,
+              // immediately exit thermal Cashier Station (ACTIVE_POS) into the Trade / Counter Admin Hub!
+              if (
+                flowState === 'ACTIVE_POS' &&
+                EntitlementService.isFeatureLicensed(liveStatus.payload, 'trade_electronics')
+              ) {
+                setFlowState('ADMIN_HUB');
+              }
             }
           } catch { /* ignore */ }
         }

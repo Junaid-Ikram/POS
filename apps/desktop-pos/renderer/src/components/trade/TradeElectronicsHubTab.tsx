@@ -1044,6 +1044,47 @@ export const TradeElectronicsHubTab: React.FC<{
   };
 
   const samplePreviewHtml = useMemo(() => {
+    const sampleItem =
+      lockedBusinessType === 'computer_laptop'
+        ? {
+            name: 'Lenovo ThinkPad T14 Gen 4 (Core i7 / 16GB / 512GB NVMe)',
+            sku: 'LAP-T14-G4',
+            unit: 'PIECE',
+            price: 28500000,
+            sn: 'PF4X9821-UNT01',
+            wDays: 365,
+            specs: '14" IPS FHD+ • Core i7-1355U • 1 Year Official Warranty'
+          }
+        : lockedBusinessType === 'electronics_appliances'
+          ? {
+              name: 'Gree 1.5 Ton Fairy Split DC Inverter AC',
+              sku: 'AC-GREE-18F',
+              unit: 'SET',
+              price: 28500000,
+              sn: 'GR18F-994821',
+              wDays: 1095,
+              specs: 'Heat & Cool • T3 Compressor • 3 Years Compressor Warranty'
+            }
+          : lockedBusinessType === 'electrical_sanitary'
+            ? {
+                name: 'Pakistan Cables 7/29 Pure Copper 90m Coils (x5)',
+                sku: 'CAB-729-90M',
+                unit: 'COIL',
+                price: 28500000,
+                sn: 'LOT-PKC-2026',
+                wDays: 365,
+                specs: '99.9% Pure Copper • PVC Insulated • Site BOQ Supply'
+              }
+            : {
+                name: '6kW IP65 Hybrid Solar Inverter',
+                sku: 'SOL-INV-6KW',
+                unit: 'PIECE',
+                price: 28500000,
+                sn: 'SN-INV6K-992841',
+                wDays: 1825,
+                specs: 'Dual MPPT • Pure Sine Wave • 5 Years Official Warranty'
+              };
+
     return buildSignedPaperInvoiceHtml({
       storeName: tradeConfig.storeName,
       storePhone: tradeConfig.storePhone || '+92 300 1234567',
@@ -1058,17 +1099,19 @@ export const TradeElectronicsHubTab: React.FC<{
         customerPhone: '0300-1234567',
         customerCnic: '35202-1234567-1',
         customerAddress: 'House 14, Block C, Model Town',
+        salesmanName: 'Ali Salesman',
+        cashierName: 'Sara Cashier',
         items: [
           {
-            name: '6kW IP65 Hybrid Solar Inverter',
-            sku: 'SOL-INV-6KW',
-            unit: 'PIECE',
+            name: sampleItem.name,
+            sku: sampleItem.sku,
+            unit: sampleItem.unit,
             quantity: 1,
-            unitPriceCents: 28500000,
-            totalCents: 28500000,
-            serialNumber: 'SN-INV6K-992841',
-            warrantyDays: 1825,
-            technicalSpecs: 'Dual MPPT • Pure Sine Wave • 5 Years Official Warranty'
+            unitPriceCents: sampleItem.price,
+            totalCents: sampleItem.price,
+            serialNumber: sampleItem.sn,
+            warrantyDays: sampleItem.wDays,
+            technicalSpecs: sampleItem.specs
           }
         ],
         subtotalCents: 28500000,

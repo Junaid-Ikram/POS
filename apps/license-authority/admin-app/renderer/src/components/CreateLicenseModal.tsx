@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Utensils,
   ShoppingCart,
@@ -102,9 +102,10 @@ export const CreateLicenseModal: React.FC<CreateLicenseModalProps> = ({
   // Inline Quick Add Outlet
   const [showQuickOutletModal, setShowQuickOutletModal] = useState(false);
   const [quickOutletName, setQuickOutletName] = useState('');
-  const [quickOutletVertical, setQuickOutletVertical] = useState('grocery');
+  const [quickOutletVertical, setQuickOutletVertical] = useState('computer_laptop');
   const [quickOutletLoading, setQuickOutletLoading] = useState(false);
   const [quickOutletError, setQuickOutletError] = useState<string | null>(null);
+  const lastAutoSyncedBusinessIdRef = useRef<string>('');
 
   useEffect(() => {
     if (initialCustomerId) {
@@ -119,14 +120,18 @@ export const CreateLicenseModal: React.FC<CreateLicenseModalProps> = ({
     }
   }, [customers, businesses, initialCustomerId, initialBusinessId]);
 
-  // Auto-detect business vertical whenever outlet selection changes
+  // Auto-detect business vertical ONLY when the selected outlet ID itself changes
+  // (NEVER overwrite the admin's clicked businessType card when background 5s polling refreshes localBusinesses!)
   useEffect(() => {
-    if (businessId) {
+    if (businessId && lastAutoSyncedBusinessIdRef.current !== businessId) {
       const selectedOutlet = localBusinesses.find((b) => b.id === businessId);
-      if (selectedOutlet?.vertical) {
-        const vert = selectedOutlet.vertical.toLowerCase() as BusinessType;
-        if (BUSINESS_TYPE_DEFINITIONS[vert]) {
-          setBusinessType(vert);
+      if (selectedOutlet) {
+        lastAutoSyncedBusinessIdRef.current = businessId;
+        if (selectedOutlet.vertical) {
+          const vert = selectedOutlet.vertical.toLowerCase() as BusinessType;
+          if (BUSINESS_TYPE_DEFINITIONS[vert]) {
+            setBusinessType(vert);
+          }
         }
       }
     }
@@ -216,6 +221,8 @@ export const CreateLicenseModal: React.FC<CreateLicenseModalProps> = ({
         vertical: quickOutletVertical
       });
 
+      lastAutoSyncedBusinessIdRef.current = newBiz.id;
+      setBusinessType(quickOutletVertical as BusinessType);
       setLocalBusinesses((prev) => [...prev, newBiz]);
       setCustomerId(newCust.id);
       setBusinessId(newBiz.id);
@@ -251,6 +258,8 @@ export const CreateLicenseModal: React.FC<CreateLicenseModalProps> = ({
         name: quickOutletName.trim(),
         vertical: quickOutletVertical
       });
+      lastAutoSyncedBusinessIdRef.current = newBiz.id;
+      setBusinessType(quickOutletVertical as BusinessType);
       setCustomerId(effectiveCustomerId);
       setLocalBusinesses((prev) => {
         const exists = prev.some((b) => b.id === newBiz.id);
@@ -472,7 +481,10 @@ export const CreateLicenseModal: React.FC<CreateLicenseModalProps> = ({
                   <button
                     type="button"
                     style={{ background: 'none', border: 'none', color: '#60a5fa', fontSize: '11px', cursor: 'pointer', fontWeight: 600 }}
-                    onClick={() => setShowQuickCustomerModal(true)}
+                    onClick={() => {
+                      setQuickOutletVertical(businessType);
+                      setShowQuickCustomerModal(true);
+                    }}
                   >
                     + New Customer
                   </button>
@@ -494,7 +506,10 @@ export const CreateLicenseModal: React.FC<CreateLicenseModalProps> = ({
                   <button
                     type="button"
                     style={{ background: 'none', border: 'none', color: '#60a5fa', fontSize: '11px', cursor: 'pointer', fontWeight: 600 }}
-                    onClick={() => setShowQuickOutletModal(true)}
+                    onClick={() => {
+                      setQuickOutletVertical(businessType);
+                      setShowQuickOutletModal(true);
+                    }}
                   >
                     + New Outlet
                   </button>
@@ -877,6 +892,24 @@ export const CreateLicenseModal: React.FC<CreateLicenseModalProps> = ({
                   value={quickCustPhone}
                   onChange={(e) => setQuickCustPhone(e.target.value)}
                 />
+              </div>
+              <div className="form-group" style={{ marginBottom: '10px' }}>
+                <label className="form-label">Business Type *</label>
+                <select
+                  className="form-select"
+                  value={quickOutletVertical}
+                  onChange={(e) => setQuickOutletVertical(e.target.value)}
+                >
+                  <option value="computer_laptop">Computer & Laptop Shops</option>
+                  <option value="electronics_appliances">Electronic & Home Appliances</option>
+                  <option value="electrical_sanitary">Electrical & Sanitary Supplies</option>
+                  <option value="solar_inverter">Solar Solutions & Inverters</option>
+                  <option value="grocery">Grocery & Supermarket</option>
+                  <option value="restaurant">Restaurant & Cafe</option>
+                  <option value="pharmacy">Pharmacy</option>
+                  <option value="boutique">Boutique</option>
+                  <option value="general_retail">General Retail</option>
+                </select>
               </div>
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '16px' }}>
                 <button type="button" className="btn btn-secondary" onClick={() => setShowQuickCustomerModal(false)}>

@@ -255,11 +255,32 @@ export class LicenseAuthorityService {
       throw new LicensingError(`Business record '${dto.businessId}' not found. Cannot issue license without a valid business/outlet.`, 'BUSINESS_NOT_FOUND');
     }
 
-    // Auto-resolve features if not explicitly provided or empty
+    // If an explicit businessType is chosen when issuing the license, bind the outlet's vertical to it
+    // so business.vertical, payload.business_type, and payload.features never diverge!
+    if (dto.businessType) {
+      const normalizedType = dto.businessType.toLowerCase() as BusinessType;
+      if (business.vertical !== normalizedType) {
+        const prevVertical = business.vertical;
+        business.vertical = normalizedType;
+        this.businesses.set(business.id, business);
+        this.repository.saveBusiness(business);
+        this.logEvent(actor, 'BUSINESS_TYPE_REASSIGNED', licenseId, undefined, {
+          businessId: business.id,
+          previousVertical: prevVertical,
+          newVertical: normalizedType
+        });
+      }
+    }
+
+    // Auto-resolve features (or merge with explicit businessType if features didn't match it)
+    const effectiveBusinessType = ((dto.businessType || business.vertical || 'general_retail').toLowerCase()) as BusinessType;
     let finalFeatures = dto.features;
     if (!finalFeatures || finalFeatures.length === 0) {
-      const bType = (dto.businessType || business.vertical || 'general_retail').toLowerCase() as BusinessType;
-      finalFeatures = resolveFeaturesForBusinessType(bType, dto.optionalAddons || []);
+      finalFeatures = resolveFeaturesForBusinessType(effectiveBusinessType, dto.optionalAddons || []);
+    } else if (dto.businessType && !finalFeatures.includes(effectiveBusinessType)) {
+      const preservedAddonIds = ['fbr_integration', 'multi_branch', 'purchasing'];
+      const extraAddons = Array.from(new Set([...(dto.optionalAddons || []), ...finalFeatures.filter((f) => preservedAddonIds.includes(f))]));
+      finalFeatures = resolveFeaturesForBusinessType(effectiveBusinessType, extraAddons);
     }
 
     const storedRecord: StoredLicenseRecord = {
@@ -989,27 +1010,31 @@ export class LicenseAuthorityService {
     if (dto.offlineGraceDays !== undefined) license.offlineGraceDays = Math.max(1, Number(dto.offlineGraceDays));
     if (dto.notes !== undefined) license.notes = dto.notes;
 
-    if (dto.features && dto.features.length > 0) {
-      license.features = dto.features;
-    } else if (dto.businessType) {
+    if (dto.businessType) {
+      const normalizedType = dto.businessType.toLowerCase() as BusinessType;
       const preservedAddonIds = ['fbr_integration', 'multi_branch', 'purchasing'];
       const addons =
         dto.optionalAddons !== undefined
           ? dto.optionalAddons
-          : (license.features || []).filter((f) => preservedAddonIds.includes(f));
-      license.features = resolveFeaturesForBusinessType(dto.businessType, addons);
+          : (dto.features || license.features || []).filter((f) => preservedAddonIds.includes(f));
+      license.features =
+        dto.features && dto.features.length > 0 && dto.features.includes(normalizedType)
+          ? dto.features
+          : resolveFeaturesForBusinessType(normalizedType, addons);
       const boundBiz = this.businesses.get(license.businessId);
-      if (boundBiz && boundBiz.vertical !== dto.businessType) {
+      if (boundBiz && boundBiz.vertical !== normalizedType) {
         const prevVertical = boundBiz.vertical;
-        boundBiz.vertical = dto.businessType;
+        boundBiz.vertical = normalizedType;
         this.businesses.set(boundBiz.id, boundBiz);
         this.repository.saveBusiness(boundBiz);
         this.logEvent(actor, 'BUSINESS_TYPE_REASSIGNED', licenseId, undefined, {
           businessId: boundBiz.id,
           previousVertical: prevVertical,
-          newVertical: dto.businessType
+          newVertical: normalizedType
         });
       }
+    } else if (dto.features && dto.features.length > 0) {
+      license.features = dto.features;
     }
 
     license.updatedAt = new Date().toISOString();

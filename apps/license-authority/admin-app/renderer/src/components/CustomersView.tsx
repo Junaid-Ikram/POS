@@ -28,6 +28,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
   const [newCustEmail, setNewCustEmail] = useState('');
   const [newCustPhone, setNewCustPhone] = useState('');
   const [newCustCity, setNewCustCity] = useState('');
+  const [newCustVertical, setNewCustVertical] = useState('computer_laptop');
   const [custLoading, setCustLoading] = useState(false);
   const [custError, setCustError] = useState<string | null>(null);
 
@@ -161,11 +162,11 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
         city: newCustCity.trim()
       });
 
-      // Automatically create a default outlet for the new merchant
+      // Automatically create a default outlet with the explicitly selected Business Type
       await AuthorityApiClient.createBusiness({
         customerId: createdCust.id,
         name: `${newCustName.trim()} Store`,
-        vertical: 'grocery'
+        vertical: newCustVertical
       });
 
       setNewCustName('');
@@ -455,7 +456,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                 />
               </div>
 
-              <div className="form-group" style={{ marginBottom: '16px' }}>
+              <div className="form-group" style={{ marginBottom: '12px' }}>
                 <label className="form-label">Email Address</label>
                 <input
                   type="email"
@@ -464,6 +465,25 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                   value={newCustEmail}
                   onChange={(e) => setNewCustEmail(e.target.value)}
                 />
+              </div>
+
+              <div className="form-group" style={{ marginBottom: '16px' }}>
+                <label className="form-label">Assigned Business Type *</label>
+                <select
+                  className="form-select"
+                  value={newCustVertical}
+                  onChange={(e) => setNewCustVertical(e.target.value)}
+                >
+                  <option value="computer_laptop">Computer & Laptop Shops</option>
+                  <option value="electronics_appliances">Electronic & Home Appliances</option>
+                  <option value="electrical_sanitary">Electrical & Sanitary Supplies</option>
+                  <option value="solar_inverter">Solar Solutions & Inverters</option>
+                  <option value="grocery">Grocery & Supermarket</option>
+                  <option value="restaurant">Restaurant & Cafe</option>
+                  <option value="pharmacy">Pharmacy</option>
+                  <option value="boutique">Boutique & Apparel</option>
+                  <option value="general_retail">General Retail</option>
+                </select>
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>

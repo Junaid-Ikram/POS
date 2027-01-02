@@ -8,6 +8,17 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $stageDir = Join-Path $env:TEMP ("billmate_vps_stage_" + [Guid]::NewGuid().ToString("N"))
 $outArchive = Join-Path $PSScriptRoot "billmate-authority-vps.tar.gz"
 
+Write-Host "Building fresh License Authority Admin Portal (dist)..."
+Push-Location $repoRoot
+try {
+  npm --prefix apps/license-authority/admin-app run build
+  if ($LASTEXITCODE -ne 0) {
+    throw "Admin Portal Vite build failed with exit code $LASTEXITCODE"
+  }
+} finally {
+  Pop-Location
+}
+
 try {
   New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 

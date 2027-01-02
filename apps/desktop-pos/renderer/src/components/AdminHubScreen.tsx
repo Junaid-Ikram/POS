@@ -272,8 +272,23 @@ export const AdminHubScreen: React.FC<AdminHubScreenProps> = ({
     }
   };
 
+  // Sync activeNavTab dynamically if the license's business type is reassigned live by the Licensing Authority
+  // or if the current user role cannot access the previously selected tab
+  const prevIsTradeRef = React.useRef<boolean>(isTradeLicensed);
+  useEffect(() => {
+    const flippedToTrade = !prevIsTradeRef.current && isTradeLicensed;
+    prevIsTradeRef.current = isTradeLicensed;
+    if (
+      (flippedToTrade && activeNavTab === 'OVERVIEW') ||
+      (activeNavTab !== 'SUPPORT' && !EntitlementService.canUserAccessAdminTab(licensePayload, user, activeNavTab))
+    ) {
+      setActiveNavTab(defaultHubTab);
+    }
+  }, [isTradeLicensed, licensePayload, user, activeNavTab, defaultHubTab]);
+
   // Build dynamic navigation items strictly gated by BOTH License Entitlements AND User Role/Permissions
-  const canOpenRegister = EntitlementService.hasPermission(user, 'pos:checkout');
+  // Trade / Computer / Solar / Electronics / Sanitary shops NEVER use the thermal grocery register
+  const canOpenRegister = !isTradeLicensed && EntitlementService.hasPermission(user, 'pos:checkout');
   const canOpenTradeInvoicing =
     isTradeLicensed && EntitlementService.canUserAccessAdminTab(licensePayload, user, 'TRADE_INVOICING');
   const candidateNavItems = [
@@ -630,9 +645,6 @@ export const AdminHubScreen: React.FC<AdminHubScreenProps> = ({
               />
               <button type="button" className="btn-secondary" style={{ padding: '6px 8px' }} title="Report Issue & Technical Support" onClick={() => setActiveNavTab('SUPPORT')}>
                 <HelpCircle size={15} color="var(--text-secondary)" />
-              </button>
-              <button type="button" className="btn-secondary" style={{ padding: '6px 8px' }} title="Apps">
-                <Grid size={15} color="var(--text-secondary)" />
               </button>
             </div>
           </div>
