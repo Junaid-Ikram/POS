@@ -3381,6 +3381,11 @@ export const POSBridge = {
       if (win.billmateAPI?.trade?.refundUnit) return win.billmateAPI.trade.refundUnit(dto);
       return { success: false, error: 'Desktop IPC required' };
     },
+    refundVerifiedInvoice: async (dto: any) => {
+      const win = window as any;
+      if (win.billmateAPI?.trade?.refundVerifiedInvoice) return win.billmateAPI.trade.refundVerifiedInvoice(dto);
+      return { success: false, error: 'Desktop IPC required' };
+    },
     createDraftSale: async (dto: any) => {
       const win = window as any;
       if (win.billmateAPI?.trade?.createDraftSale) return win.billmateAPI.trade.createDraftSale(dto);

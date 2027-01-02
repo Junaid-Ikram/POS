@@ -4248,6 +4248,17 @@ ipcMain.handle('pos:trade:refundUnit', async (_event: IpcMainInvokeEvent, dto: a
   }
 });
 
+ipcMain.handle('pos:trade:refundVerifiedInvoice', async (_event: IpcMainInvokeEvent, dto: any) => {
+  try {
+    const sid = resolveActiveStoreId(dto?.storeId);
+    const res = tradeRepo.processAdminInvoiceRefundFromSeal({ ...dto, storeId: sid });
+    syncWorker?.notifyOutboxAvailable();
+    return { success: true, data: res };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to process verified invoice refund.' };
+  }
+});
+
 ipcMain.handle('pos:trade:createDraftSale', async (_event: IpcMainInvokeEvent, dto: any) => {
   try {
     const sid = resolveActiveStoreId(dto?.storeId);

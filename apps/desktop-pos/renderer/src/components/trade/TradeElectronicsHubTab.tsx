@@ -24,6 +24,9 @@ import {
   Send,
   Barcode,
   Layers,
+  RotateCcw,
+  Lock,
+  Clock,
   X
 } from 'lucide-react';
 import { POSBridge } from '../../api/pos-bridge.ts';
@@ -114,6 +117,7 @@ export const TradeElectronicsHubTab: React.FC<{
   const roleUp = String(user?.role || '').toUpperCase();
   const isSalesmanOnly = roleUp === 'SALES_EXEC';
   const canFinalizePayment = !isSalesmanOnly;
+  const isAdminUser = EntitlementService.isAdminRole(user);
   const canViewCostPrice = EntitlementService.canViewCostPrice(user);
   const lockedBusinessType = resolveBusinessTypeFromFeatures(
     licensePayload?.features || [],
@@ -246,11 +250,54 @@ export const TradeElectronicsHubTab: React.FC<{
   const [showDefaulterRulesPanel, setShowDefaulterRulesPanel] = useState(false);
 
   // --------------------------------------------------------------------------
-  // Sub-Tab 6: A4 Paper Designer & Anti-Forgery Verifier
+  // Sub-Tab 6: A4 Paper Designer, Anti-Forgery Verifier & Admin Refund Panel
   // --------------------------------------------------------------------------
   const [verifyQuery, setVerifyQuery] = useState('');
   const [verifyResult, setVerifyResult] = useState<any | null>(null);
   const [isSavingConfig, setIsSavingConfig] = useState(false);
+
+  // Admin Refund & Return state inside Seal Verification
+  const [showSealRefundPanel, setShowSealRefundPanel] = useState(false);
+  const [refundSelectionMap, setRefundSelectionMap] = useState<
+    Record<
+      string,
+      {
+        selected: boolean;
+        quantity: number;
+        disposition: 'ON_DISPLAY' | 'IN_STOCK' | 'UNDER_REPAIR' | 'RETURNED';
+      }
+    >
+  >({});
+  const [sealRefundMethod, setSealRefundMethod] = useState<'CASH' | 'BANK_TRANSFER' | 'RAAST' | 'STORE_CREDIT'>('CASH');
+  const [sealRefundReason, setSealRefundReason] = useState('');
+  const [sealRefundCustomAmountRupees, setSealRefundCustomAmountRupees] = useState<string>('');
+  const [sealNoWarrantyOverride, setSealNoWarrantyOverride] = useState(false);
+  const [isSubmittingSealRefund, setIsSubmittingSealRefund] = useState(false);
+
+  const initializeRefundPanelFromOutcome = (outcome: any) => {
+    setShowSealRefundPanel(false);
+    setSealRefundReason('');
+    setSealRefundCustomAmountRupees('');
+    setSealNoWarrantyOverride(false);
+    const items: any[] = outcome?.dossier?.items || [];
+    const nextMap: Record<
+      string,
+      {
+        selected: boolean;
+        quantity: number;
+        disposition: 'ON_DISPLAY' | 'IN_STOCK' | 'UNDER_REPAIR' | 'RETURNED';
+      }
+    > = {};
+    for (const it of items) {
+      const rem = Number(it.remainingRefundableQty || 0);
+      nextMap[it.saleItemId] = {
+        selected: rem > 0,
+        quantity: rem > 0 ? rem : 0,
+        disposition: 'IN_STOCK'
+      };
+    }
+    setRefundSelectionMap(nextMap);
+  };
 
   const showToast = (type: 'success' | 'error', text: string) => {
     setNotice({ type, text });
@@ -482,6 +529,7 @@ export const TradeElectronicsHubTab: React.FC<{
         setVerifyQuery(scannedCode);
         const outcome = await POSBridge.trade.verifyInvoice(scannedCode, activeStoreId);
         setVerifyResult(outcome);
+        initializeRefundPanelFromOutcome(outcome);
       } else if (activeSection === 'INVOICING') {
         await handleScanUnitIntoCart(scannedCode);
       }
@@ -1041,6 +1089,150 @@ export const TradeElectronicsHubTab: React.FC<{
     if (!verifyQuery.trim()) return;
     const outcome = await POSBridge.trade.verifyInvoice(verifyQuery.trim(), activeStoreId);
     setVerifyResult(outcome);
+    initializeRefundPanelFromOutcome(outcome);
+  };
+
+  const handleOpenVerifiedInvoiceA4 = () => {
+    const d = verifyResult?.dossier;
+    if (!d) return;
+    setPreviewDoc({
+      docTitle:
+        d.docKind === 'QUOTATION'
+          ? 'QUOTATION / BOQ ESTIMATE'
+          : d.docKind === 'DELIVERY_CHALLAN'
+            ? 'SITE DELIVERY CHALLAN / GATE PASS'
+            : d.installmentContract
+              ? 'INSTALLMENT SALE AGREEMENT & TAX INVOICE'
+              : 'COMMERCIAL INVOICE',
+      docNumber: d.invoiceNumber,
+      issuedAt: d.issuedAt,
+      isDeliveryChallanOnly: d.docKind === 'DELIVERY_CHALLAN',
+      customerName: d.customerName || 'Walk-in Customer',
+      customerPhone: d.customerPhone || undefined,
+      customerCnic: d.customerCnic || undefined,
+      customerAddress: d.customerAddress || undefined,
+      salesmanName: d.salesmanName || undefined,
+      cashierName: d.cashierName || undefined,
+      items: (d.items || []).map((it: any) => ({
+        name: it.name,
+        sku: it.sku,
+        unit: it.unit || 'PIECE',
+        quantity: it.quantity,
+        unitPriceCents: it.unitPriceCents,
+        discountCents: it.discountCents,
+        totalCents: it.totalCents,
+        serialNumber: it.serialNumberText || undefined,
+        warrantyDays: it.warrantyDays,
+        technicalSpecs: it.technicalSpecs || undefined
+      })),
+      subtotalCents: d.subtotalCents,
+      discountCents: d.discountCents,
+      taxCents: d.taxCents,
+      markupCents: d.markupCents || 0,
+      totalCents: d.totalCents,
+      paidCents: d.paidCents,
+      balanceDueCents: d.balanceDueCents,
+      notes: d.notes || undefined,
+      installmentContract: d.installmentContract || null,
+      signatureSeal: d.signatureMeta || null
+    });
+  };
+
+  const handleExecuteAdminVerifiedRefund = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const dossier = verifyResult?.dossier;
+    if (!dossier?.saleId) {
+      showToast('error', 'Local sale record is required on this terminal to process an inventory refund.');
+      return;
+    }
+    if (!isAdminUser) {
+      showToast('error', 'ACCESS DENIED: Only an Administrator can authorize and process invoice refunds.');
+      return;
+    }
+
+    const selectedLines = (dossier.items || [])
+      .map((it: any) => {
+        const sel = refundSelectionMap[it.saleItemId];
+        if (!sel?.selected || Number(sel.quantity || 0) <= 0) return null;
+        return {
+          saleItemId: it.saleItemId,
+          quantity: Math.min(Number(it.remainingRefundableQty || 0), Number(sel.quantity || 0)),
+          disposition: sel.disposition,
+          warrantySelected: Boolean(it.warrantySelected),
+          name: it.name
+        };
+      })
+      .filter(Boolean) as Array<{
+        saleItemId: string;
+        quantity: number;
+        disposition: 'ON_DISPLAY' | 'IN_STOCK' | 'UNDER_REPAIR' | 'RETURNED';
+        warrantySelected: boolean;
+        name: string;
+      }>;
+
+    if (selectedLines.length === 0) {
+      showToast('error', 'Select at least one refundable line item and quantity > 0.');
+      return;
+    }
+
+    const selectedHasNoWarranty = selectedLines.some((l) => !l.warrantySelected);
+    if (selectedHasNoWarranty && !sealNoWarrantyOverride) {
+      showToast(
+        'error',
+        'One or more selected items had NO WARRANTY (0 Days) on the original bill. Tick the Admin No-Warranty Override checkbox to authorize this exception refund.'
+      );
+      return;
+    }
+
+    if (!sealRefundReason.trim()) {
+      showToast('error', 'Please enter a refund / return reason for the immutable audit log.');
+      return;
+    }
+
+    const customRupeesTrimmed = sealRefundCustomAmountRupees.trim();
+    const customTotalRefundCents =
+      customRupeesTrimmed !== '' && !Number.isNaN(Number(customRupeesTrimmed))
+        ? Money.toCents(Math.max(0, Number(customRupeesTrimmed)))
+        : undefined;
+
+    setIsSubmittingSealRefund(true);
+    try {
+      const res = await POSBridge.trade.refundVerifiedInvoice({
+        saleId: dossier.saleId,
+        storeId: activeStoreId,
+        callerUserId: user?.id,
+        callerName: user?.fullName || user?.username || 'Administrator',
+        callerRole: user?.role || '',
+        refundMethod: sealRefundMethod,
+        reason: sealRefundReason.trim(),
+        acknowledgeNoWarrantyOverride: sealNoWarrantyOverride,
+        customTotalRefundCents,
+        items: selectedLines.map((l) => ({
+          saleItemId: l.saleItemId,
+          quantity: l.quantity,
+          disposition: l.disposition
+        }))
+      });
+
+      if (!res?.success) {
+        showToast('error', res?.error || 'Refund failed.');
+        return;
+      }
+
+      showToast(
+        'success',
+        `Refund processed for ${dossier.invoiceNumber}: ${Money.formatPKR(res.data.totalRefundCents)} (${res.data.newStatus}). Stock & unit status updated.`
+      );
+
+      // Re-verify immediately in place so the dossier reflects REFUNDED / PARTIALLY_REFUNDED and remaining quantities!
+      const queryToRefresh = verifyQuery.trim() || verifyResult?.sealCode || dossier.invoiceNumber;
+      const refreshed = await POSBridge.trade.verifyInvoice(queryToRefresh, activeStoreId);
+      setVerifyResult(refreshed);
+      initializeRefundPanelFromOutcome(refreshed);
+      await loadAllTradeData();
+    } finally {
+      setIsSubmittingSealRefund(false);
+    }
   };
 
   const samplePreviewHtml = useMemo(() => {
@@ -1498,9 +1690,9 @@ export const TradeElectronicsHubTab: React.FC<{
                 <thead>
                   <tr>
                     <th>Item / Technical Spec &amp; Serial / IMEI</th>
-                    <th style={{ width: '78px' }}>Qty</th>
-                    <th style={{ width: '108px' }}>Rate (PKR)</th>
-                    <th style={{ width: '92px' }}>Warranty (d)</th>
+                    <th style={{ width: '74px' }}>Qty</th>
+                    <th style={{ width: '104px' }}>Rate (PKR)</th>
+                    <th style={{ width: '152px' }}>Warranty</th>
                     <th style={{ textAlign: 'right' }}>Line Total</th>
                     <th></th>
                   </tr>
@@ -1571,17 +1763,72 @@ export const TradeElectronicsHubTab: React.FC<{
                             />
                           </td>
                           <td>
-                            <input
-                              type="number"
-                              min="0"
-                              className="form-input mono"
-                              style={{ height: '30px', padding: '2px 6px' }}
-                              title="Warranty in days (365 = 1 Year, 1825 = 5 Years)"
-                              value={it.warrantyDays}
-                              onChange={(e) =>
-                                setDraftItems((prev) => prev.map((x) => (x.key === it.key ? { ...x, warrantyDays: Math.max(0, Number(e.target.value) || 0) } : x)))
-                              }
-                            />
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                              <select
+                                className="form-select"
+                                style={{ height: '29px', fontSize: '11px', padding: '2px 6px' }}
+                                value={
+                                  [0, 3, 7, 15, 30, 90, 180, 365, 730, 1095, 1825].includes(Number(it.warrantyDays || 0))
+                                    ? String(Number(it.warrantyDays || 0))
+                                    : 'CUSTOM'
+                                }
+                                onChange={(e) => {
+                                  const v = e.target.value;
+                                  if (v !== 'CUSTOM') {
+                                    setDraftItems((prev) =>
+                                      prev.map((x) => (x.key === it.key ? { ...x, warrantyDays: Number(v) } : x))
+                                    );
+                                  }
+                                }}
+                              >
+                                <option value="0">No Warranty (0d)</option>
+                                <option value="3">3 Days Check</option>
+                                <option value="7">7 Days Check</option>
+                                <option value="15">15 Days Check</option>
+                                <option value="30">1 Month (30d)</option>
+                                <option value="90">3 Months (90d)</option>
+                                <option value="180">6 Months (180d)</option>
+                                <option value="365">1 Year (365d)</option>
+                                <option value="730">2 Years (730d)</option>
+                                <option value="1095">3 Years (1095d)</option>
+                                <option value="1825">5 Years (1825d)</option>
+                                <option value="CUSTOM">Custom ({it.warrantyDays}d)</option>
+                              </select>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  className="form-input mono"
+                                  style={{ height: '25px', fontSize: '11px', padding: '1px 6px', width: '68px' }}
+                                  title="Exact warranty in days (0 = No Warranty)"
+                                  value={it.warrantyDays}
+                                  onChange={(e) =>
+                                    setDraftItems((prev) =>
+                                      prev.map((x) => (x.key === it.key ? { ...x, warrantyDays: Math.max(0, Number(e.target.value) || 0) } : x))
+                                    )
+                                  }
+                                />
+                                {Number(it.warrantyDays || 0) <= 0 ? (
+                                  <span
+                                    style={{
+                                      fontSize: '9.5px',
+                                      fontWeight: 800,
+                                      padding: '2px 5px',
+                                      borderRadius: '4px',
+                                      backgroundColor: 'rgba(245, 158, 11, 0.16)',
+                                      color: 'var(--accent-amber)',
+                                      whiteSpace: 'nowrap'
+                                    }}
+                                  >
+                                    NO WARRANTY
+                                  </span>
+                                ) : (
+                                  <span style={{ fontSize: '10px', color: 'var(--accent-emerald)', fontWeight: 700 }}>
+                                    {it.warrantyDays}d
+                                  </span>
+                                )}
+                              </div>
+                            </div>
                           </td>
                           <td className="mono" style={{ textAlign: 'right', fontWeight: 800 }}>
                             PKR {lineGross.toLocaleString()}
@@ -2742,84 +2989,784 @@ export const TradeElectronicsHubTab: React.FC<{
       )}
 
       {/* ========================================================================
-          SECTION 8: DEDICATED INVOICE SEAL VERIFICATION PAGE (QR / 1D BARCODE GUN + FALLBACK)
+          SECTION 8: DEDICATED INVOICE SEAL VERIFICATION & ADMIN REFUND WORKSPACE
           ======================================================================== */}
-      {activeSection === 'SEAL_VERIFIER' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', flex: 1, overflowY: 'auto', maxWidth: '860px' }}>
-          <div style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-accent)', borderRadius: '12px', padding: '20px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px', marginBottom: '12px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <ShieldCheck size={22} color="var(--accent-emerald)" />
-                <div>
-                  <div style={{ fontSize: '15px', fontWeight: 800 }}>Scan Paper Invoice QR or 1D Seal Barcode</div>
-                  <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                    Point your USB/Bluetooth 1D or 2D scanner at the invoice seal — verification runs automatically. Typing the 16-character code or Invoice # works as a fallback.
-                  </div>
-                </div>
-              </div>
-              <span style={{
-                padding: '4px 10px',
-                borderRadius: '999px',
-                fontSize: '11px',
-                fontWeight: 800,
-                backgroundColor: 'rgba(16, 185, 129, 0.14)',
-                color: 'var(--accent-emerald)',
-                border: '1px solid rgba(16, 185, 129, 0.35)'
-              }}>
-                Scanner Gun Ready
-              </span>
-            </div>
+      {activeSection === 'SEAL_VERIFIER' && (() => {
+        const d = verifyResult?.dossier;
+        const dossierItems: any[] = d?.items || [];
+        const selectedRefundLines = dossierItems.filter(
+          (it) => refundSelectionMap[it.saleItemId]?.selected && Number(refundSelectionMap[it.saleItemId]?.quantity || 0) > 0
+        );
+        const autoSelectedRefundCents = selectedRefundLines.reduce((sum, it) => {
+          const qty = Math.min(Number(it.remainingRefundableQty || 0), Number(refundSelectionMap[it.saleItemId]?.quantity || 0));
+          const unitNet = Number(it.totalCents || 0) / Math.max(0.0001, Number(it.quantity || 1));
+          return sum + Math.round(unitNet * qty);
+        }, 0);
+        const selectedContainsNoWarranty = selectedRefundLines.some((it) => !it.warrantySelected);
+        const selectedContainsExpiredWarranty = selectedRefundLines.some((it) => it.warrantyStatus === 'EXPIRED');
 
-            <form onSubmit={handleRunInvoiceVerification} style={{ display: 'flex', gap: '10px' }}>
-              <input
-                type="text"
-                className="form-input mono"
-                style={{ flex: 1, fontSize: '13.5px' }}
-                placeholder="Scan QR / 1D barcode, or type SIG-XXXX-XXXX-XXXX-XXXX / INV-..."
-                value={verifyQuery}
-                onChange={(e) => setVerifyQuery(e.target.value)}
-                autoFocus
-                required
-              />
-              <button type="submit" className="btn-primary" style={{ padding: '0 22px' }}>Verify Seal</button>
-            </form>
-
-            {verifyResult && (
-              <div
-                style={{
-                  marginTop: '16px',
-                  padding: '16px',
-                  borderRadius: '10px',
-                  backgroundColor: verifyResult.isAuthentic ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.12)',
-                  border: `1.5px solid ${verifyResult.isAuthentic ? 'var(--accent-emerald)' : 'var(--accent-rose)'}`
-                }}
-              >
-                <div style={{ fontWeight: 900, fontSize: '14px', color: verifyResult.isAuthentic ? 'var(--accent-emerald)' : 'var(--accent-rose)', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  {verifyResult.isAuthentic ? <CheckCircle2 size={18} /> : <XCircle size={18} />}
-                  <span>
-                    {verifyResult.isAuthentic
-                      ? `AUTHENTIC ED25519 SIGNED DOCUMENT (${verifyResult.sealCode})`
-                      : 'FORGED, TAMPERED, OR UNRECOGNIZED DOCUMENT'}
-                  </span>
-                </div>
-                {verifyResult.isAuthentic && verifyResult.payload ? (
-                  <div style={{ fontSize: '12.5px', marginTop: '10px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-                    <div><strong>Invoice #:</strong> <span className="mono">{verifyResult.payload.inv}</span></div>
-                    <div><strong>Customer:</strong> {verifyResult.payload.cn}</div>
-                    <div><strong>True Total:</strong> <span className="mono">{Money.formatPKR(verifyResult.payload.tot)}</span></div>
-                    <div><strong>True Paid / Due:</strong> <span className="mono">{Money.formatPKR(verifyResult.payload.pd)} / {Money.formatPKR(verifyResult.payload.due)}</span></div>
-                    <div style={{ gridColumn: '1 / -1', fontSize: '11.5px', color: 'var(--text-secondary)', marginTop: '4px' }}>
-                      <strong>Signed Items:</strong> {(verifyResult.payload.it || []).map((i: any) => `${i.n} ×${i.q}${i.sn ? ` [S/N:${i.sn}]` : ''}`).join(', ')}
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', flex: 1, overflowY: 'auto', maxWidth: '1160px' }}>
+            {/* Top Scan & Lookup Card */}
+            <div style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-accent)', borderRadius: '12px', padding: '18px 20px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px', marginBottom: '12px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <ShieldCheck size={22} color="var(--accent-emerald)" />
+                  <div>
+                    <div style={{ fontSize: '15px', fontWeight: 800 }}>Scan Paper Invoice QR or 1D Seal Barcode</div>
+                    <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                      Point your USB/Bluetooth 1D or 2D scanner at the invoice seal — full invoice details, warranty status, and Admin refund eligibility load automatically.
                     </div>
                   </div>
-                ) : (
+                </div>
+                <span style={{
+                  padding: '4px 10px',
+                  borderRadius: '999px',
+                  fontSize: '11px',
+                  fontWeight: 800,
+                  backgroundColor: 'rgba(16, 185, 129, 0.14)',
+                  color: 'var(--accent-emerald)',
+                  border: '1px solid rgba(16, 185, 129, 0.35)'
+                }}>
+                  Scanner Gun Ready
+                </span>
+              </div>
+
+              <form onSubmit={handleRunInvoiceVerification} style={{ display: 'flex', gap: '10px' }}>
+                <input
+                  type="text"
+                  className="form-input mono"
+                  style={{ flex: 1, fontSize: '13.5px' }}
+                  placeholder="Scan QR / 1D barcode, or type SIG-XXXX-XXXX-XXXX-XXXX / INV-..."
+                  value={verifyQuery}
+                  onChange={(e) => setVerifyQuery(e.target.value)}
+                  autoFocus
+                  required
+                />
+                <button type="submit" className="btn-primary" style={{ padding: '0 22px' }}>Verify Seal</button>
+              </form>
+
+              {/* Forged / Invalid Result Banner (excluding legitimately signed & refunded store invoices) */}
+              {verifyResult && !verifyResult.isAuthentic && !verifyResult.isVoidedOrRefunded && (
+                <div
+                  style={{
+                    marginTop: '14px',
+                    padding: '16px',
+                    borderRadius: '10px',
+                    backgroundColor: 'rgba(239, 68, 68, 0.12)',
+                    border: '1.5px solid var(--accent-rose)'
+                  }}
+                >
+                  <div style={{ fontWeight: 900, fontSize: '14px', color: 'var(--accent-rose)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <XCircle size={18} />
+                    <span>FORGED, TAMPERED, OR UNRECOGNIZED DOCUMENT</span>
+                  </div>
                   <div style={{ fontSize: '12.5px', marginTop: '8px', color: 'var(--accent-rose)' }}>{verifyResult.reason}</div>
+                </div>
+              )}
+            </div>
+
+            {/* Full Verified Document & Warranty Dossier */}
+            {(verifyResult?.isAuthentic || verifyResult?.isVoidedOrRefunded) && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                {/* 1. Cryptographic Authenticity + Status Banner */}
+                <div
+                  style={{
+                    padding: '16px 18px',
+                    borderRadius: '12px',
+                    backgroundColor: verifyResult.isVoidedOrRefunded
+                      ? 'rgba(245, 158, 11, 0.12)'
+                      : 'rgba(16, 185, 129, 0.12)',
+                    border: `1.5px solid ${verifyResult.isVoidedOrRefunded ? 'var(--accent-amber)' : 'var(--accent-emerald)'}`,
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: '12px'
+                  }}
+                >
+                  <div>
+                    <div
+                      style={{
+                        fontWeight: 900,
+                        fontSize: '14.5px',
+                        color: verifyResult.isVoidedOrRefunded ? 'var(--accent-amber)' : 'var(--accent-emerald)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        flexWrap: 'wrap'
+                      }}
+                    >
+                      <CheckCircle2 size={19} />
+                      <span>AUTHENTIC ED25519 SIGNED DOCUMENT ({verifyResult.sealCode})</span>
+                      <span
+                        style={{
+                          padding: '3px 9px',
+                          borderRadius: '6px',
+                          fontSize: '11px',
+                          fontWeight: 900,
+                          backgroundColor:
+                            d?.saleStatus === 'REFUNDED'
+                              ? 'rgba(239, 68, 68, 0.18)'
+                              : d?.saleStatus === 'PARTIALLY_REFUNDED'
+                                ? 'rgba(245, 158, 11, 0.2)'
+                                : 'rgba(16, 185, 129, 0.2)',
+                          color:
+                            d?.saleStatus === 'REFUNDED'
+                              ? 'var(--accent-rose)'
+                              : d?.saleStatus === 'PARTIALLY_REFUNDED'
+                                ? 'var(--accent-amber)'
+                                : 'var(--accent-emerald)'
+                        }}
+                      >
+                        {d?.saleStatus || verifyResult.localRecordStatus || 'VERIFIED'}
+                      </span>
+                    </div>
+                    <div className="mono" style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '4px' }}>
+                      Key: {verifyResult.payload?.kid || d?.signatureMeta?.keyId || 'Store Key'} • Chain Hash: {verifyResult.chainHash || '—'} • SHA-256: {(verifyResult.payloadSha256 || '').slice(0, 24)}...
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                    {d && (
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        style={{ fontSize: '12px', padding: '7px 12px' }}
+                        onClick={handleOpenVerifiedInvoiceA4}
+                      >
+                        <Printer size={13} />
+                        <span>View / Reprint Signed A4</span>
+                      </button>
+                    )}
+                    {isAdminUser && d?.canAdminRefund && (
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        style={{
+                          fontSize: '12px',
+                          padding: '7px 14px',
+                          background: showSealRefundPanel
+                            ? 'var(--bg-surface-elevated)'
+                            : 'linear-gradient(135deg, #ef4444, #dc2626)',
+                          borderColor: showSealRefundPanel ? 'var(--border-subtle)' : '#dc2626',
+                          color: showSealRefundPanel ? 'var(--text-primary)' : '#ffffff'
+                        }}
+                        onClick={() => setShowSealRefundPanel((v) => !v)}
+                      >
+                        <RotateCcw size={13} />
+                        <span>{showSealRefundPanel ? 'Close Refund Panel' : 'Process Admin Return / Refund'}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* 2. Prominent No-Warranty Alert Banner (Shown immediately when any item on the bill had 0 Days Warranty!) */}
+                {d?.anyNoWarranty && (
+                  <div
+                    style={{
+                      padding: '12px 16px',
+                      borderRadius: '10px',
+                      backgroundColor: 'rgba(245, 158, 11, 0.13)',
+                      border: '1.5px solid rgba(245, 158, 11, 0.45)',
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: '10px'
+                    }}
+                  >
+                    <AlertTriangle size={19} color="var(--accent-amber)" style={{ flexShrink: 0, marginTop: '1px' }} />
+                    <div>
+                      <div style={{ fontSize: '13px', fontWeight: 900, color: 'var(--accent-amber)' }}>
+                        NO WARRANTY SELECTED DURING BILL GENERATION
+                      </div>
+                      <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                        {d.allNoWarranty
+                          ? 'Every item on this invoice was billed with 0 Days Warranty (Sold Without Warranty).'
+                          : 'One or more items on this invoice were billed with 0 Days Warranty (Sold Without Warranty).'}{' '}
+                        {isAdminUser
+                          ? 'As Administrator, you can review the item line(s) below and either decline the return or authorize an Admin Exception Refund.'
+                          : 'Please escalate to an Administrator if the customer is requesting a return or refund.'}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* 3. Full 4-Column Invoice Metadata Grid */}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(245px, 1fr))', gap: '12px' }}>
+                  {/* Card A: Document & Timestamp */}
+                  <div style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-subtle)', borderRadius: '10px', padding: '14px' }}>
+                    <div style={{ fontSize: '10.5px', fontWeight: 800, textTransform: 'uppercase', color: 'var(--text-muted)', letterSpacing: '0.05em', marginBottom: '8px' }}>
+                      Invoice &amp; Sale Record
+                    </div>
+                    <div className="mono" style={{ fontSize: '14px', fontWeight: 900, color: 'var(--text-primary)' }}>
+                      {d?.invoiceNumber || verifyResult.payload?.inv}
+                    </div>
+                    <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '6px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                      <div>
+                        <strong>Issued:</strong>{' '}
+                        {d?.issuedAt || verifyResult.payload?.iat
+                          ? new Date(d?.issuedAt || verifyResult.payload?.iat).toLocaleString('en-PK')
+                          : '—'}
+                      </div>
+                      <div><strong>Type:</strong> <span className="mono">{d?.documentType || verifyResult.payload?.dt || 'INVOICE'}</span></div>
+                      <div><strong>Terminal:</strong> <span className="mono">{d?.originTerminalId || d?.registerId || 'LOCAL'}</span></div>
+                      {d?.notes && <div><strong>Remarks:</strong> {d.notes}</div>}
+                    </div>
+                  </div>
+
+                  {/* Card B: Customer Details */}
+                  <div style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-subtle)', borderRadius: '10px', padding: '14px' }}>
+                    <div style={{ fontSize: '10.5px', fontWeight: 800, textTransform: 'uppercase', color: 'var(--text-muted)', letterSpacing: '0.05em', marginBottom: '8px' }}>
+                      Customer Profile
+                    </div>
+                    <div style={{ fontSize: '14px', fontWeight: 800, color: 'var(--text-primary)' }}>
+                      {d?.customerName || verifyResult.payload?.cn || 'Walk-in Customer'}
+                    </div>
+                    <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '6px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                      <div><strong>Phone:</strong> <span className="mono">{d?.customerPhone || 'Not recorded'}</span></div>
+                      <div><strong>CNIC:</strong> <span className="mono">{d?.customerCnic || 'Not recorded'}</span></div>
+                      {d?.customerAddress && <div><strong>Address:</strong> {d.customerAddress}</div>}
+                    </div>
+                  </div>
+
+                  {/* Card C: Staff & Counter Attribution */}
+                  <div style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-subtle)', borderRadius: '10px', padding: '14px' }}>
+                    <div style={{ fontSize: '10.5px', fontWeight: 800, textTransform: 'uppercase', color: 'var(--text-muted)', letterSpacing: '0.05em', marginBottom: '8px' }}>
+                      Staff Attribution
+                    </div>
+                    <div style={{ fontSize: '12px', color: 'var(--text-secondary)', display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                      <div>
+                        <strong>Salesman:</strong>{' '}
+                        <span style={{ color: 'var(--text-primary)', fontWeight: 700 }}>
+                          {d?.salesmanName || 'Direct Counter Sale'}
+                        </span>
+                      </div>
+                      <div>
+                        <strong>Cashier / Billed By:</strong>{' '}
+                        <span style={{ color: 'var(--text-primary)', fontWeight: 700 }}>
+                          {d?.cashierName || 'Authorized Operator'}
+                        </span>
+                      </div>
+                      {d?.draftNumber && (
+                        <div>
+                          <strong>Counter Draft #:</strong> <span className="mono">{d.draftNumber}</span>
+                        </div>
+                      )}
+                      <div>
+                        <strong>Payment Channel:</strong>{' '}
+                        <span className="mono">
+                          {(d?.payments || []).length > 0
+                            ? d.payments.map((p: any) => `${p.method}${p.referenceNumber ? ` (${p.referenceNumber})` : ''}`).join(', ')
+                            : 'Recorded in Ledger'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Card D: Financial Breakdown */}
+                  <div style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-subtle)', borderRadius: '10px', padding: '14px' }}>
+                    <div style={{ fontSize: '10.5px', fontWeight: 800, textTransform: 'uppercase', color: 'var(--text-muted)', letterSpacing: '0.05em', marginBottom: '8px' }}>
+                      Financial Breakdown
+                    </div>
+                    <div style={{ fontSize: '12px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: 'var(--text-muted)' }}>Subtotal:</span>
+                        <span className="mono">{Money.formatPKR(d?.subtotalCents ?? verifyResult.payload?.sub ?? 0)}</span>
+                      </div>
+                      {(d?.discountCents || verifyResult.payload?.dsc) > 0 && (
+                        <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--accent-amber)' }}>
+                          <span>Discount:</span>
+                          <span className="mono">- {Money.formatPKR(d?.discountCents ?? verifyResult.payload?.dsc ?? 0)}</span>
+                        </div>
+                      )}
+                      {(d?.taxCents || verifyResult.payload?.tax) > 0 && (
+                        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                          <span style={{ color: 'var(--text-muted)' }}>Tax:</span>
+                          <span className="mono">{Money.formatPKR(d?.taxCents ?? verifyResult.payload?.tax ?? 0)}</span>
+                        </div>
+                      )}
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 900, fontSize: '13.5px', borderTop: '1px solid var(--border-subtle)', paddingTop: '4px', marginTop: '2px' }}>
+                        <span>Grand Total:</span>
+                        <span className="mono" style={{ color: 'var(--price-text)' }}>
+                          {Money.formatPKR(d?.totalCents ?? verifyResult.payload?.tot ?? 0)}
+                        </span>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px' }}>
+                        <span style={{ color: 'var(--text-muted)' }}>Paid / Balance Due:</span>
+                        <span className="mono">
+                          {Money.formatPKR(d?.paidCents ?? verifyResult.payload?.pd ?? 0)} / {Money.formatPKR(d?.balanceDueCents ?? verifyResult.payload?.due ?? 0)}
+                        </span>
+                      </div>
+                      {Number(d?.totalRefundedCents || 0) > 0 && (
+                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', fontWeight: 800, color: 'var(--accent-rose)' }}>
+                          <span>Refunded to Customer:</span>
+                          <span className="mono">{Money.formatPKR(d.totalRefundedCents)}</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 4. Complete Signed Line Items, Specs, Serial/Unit Barcodes & Warranty Table */}
+                <div style={{ backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-subtle)', borderRadius: '10px', padding: '14px' }}>
+                  <div style={{ fontSize: '13px', fontWeight: 800, marginBottom: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span>Signed Line Items, Serials &amp; Warranty Eligibility ({dossierItems.length})</span>
+                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                      Tamper-checked against Ed25519 item commitment hash ({verifyResult.payload?.ih || 'verified'})
+                    </span>
+                  </div>
+                  <div className="table-container">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>Product &amp; Hardware Specifications</th>
+                          <th>Unit Code / Barcode / S/N</th>
+                          <th style={{ textAlign: 'center' }}>Qty &amp; Return State</th>
+                          <th>Warranty Status on Bill</th>
+                          <th style={{ textAlign: 'right' }}>Unit Price</th>
+                          <th style={{ textAlign: 'right' }}>Line Total</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {dossierItems.map((it: any) => (
+                          <tr key={it.saleItemId}>
+                            <td>
+                              <div style={{ fontWeight: 800, fontSize: '12.5px' }}>{it.name}</div>
+                              <div className="mono" style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>
+                                {it.sku ? `SKU: ${it.sku}` : ''}{it.modelNumber ? ` • Model: ${it.modelNumber}` : ''}
+                              </div>
+                              {it.technicalSpecs && (
+                                <div style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '3px' }}>
+                                  {it.technicalSpecs}
+                                </div>
+                              )}
+                            </td>
+                            <td>
+                              {(it.units || []).length > 0 ? (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                                  {it.units.map((u: any) => (
+                                    <div
+                                      key={u.unitId}
+                                      className="mono"
+                                      style={{
+                                        fontSize: '10.5px',
+                                        padding: '3px 6px',
+                                        borderRadius: '5px',
+                                        backgroundColor: 'var(--bg-surface-elevated)',
+                                        border: '1px solid var(--border-subtle)'
+                                      }}
+                                    >
+                                      <strong>{u.unitCode || 'UNIT'}</strong> • S/N: {u.serialNumber}
+                                      {u.unitBarcode ? ` • BC: ${u.unitBarcode}` : ''}
+                                      <span
+                                        style={{
+                                          marginLeft: '6px',
+                                          fontWeight: 800,
+                                          color: u.status === 'SOLD' ? 'var(--accent-indigo)' : 'var(--accent-amber)'
+                                        }}
+                                      >
+                                        [{u.status}]
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : it.serialNumberText ? (
+                                <span className="mono" style={{ fontSize: '11px' }}>S/N: {it.serialNumberText}</span>
+                              ) : (
+                                <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Non-serialized / Standard Qty</span>
+                              )}
+                            </td>
+                            <td style={{ textAlign: 'center' }}>
+                              <div className="mono" style={{ fontWeight: 800 }}>
+                                {it.quantity} {it.unit || 'PC'}
+                              </div>
+                              {Number(it.refundedQty || 0) > 0 && (
+                                <div style={{ fontSize: '10.5px', fontWeight: 800, color: 'var(--accent-rose)', marginTop: '2px' }}>
+                                  Returned: {it.refundedQty}
+                                  {it.lastReturnDisposition ? ` (${it.lastReturnDisposition.replace(/_/g, ' ')})` : ''}
+                                </div>
+                              )}
+                            </td>
+                            <td>
+                              {it.warrantyStatus === 'NO_WARRANTY' ? (
+                                <span
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '5px',
+                                    padding: '4px 8px',
+                                    borderRadius: '6px',
+                                    fontSize: '11px',
+                                    fontWeight: 800,
+                                    backgroundColor: 'rgba(245, 158, 11, 0.16)',
+                                    color: 'var(--accent-amber)',
+                                    border: '1px solid rgba(245, 158, 11, 0.4)'
+                                  }}
+                                >
+                                  <AlertTriangle size={12} />
+                                  <span>NO WARRANTY ON BILL (0 Days)</span>
+                                </span>
+                              ) : it.warrantyStatus === 'ACTIVE' ? (
+                                <span
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '5px',
+                                    padding: '4px 8px',
+                                    borderRadius: '6px',
+                                    fontSize: '11px',
+                                    fontWeight: 800,
+                                    backgroundColor: 'rgba(16, 185, 129, 0.15)',
+                                    color: 'var(--accent-emerald)',
+                                    border: '1px solid rgba(16, 185, 129, 0.35)'
+                                  }}
+                                >
+                                  <ShieldCheck size={12} />
+                                  <span>{it.warrantyLabel}</span>
+                                </span>
+                              ) : (
+                                <span
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '5px',
+                                    padding: '4px 8px',
+                                    borderRadius: '6px',
+                                    fontSize: '11px',
+                                    fontWeight: 800,
+                                    backgroundColor: 'rgba(239, 68, 68, 0.15)',
+                                    color: 'var(--accent-rose)',
+                                    border: '1px solid rgba(239, 68, 68, 0.35)'
+                                  }}
+                                >
+                                  <Clock size={12} />
+                                  <span>{it.warrantyLabel}</span>
+                                </span>
+                              )}
+                            </td>
+                            <td className="mono" style={{ textAlign: 'right' }}>
+                              {Money.formatPKR(it.unitPriceCents)}
+                            </td>
+                            <td className="mono" style={{ textAlign: 'right', fontWeight: 800 }}>
+                              {Money.formatPKR(it.totalCents)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* 5. Prior Refund / Return Audit Trail (if any refunds have occurred on this invoice) */}
+                {Array.isArray(d?.refundHistory) && d.refundHistory.length > 0 && (
+                  <div style={{ backgroundColor: 'var(--bg-card)', border: '1px solid rgba(239, 68, 68, 0.3)', borderRadius: '10px', padding: '14px' }}>
+                    <div style={{ fontSize: '12.5px', fontWeight: 800, color: 'var(--accent-rose)', marginBottom: '8px' }}>
+                      Recorded Admin Refund &amp; Return Audit History ({d.refundHistory.length})
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                      {d.refundHistory.map((rh: any) => (
+                        <div
+                          key={rh.refundId}
+                          style={{
+                            padding: '8px 12px',
+                            borderRadius: '7px',
+                            backgroundColor: 'var(--bg-surface-elevated)',
+                            border: '1px solid var(--border-subtle)',
+                            fontSize: '11.5px',
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            flexWrap: 'wrap',
+                            gap: '8px'
+                          }}
+                        >
+                          <div>
+                            <strong className="mono">{Money.formatPKR(rh.totalRefundCents)}</strong> via <strong>{rh.refundMethod}</strong> • Reason: <strong>{rh.reason}</strong>
+                            {rh.noWarrantyOverrideUsed && (
+                              <span style={{ marginLeft: '8px', color: 'var(--accent-amber)', fontWeight: 800 }}>
+                                [Admin No-Warranty Override]
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ color: 'var(--text-muted)' }}>
+                            By {rh.refundedByName} • {new Date(rh.refundedAt).toLocaleString('en-PK')}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* 6. Role-Gated Refund & Stock Disposition Section */}
+                {d?.docKind === 'SALE' && !d.canAdminRefund && (
+                  <div
+                    style={{
+                      padding: '12px 16px',
+                      borderRadius: '10px',
+                      backgroundColor: 'var(--bg-card)',
+                      border: '1px solid var(--border-subtle)',
+                      fontSize: '12px',
+                      fontWeight: 700,
+                      color: 'var(--text-muted)'
+                    }}
+                  >
+                    This invoice has already been fully refunded — no remaining refundable items.
+                  </div>
+                )}
+
+                {d?.canAdminRefund && !isAdminUser && (
+                  <div
+                    style={{
+                      padding: '12px 16px',
+                      borderRadius: '10px',
+                      backgroundColor: 'var(--bg-card)',
+                      border: '1px solid var(--border-subtle)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '10px',
+                      fontSize: '12px',
+                      color: 'var(--text-secondary)'
+                    }}
+                  >
+                    <Lock size={16} color="var(--accent-amber)" />
+                    <span>
+                      <strong>Admin Authorization Required for Refunds:</strong> Cashiers and Salesmen can verify invoice authenticity and check warranty dates here, while only an <strong>Administrator</strong> account can approve returns and decide stock placement.
+                    </span>
+                  </div>
+                )}
+
+                {isAdminUser && d?.canAdminRefund && showSealRefundPanel && (
+                  <form
+                    onSubmit={handleExecuteAdminVerifiedRefund}
+                    style={{
+                      backgroundColor: 'var(--bg-card)',
+                      border: '1.5px solid rgba(239, 68, 68, 0.45)',
+                      borderRadius: '12px',
+                      padding: '16px 18px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '12px'
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                      <div style={{ fontSize: '14px', fontWeight: 900, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <RotateCcw size={16} color="var(--accent-rose)" />
+                        <span>Admin Verified Invoice Return &amp; Refund</span>
+                      </div>
+                      <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                        Select returned item(s) and choose whether to put them In Stock (backroom), On Display, or Under Repair
+                      </span>
+                    </div>
+
+                    {/* Per-item selection, return qty, and post-return placement */}
+                    <div className="table-container">
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th style={{ width: '42px' }}>Return</th>
+                            <th>Item &amp; Bill Warranty</th>
+                            <th style={{ width: '110px' }}>Return Qty</th>
+                            <th style={{ width: '310px' }}>Where to Put Returned Item (Placement)</th>
+                            <th style={{ textAlign: 'right', width: '130px' }}>Line Refund</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {dossierItems.map((it: any) => {
+                            const rem = Number(it.remainingRefundableQty || 0);
+                            const sel = refundSelectionMap[it.saleItemId] || {
+                              selected: false,
+                              quantity: 0,
+                              disposition: 'IN_STOCK' as const
+                            };
+                            const unitNet = Number(it.totalCents || 0) / Math.max(0.0001, Number(it.quantity || 1));
+                            const estLineRefund = sel.selected ? Math.round(unitNet * Math.min(rem, Number(sel.quantity || 0))) : 0;
+
+                            return (
+                              <tr key={`ref_${it.saleItemId}`} style={{ opacity: rem <= 0 ? 0.5 : 1 }}>
+                                <td style={{ textAlign: 'center' }}>
+                                  <input
+                                    type="checkbox"
+                                    disabled={rem <= 0}
+                                    checked={Boolean(sel.selected && rem > 0)}
+                                    onChange={(e) =>
+                                      setRefundSelectionMap((prev) => ({
+                                        ...prev,
+                                        [it.saleItemId]: {
+                                          ...sel,
+                                          selected: e.target.checked,
+                                          quantity: e.target.checked ? (sel.quantity > 0 ? sel.quantity : rem) : 0
+                                        }
+                                      }))
+                                    }
+                                  />
+                                </td>
+                                <td>
+                                  <div style={{ fontWeight: 800, fontSize: '12.5px' }}>{it.name}</div>
+                                  <div style={{ fontSize: '11px', color: !it.warrantySelected ? 'var(--accent-amber)' : 'var(--text-muted)', fontWeight: !it.warrantySelected ? 800 : 500 }}>
+                                    {it.warrantyLabel} • Max refundable: {rem}
+                                  </div>
+                                </td>
+                                <td>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    max={rem}
+                                    step="1"
+                                    disabled={rem <= 0 || !sel.selected}
+                                    className="form-input mono"
+                                    style={{ height: '30px', padding: '2px 8px' }}
+                                    value={sel.quantity}
+                                    onChange={(e) =>
+                                      setRefundSelectionMap((prev) => ({
+                                        ...prev,
+                                        [it.saleItemId]: {
+                                          ...sel,
+                                          quantity: Math.min(rem, Math.max(0, Number(e.target.value) || 0))
+                                        }
+                                      }))
+                                    }
+                                  />
+                                </td>
+                                <td>
+                                  <select
+                                    className="form-select"
+                                    disabled={rem <= 0 || !sel.selected}
+                                    style={{ height: '32px', fontSize: '11.5px' }}
+                                    value={sel.disposition}
+                                    onChange={(e) =>
+                                      setRefundSelectionMap((prev) => ({
+                                        ...prev,
+                                        [it.saleItemId]: {
+                                          ...sel,
+                                          disposition: e.target.value as any
+                                        }
+                                      }))
+                                    }
+                                  >
+                                    <option value="IN_STOCK">In Stock (Backroom — prepare later, hidden from Salesmen)</option>
+                                    <option value="ON_DISPLAY">On Display (Showroom — immediately ready for Salesmen)</option>
+                                    <option value="UNDER_REPAIR">Under Repair (Faulty — do NOT add to sellable stock)</option>
+                                    <option value="RETURNED">Returned / Quarantine (Do NOT restock)</option>
+                                  </select>
+                                </td>
+                                <td className="mono" style={{ textAlign: 'right', fontWeight: 800 }}>
+                                  {Money.formatPKR(estLineRefund)}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* Explicit Admin Override Checkbox when refunding an item billed with No Warranty (0 days) or Expired Warranty */}
+                    {(selectedContainsNoWarranty || selectedContainsExpiredWarranty) && (
+                      <label
+                        style={{
+                          padding: '10px 12px',
+                          borderRadius: '8px',
+                          backgroundColor: 'rgba(245, 158, 11, 0.14)',
+                          border: '1px solid rgba(245, 158, 11, 0.45)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '9px',
+                          cursor: 'pointer',
+                          fontSize: '12px',
+                          fontWeight: 800,
+                          color: 'var(--accent-amber)'
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={sealNoWarrantyOverride}
+                          onChange={(e) => setSealNoWarrantyOverride(e.target.checked)}
+                        />
+                        <span>
+                          {selectedContainsNoWarranty
+                            ? 'Admin Override Confirmation: No warranty (0 Days) was selected during bill generation — I explicitly authorize an exception refund for this invoice.'
+                            : 'Admin Override Confirmation: Warranty period has expired — I explicitly authorize an exception refund.'}
+                        </span>
+                      </label>
+                    )}
+
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1.6fr', gap: '10px' }}>
+                      <div>
+                        <label className="form-label">Refund Payout Method</label>
+                        <select
+                          className="form-select"
+                          value={sealRefundMethod}
+                          onChange={(e) => setSealRefundMethod(e.target.value as any)}
+                        >
+                          <option value="CASH">Cash Payout</option>
+                          <option value="BANK_TRANSFER">Bank Transfer</option>
+                          <option value="RAAST">Raast Instant</option>
+                          <option value="STORE_CREDIT">Customer Khata / Store Credit</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="form-label">
+                          Refund Amount (PKR) — Auto: {Money.toRupees(autoSelectedRefundCents).toLocaleString()}
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          className="form-input mono"
+                          placeholder={String(Money.toRupees(autoSelectedRefundCents))}
+                          value={sealRefundCustomAmountRupees}
+                          onChange={(e) => setSealRefundCustomAmountRupees(e.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <label className="form-label">Refund / Return Reason (Required) *</label>
+                        <input
+                          type="text"
+                          className="form-input"
+                          placeholder="e.g. Display issue / Customer return approved by Admin..."
+                          value={sealRefundReason}
+                          onChange={(e) => setSealRefundReason(e.target.value)}
+                          required
+                        />
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', alignItems: 'center' }}>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={() => setShowSealRefundPanel(false)}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        className="btn-primary"
+                        disabled={isSubmittingSealRefund || selectedRefundLines.length === 0}
+                        style={{
+                          background: 'linear-gradient(135deg, #ef4444, #dc2626)',
+                          borderColor: '#dc2626',
+                          fontWeight: 800,
+                          padding: '9px 18px'
+                        }}
+                      >
+                        <RotateCcw size={14} />
+                        <span>
+                          {isSubmittingSealRefund
+                            ? 'Processing Refund...'
+                            : `Confirm Admin Refund (${
+                                sealRefundCustomAmountRupees.trim() !== ''
+                                  ? `PKR ${Number(sealRefundCustomAmountRupees || 0).toLocaleString()}`
+                                  : Money.formatPKR(autoSelectedRefundCents)
+                              })`}
+                        </span>
+                      </button>
+                    </div>
+                  </form>
                 )}
               </div>
             )}
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* ========================================================================
           SECTION 9: DEDICATED A4 / A5 PAPER INVOICE DESIGNER PAGE

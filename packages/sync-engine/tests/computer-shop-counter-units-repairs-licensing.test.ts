@@ -333,11 +333,128 @@ test('2. Full Computer Shop Workflow: Display vs Backroom, Barcode Lookup, Sales
       /DOUBLE-SELL BLOCKED/i
     );
 
-    // G. Invoice Seal Verification via 1D Seal Code AND QR Compact Token + Cashier RBAC
+    // G. Invoice Seal Verification via 1D Seal Code AND QR Compact Token + Full Enriched Dossier + Cashier RBAC
     const sealByBarcode = trade1.verifyInvoiceOffline(finalized.signatureSeal.sealCode, storeId);
     assert.equal(sealByBarcode.isAuthentic, true);
+    assert.ok(sealByBarcode.dossier, 'Seal verification must return enriched local document dossier');
+    assert.equal(sealByBarcode.dossier.salesmanName, 'Ali Salesman');
+    assert.equal(sealByBarcode.dossier.cashierName, 'Sara Cashier');
+    assert.equal(sealByBarcode.dossier.items.length, 1);
+    assert.equal(sealByBarcode.dossier.items[0].warrantySelected, true);
+    assert.equal(sealByBarcode.dossier.items[0].warrantyStatus, 'ACTIVE');
+    assert.equal(sealByBarcode.dossier.items[0].units[0].serialNumber, displayUnit.serialNumber);
+
     const sealByQr = trade1.verifyInvoiceOffline(finalized.signatureSeal.compactToken, storeId);
     assert.equal(sealByQr.isAuthentic, true);
+    assert.equal(sealByQr.dossier.invoiceNumber, finalized.sale.invoiceNumber);
+
+    // G2. Non-serialized walk-in invoice with 0 Days Warranty (No Warranty selected on bill) + Admin Verified Seal Refund Workflow
+    const noWarrantySale = trade1.createSignedCommercialInvoice({
+      storeId,
+      userId: 'usr_cashier',
+      userName: 'Sara Cashier',
+      paymentMode: 'FULL_PAYMENT',
+      paymentMethod: PaymentMethod.CASH,
+      licenseKey: 'BMT-COMP-TEST-0001',
+      items: [
+        {
+          productId: laptop.id,
+          quantity: 1,
+          unitPriceCents: 6000000,
+          warrantyDays: 0,
+          technicalNote: 'ThinkPad Refurb — Sold As-Is Without Warranty'
+        }
+      ]
+    });
+    const verifiedNoWarranty = trade1.verifyInvoiceOffline(noWarrantySale.signatureSeal.sealCode, storeId);
+    assert.equal(verifiedNoWarranty.isAuthentic, true);
+    assert.equal(verifiedNoWarranty.isVoidedOrRefunded, false);
+    assert.equal(verifiedNoWarranty.dossier.anyNoWarranty, true);
+    assert.equal(verifiedNoWarranty.dossier.allNoWarranty, true);
+    assert.equal(verifiedNoWarranty.dossier.items[0].warrantyDays, 0);
+    assert.equal(verifiedNoWarranty.dossier.items[0].warrantySelected, false);
+    assert.equal(verifiedNoWarranty.dossier.items[0].warrantyStatus, 'NO_WARRANTY');
+    assert.equal(verifiedNoWarranty.dossier.canAdminRefund, true);
+
+    const noWarrantyItemId = verifiedNoWarranty.dossier.items[0].saleItemId;
+    const stockBeforeNoWarRefund = Number(
+      (t1.db.prepare('SELECT current_stock FROM inventory_levels WHERE store_id = ? AND product_id = ? AND variant_id IS NULL').get(storeId, laptop.id) as any)?.current_stock || 0
+    );
+
+    // Cashier is blocked from refunding via Seal Verifier
+    assert.throws(
+      () =>
+        trade1.processAdminInvoiceRefundFromSeal({
+          saleId: noWarrantySale.sale.id,
+          storeId,
+          callerUserId: 'usr_cashier',
+          callerRole: 'CASHIER',
+          reason: 'Cashier tried refunding',
+          acknowledgeNoWarrantyOverride: true,
+          items: [{ saleItemId: noWarrantyItemId, quantity: 1, disposition: 'IN_STOCK' }]
+        }),
+      /ACCESS DENIED/i
+    );
+
+    // Admin MUST explicitly acknowledge No-Warranty Override when warrantyDays === 0
+    assert.throws(
+      () =>
+        trade1.processAdminInvoiceRefundFromSeal({
+          saleId: noWarrantySale.sale.id,
+          storeId,
+          callerUserId: 'usr_admin',
+          callerRole: 'ADMIN',
+          reason: 'Admin refund without ticking override',
+          acknowledgeNoWarrantyOverride: false,
+          items: [{ saleItemId: noWarrantyItemId, quantity: 1, disposition: 'IN_STOCK' }]
+        }),
+      /NO WARRANTY ALERT/i
+    );
+
+    // Admin approves exception refund with UNDER_REPAIR disposition -> does NOT add faulty laptop back into sellable stock!
+    const adminSealRefund = trade1.processAdminInvoiceRefundFromSeal({
+      saleId: noWarrantySale.sale.id,
+      storeId,
+      callerUserId: 'usr_admin',
+      callerName: 'Main Admin',
+      callerRole: 'ADMIN',
+      refundMethod: 'CASH',
+      reason: 'Goodwill exception return — faulty display sent to repair',
+      acknowledgeNoWarrantyOverride: true,
+      items: [{ saleItemId: noWarrantyItemId, quantity: 1, disposition: 'UNDER_REPAIR' }]
+    });
+    assert.equal(adminSealRefund.newStatus, 'REFUNDED');
+    assert.equal(adminSealRefund.totalRefundCents, 6000000);
+
+    const stockAfterUnderRepairRefund = Number(
+      (t1.db.prepare('SELECT current_stock FROM inventory_levels WHERE store_id = ? AND product_id = ? AND variant_id IS NULL').get(storeId, laptop.id) as any)?.current_stock || 0
+    );
+    assert.equal(stockAfterUnderRepairRefund, stockBeforeNoWarRefund, 'UNDER_REPAIR return must not inflate sellable stock');
+
+    // Re-verifying the refunded invoice seal marks REVOKED_INVOICE while preserving signatureVerified + REFUNDED dossier + blocks double refund!
+    const reVerifiedAfterRefund = trade1.verifyInvoiceOffline(noWarrantySale.signatureSeal.sealCode, storeId) as any;
+    assert.equal(reVerifiedAfterRefund.isAuthentic, false);
+    assert.equal(reVerifiedAfterRefund.tamperCode, 'REVOKED_INVOICE');
+    assert.equal(reVerifiedAfterRefund.signatureVerified, true);
+    assert.equal(reVerifiedAfterRefund.isVoidedOrRefunded, true);
+    assert.equal(reVerifiedAfterRefund.dossier.saleStatus, 'REFUNDED');
+    assert.equal(reVerifiedAfterRefund.dossier.canAdminRefund, false);
+    assert.equal(reVerifiedAfterRefund.dossier.totalRefundedCents, 6000000);
+    assert.equal(reVerifiedAfterRefund.dossier.refundHistory.length, 1);
+
+    assert.throws(
+      () =>
+        trade1.processAdminInvoiceRefundFromSeal({
+          saleId: noWarrantySale.sale.id,
+          storeId,
+          callerUserId: 'usr_admin',
+          callerRole: 'ADMIN',
+          reason: 'Second refund attempt',
+          acknowledgeNoWarrantyOverride: true,
+          items: [{ saleItemId: noWarrantyItemId, quantity: 1, disposition: 'IN_STOCK' }]
+        }),
+      /already been fully refunded/i
+    );
 
     const computerLicense = { features: resolveFeaturesForBusinessType('computer_laptop'), business_type: 'computer_laptop' };
     const sanitaryLicense = { features: resolveFeaturesForBusinessType('electrical_sanitary'), business_type: 'electrical_sanitary' };

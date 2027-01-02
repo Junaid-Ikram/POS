@@ -564,14 +564,424 @@ export class TradeOperationsRepository {
   }
 
   /**
+   * Enriches an authentic or revoked invoice signature verification outcome with full local
+   * ledger details (Salesman, Cashier, Customer, Payments, Hardware Specs, Serials/Units,
+   * explicit Warranty / No-Warranty status, and Refund / Return history).
+   */
+  private buildVerifiedDocumentDossier(
+    sid: string,
+    localSigRow: any | null,
+    payload: CanonicalInvoiceSignPayload | undefined
+  ): any | null {
+    if (!localSigRow && !payload) return null;
+
+    const docKind = localSigRow?.doc_kind || (payload?.dt === 'QUOTATION' ? 'QUOTATION' : payload?.dt === 'DELIVERY_CHALLAN' ? 'DELIVERY_CHALLAN' : payload?.dt === 'EMI_RECEIPT' ? 'EMI_RECEIPT' : 'SALE');
+    const refId = localSigRow?.ref_id || null;
+    const invoiceNumber = localSigRow?.invoice_number || payload?.inv || '';
+
+    const buildWarrantyBreakdown = (warrantyDaysRaw: unknown, issuedIso?: string | null) => {
+      const warrantyDays = Math.max(0, Math.round(Number(warrantyDaysRaw || 0)));
+      if (warrantyDays <= 0) {
+        return {
+          warrantyDays: 0,
+          warrantySelected: false,
+          warrantyStatus: 'NO_WARRANTY' as const,
+          warrantyExpiresAt: null,
+          warrantyRemainingDays: 0,
+          warrantyLabel: 'No Warranty Selected on Bill (0 Days)'
+        };
+      }
+      const baseDate = issuedIso ? new Date(issuedIso) : new Date();
+      const validBase = Number.isNaN(baseDate.getTime()) ? new Date() : baseDate;
+      const expDate = new Date(validBase.getTime());
+      expDate.setDate(expDate.getDate() + warrantyDays);
+      const expYmd = computeLocalYmd(expDate);
+      const remDays = dayDiffFromToday(expYmd);
+      const durationStr =
+        warrantyDays % 365 === 0
+          ? `${warrantyDays / 365} Year${warrantyDays / 365 > 1 ? 's' : ''}`
+          : warrantyDays % 30 === 0
+            ? `${warrantyDays / 30} Month${warrantyDays / 30 > 1 ? 's' : ''}`
+            : `${warrantyDays} Days`;
+      return {
+        warrantyDays,
+        warrantySelected: true,
+        warrantyStatus: (remDays >= 0 ? 'ACTIVE' : 'EXPIRED') as 'ACTIVE' | 'EXPIRED',
+        warrantyExpiresAt: expYmd,
+        warrantyRemainingDays: remDays,
+        warrantyLabel:
+          remDays >= 0
+            ? `${durationStr} Active (${remDays}d left • Exp: ${expYmd})`
+            : `${durationStr} Expired (${Math.abs(remDays)}d ago • Ended: ${expYmd})`
+      };
+    };
+
+    if (docKind === 'SALE') {
+      const saleRow = refId
+        ? (this.db
+            .prepare(`
+              SELECT s.*, u.full_name as operator_name, c.name as cust_name, c.phone as cust_phone,
+                     c.cnic as cust_cnic, c.address as cust_address
+              FROM sales s
+              LEFT JOIN users u ON s.user_id = u.id
+              LEFT JOIN customers c ON s.customer_id = c.id
+              WHERE s.id = ?
+            `)
+            .get(refId) as any)
+        : invoiceNumber
+          ? (this.db
+              .prepare(`
+                SELECT s.*, u.full_name as operator_name, c.name as cust_name, c.phone as cust_phone,
+                       c.cnic as cust_cnic, c.address as cust_address
+                FROM sales s
+                LEFT JOIN users u ON s.user_id = u.id
+                LEFT JOIN customers c ON s.customer_id = c.id
+                WHERE s.invoice_number = ?
+                LIMIT 1
+              `)
+              .get(invoiceNumber) as any)
+          : null;
+
+      if (saleRow) {
+        let deliveryMeta: any = {};
+        try {
+          if (saleRow.delivery_info_json) deliveryMeta = JSON.parse(saleRow.delivery_info_json) || {};
+        } catch {
+          deliveryMeta = {};
+        }
+        const refundHistory: Array<{
+          refundId: string;
+          refundedAt: string;
+          refundedByName: string;
+          refundMethod: string;
+          reason: string;
+          totalRefundCents: number;
+          items: Array<{
+            saleItemId: string;
+            productId: string;
+            quantity: number;
+            disposition: string;
+            refundAmountCents: number;
+            unitIds?: string[];
+          }>;
+        }> = Array.isArray(deliveryMeta.tradeRefunds) ? deliveryMeta.tradeRefunds : [];
+
+        const refundedQtyBySaleItem = new Map<string, number>();
+        const lastDispositionBySaleItem = new Map<string, string>();
+        for (const rh of refundHistory) {
+          for (const ri of rh.items || []) {
+            refundedQtyBySaleItem.set(
+              ri.saleItemId,
+              (refundedQtyBySaleItem.get(ri.saleItemId) || 0) + Number(ri.quantity || 0)
+            );
+            if (ri.disposition) {
+              lastDispositionBySaleItem.set(ri.saleItemId, ri.disposition);
+            }
+          }
+        }
+        // If sale was already fully refunded via legacy SaleRepository.refundSale without tradeRefunds array
+        const isFullyRefundedSale = saleRow.status === 'REFUNDED';
+
+        const itemRows = this.db
+          .prepare(`
+            SELECT si.*, p.model_number, p.technical_specs, p.unit as product_unit,
+                   p.serial_tracking_enabled, p.description as product_description
+            FROM sale_items si
+            LEFT JOIN products p ON si.product_id = p.id
+            WHERE si.sale_id = ?
+            ORDER BY si.rowid ASC
+          `)
+          .all(saleRow.id) as any[];
+
+        const payments = this.db
+          .prepare('SELECT id, method, amount_cents, change_cents, reference_number, created_at FROM sale_payments WHERE sale_id = ?')
+          .all(saleRow.id) as any[];
+
+        const linkedSerials = this.db
+          .prepare('SELECT * FROM product_serials WHERE store_id = ? AND sale_id = ? ORDER BY created_at ASC')
+          .all(saleRow.store_id || sid, saleRow.id) as any[];
+
+        const contract = this.getInstallmentContractById(saleRow.id);
+
+        const enrichedItems = itemRows.map((si) => {
+          const parsedTokens = String(si.serial_number || '')
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+
+          const matchedUnits = linkedSerials.filter(
+            (u) =>
+              u.product_id === si.product_id &&
+              (parsedTokens.length === 0 ||
+                parsedTokens.some(
+                  (tok) =>
+                    tok.toUpperCase() === String(u.serial_number || '').toUpperCase() ||
+                    tok.toUpperCase() === String(u.unit_barcode || '').toUpperCase() ||
+                    tok.toUpperCase() === String(u.unit_code || '').toUpperCase()
+                ))
+          );
+
+          // Also match returned units whose sale_id remained set or whose serial_number was on sale_items
+          if (matchedUnits.length === 0 && parsedTokens.length > 0) {
+            for (const tok of parsedTokens) {
+              const directUnit = this.db
+                .prepare(
+                  `SELECT * FROM product_serials WHERE store_id = ? AND (UPPER(serial_number) = UPPER(?) OR UPPER(unit_barcode) = UPPER(?) OR UPPER(unit_code) = UPPER(?)) LIMIT 1`
+                )
+                .get(saleRow.store_id || sid, tok, tok, tok) as any;
+              if (directUnit && !matchedUnits.some((x) => x.id === directUnit.id)) {
+                matchedUnits.push(directUnit);
+              }
+            }
+          }
+
+          const returnedUnitsCount = matchedUnits.filter((u) => u.status !== 'SOLD').length;
+          const recordedRefundQty = refundedQtyBySaleItem.get(si.id) || 0;
+          const totalQty = Number(si.quantity || 0);
+          const refundedQty = isFullyRefundedSale
+            ? totalQty
+            : Math.min(totalQty, Math.max(recordedRefundQty, returnedUnitsCount));
+          const remainingRefundableQty = Math.max(0, Number((totalQty - refundedQty).toFixed(4)));
+
+          const wInfo = buildWarrantyBreakdown(si.warranty_days ?? 0, saleRow.created_at);
+
+          return {
+            saleItemId: si.id,
+            productId: si.product_id,
+            variantId: si.variant_id || null,
+            name: si.product_name,
+            sku: si.sku,
+            barcode: si.barcode,
+            modelNumber: si.model_number || null,
+            technicalSpecs: si.notes || si.technical_specs || si.product_description || null,
+            unit: si.product_unit || 'PIECE',
+            quantity: totalQty,
+            refundedQty,
+            remainingRefundableQty,
+            lastReturnDisposition:
+              lastDispositionBySaleItem.get(si.id) ||
+              matchedUnits.find((u) => u.return_disposition)?.return_disposition ||
+              null,
+            unitPriceCents: Number(si.unit_price_cents || 0),
+            discountCents: Number(si.discount_cents || 0),
+            taxCents: Number(si.tax_cents || 0),
+            totalCents: Number(si.total_cents || 0),
+            serialNumberText: si.serial_number || null,
+            units: matchedUnits.map((u) => ({
+              unitId: u.id,
+              unitCode: u.unit_code,
+              unitBarcode: u.unit_barcode,
+              serialNumber: u.serial_number,
+              status: u.status,
+              returnedAt: u.returned_at || null,
+              returnReason: u.return_reason || null,
+              returnDisposition: u.return_disposition || null
+            })),
+            ...wInfo
+          };
+        });
+
+        const totalRefundedCents = isFullyRefundedSale
+          ? Math.max(
+              Number(saleRow.total_cents || 0),
+              refundHistory.reduce((s, r) => s + Number(r.totalRefundCents || 0), 0)
+            )
+          : refundHistory.reduce((s, r) => s + Number(r.totalRefundCents || 0), 0);
+
+        const anyNoWarranty = enrichedItems.some((i) => !i.warrantySelected);
+        const allNoWarranty = enrichedItems.length > 0 && enrichedItems.every((i) => !i.warrantySelected);
+
+        return {
+          docKind: 'SALE',
+          saleId: saleRow.id,
+          invoiceNumber: saleRow.invoice_number,
+          documentType: payload?.dt || (contract ? 'INSTALLMENT_INVOICE' : 'INVOICE'),
+          saleStatus: saleRow.status,
+          issuedAt: saleRow.created_at,
+          registerId: saleRow.register_id,
+          originTerminalId: saleRow.origin_terminal_id || saleRow.register_id,
+          customerName: saleRow.cust_name || payload?.cn || 'Walk-in Customer',
+          customerPhone: saleRow.cust_phone || null,
+          customerCnic: saleRow.cust_cnic || null,
+          customerAddress: saleRow.cust_address || null,
+          salesmanId: deliveryMeta.salesmanId || null,
+          salesmanName: deliveryMeta.salesmanName || null,
+          cashierId: deliveryMeta.cashierId || saleRow.user_id || null,
+          cashierName: deliveryMeta.cashierName || saleRow.operator_name || null,
+          draftNumber: deliveryMeta.draftNumber || null,
+          subtotalCents: Number(saleRow.subtotal_cents || 0),
+          discountCents: Number(saleRow.discount_cents || 0),
+          taxCents: Number(saleRow.tax_cents || 0),
+          posChargesCents: Number(saleRow.pos_charges_cents || 0),
+          markupCents: Number(contract?.markupCents || 0),
+          totalCents: Number(saleRow.total_cents || 0),
+          paidCents: Number(saleRow.paid_cents || payload?.pd || 0),
+          changeCents: Number(saleRow.change_cents || 0),
+          balanceDueCents: Math.max(
+            0,
+            contract
+              ? Number(contract.remainingBalanceCents || 0)
+              : Number(saleRow.total_cents || 0) - Math.min(Number(saleRow.total_cents || 0), Number(saleRow.paid_cents || 0))
+          ),
+          totalRefundedCents,
+          canAdminRefund: enrichedItems.some((i) => i.remainingRefundableQty > 0) && saleRow.status !== 'VOIDED',
+          anyNoWarranty,
+          allNoWarranty,
+          notes: saleRow.notes || null,
+          payments: payments.map((p) => ({
+            id: p.id,
+            method: p.method,
+            amountCents: Number(p.amount_cents || 0),
+            changeCents: Number(p.change_cents || 0),
+            referenceNumber: p.reference_number || null,
+            createdAt: p.created_at
+          })),
+          items: enrichedItems,
+          refundHistory,
+          installmentContract: contract,
+          signatureMeta: localSigRow
+            ? {
+                sealCode: localSigRow.seal_code,
+                keyId: localSigRow.key_id,
+                chainHash: localSigRow.chain_hash,
+                prevChainHash: localSigRow.prev_chain_hash,
+                payloadSha256: localSigRow.payload_sha256,
+                verificationUrl: localSigRow.verification_url,
+                qrSvg: localSigRow.qr_svg,
+                signedAt: localSigRow.signed_at,
+                isRevoked: Boolean(localSigRow.is_revoked)
+              }
+            : null
+        };
+      }
+    }
+
+    if (docKind === 'QUOTATION' || docKind === 'DELIVERY_CHALLAN') {
+      const doc = refId ? this.getCommercialDocumentById(refId) : invoiceNumber ? this.getCommercialDocumentById(invoiceNumber) : null;
+      if (doc) {
+        const enrichedDocItems = (doc.items || []).map((it: any, idx: number) => ({
+          saleItemId: `docitem_${idx}`,
+          productId: it.productId || '',
+          name: it.name,
+          sku: it.sku || '',
+          technicalSpecs: it.technicalSpecs || null,
+          unit: it.unit || 'PIECE',
+          quantity: Number(it.quantity || 1),
+          refundedQty: 0,
+          remainingRefundableQty: 0,
+          unitPriceCents: Number(it.unitPriceCents || 0),
+          discountCents: 0,
+          taxCents: 0,
+          totalCents: Number(it.totalCents || 0),
+          serialNumberText: it.serialNumber || null,
+          units: [],
+          ...buildWarrantyBreakdown(it.warrantyDays ?? 0, doc.createdAt)
+        }));
+        return {
+          docKind,
+          saleId: null,
+          documentId: doc.id,
+          invoiceNumber: doc.docNumber,
+          documentType: doc.docType,
+          saleStatus: doc.status,
+          issuedAt: doc.createdAt,
+          customerName: doc.customerName,
+          customerPhone: doc.customerPhone || null,
+          customerCnic: doc.customerCnic || null,
+          customerAddress: doc.customerAddress || null,
+          salesmanName: doc.createdByName || null,
+          cashierName: null,
+          subtotalCents: doc.subtotalCents,
+          discountCents: doc.discountCents,
+          taxCents: doc.taxCents,
+          totalCents: doc.totalCents,
+          paidCents: 0,
+          balanceDueCents: docKind === 'QUOTATION' ? doc.totalCents : 0,
+          totalRefundedCents: 0,
+          canAdminRefund: false,
+          anyNoWarranty: enrichedDocItems.some((i: any) => !i.warrantySelected),
+          allNoWarranty: enrichedDocItems.length > 0 && enrichedDocItems.every((i: any) => !i.warrantySelected),
+          notes: doc.notes || null,
+          payments: [],
+          items: enrichedDocItems,
+          refundHistory: [],
+          signatureMeta: doc.signatureSeal
+        };
+      }
+    }
+
+    // Fallback dossier constructed purely from the signed BMV1 token payload (e.g. peer terminal before sync)
+    if (payload) {
+      const tokenItems = (payload.it || []).map((it, idx) => ({
+        saleItemId: `tokitem_${idx}`,
+        productId: '',
+        name: it.n,
+        sku: '',
+        technicalSpecs: null,
+        unit: 'PIECE',
+        quantity: Number(it.q || 1),
+        refundedQty: 0,
+        remainingRefundableQty: 0,
+        unitPriceCents: Number(it.p || 0),
+        discountCents: 0,
+        taxCents: 0,
+        totalCents: Math.round(Number(it.q || 1) * Number(it.p || 0)),
+        serialNumberText: it.sn || null,
+        units: [],
+        ...buildWarrantyBreakdown(it.w ?? 0, payload.iat)
+      }));
+      return {
+        docKind,
+        saleId: null,
+        invoiceNumber: payload.inv,
+        documentType: payload.dt,
+        saleStatus: localSigRow?.is_revoked ? 'REFUNDED' : 'SIGNED_TOKEN_ONLY',
+        issuedAt: payload.iat,
+        customerName: payload.cn || 'Walk-in Customer',
+        customerPhone: payload.cp4 ? `****-${payload.cp4}` : null,
+        customerCnic: payload.cc4 ? `*****-*******-${payload.cc4}` : null,
+        customerAddress: null,
+        salesmanName: null,
+        cashierName: null,
+        subtotalCents: payload.sub,
+        discountCents: payload.dsc,
+        taxCents: payload.tax,
+        totalCents: payload.tot,
+        paidCents: payload.pd,
+        balanceDueCents: payload.due,
+        totalRefundedCents: 0,
+        canAdminRefund: false,
+        anyNoWarranty: tokenItems.some((i) => !i.warrantySelected),
+        allNoWarranty: tokenItems.length > 0 && tokenItems.every((i) => !i.warrantySelected),
+        notes: null,
+        payments: [],
+        items: tokenItems,
+        refundHistory: [],
+        signatureMeta: null
+      };
+    }
+
+    return null;
+  }
+
+  /**
    * Verifies any scanned QR token, verification URL, Seal Code (`SIG-XXXX-...`), or Invoice Number
    * against the business's registered Ed25519 public key and local ledger completely offline.
+   * Note: Even when an invoice was later REFUNDED (marking `is_revoked = 1`), we verify its cryptographic
+   * Ed25519 authenticity AND return `saleStatus: 'REFUNDED'` + full dossier so staff see it was genuinely
+   * issued by this store and already refunded (never mistaking an authentic refunded bill for a forgery,
+   * while strictly blocking a second refund!).
    */
   public verifyInvoiceOffline(
     inputTokenSealOrInvoiceNo: string,
     storeId?: string,
     trustedAuthorityPublicKeys?: string[]
-  ): InvoiceVerificationOutcome & { localDatabaseMatch: boolean; localRecordStatus?: string } {
+  ): InvoiceVerificationOutcome & {
+    localDatabaseMatch: boolean;
+    localRecordStatus?: string;
+    isVoidedOrRefunded?: boolean;
+    dossier?: any | null;
+  } {
     const raw = String(inputTokenSealOrInvoiceNo || '').trim();
     const sid = this.resolveStoreId(storeId);
     const activeKey = this.ensureStoreInvoiceSigningKey(sid);
@@ -599,18 +1009,51 @@ export class TradeOperationsRepository {
         .prepare('SELECT public_key_raw_b64url FROM store_invoice_signing_keys WHERE key_id = ?')
         .get(localRow.key_id) as any;
 
-      const outcome = verifySignedInvoiceToken(localRow.compact_token, {
+      // Verify Ed25519 signature first (with isRevoked: false so we know whether the signature itself is genuine!)
+      const sigOutcome = verifySignedInvoiceToken(localRow.compact_token, {
         expectedStorePublicKeyRawBase64Url:
           knownStoreKey?.public_key_raw_b64url || localRow.public_key_raw_b64url || activeKey.public_key_raw_b64url,
         trustedAuthorityPublicKeys,
-        isRevoked: Boolean(localRow.is_revoked)
+        isRevoked: false
       });
 
+      if (!sigOutcome.isAuthentic) {
+        return {
+          ...sigOutcome,
+          localDatabaseMatch: true,
+          localRecordStatus: 'SIGNATURE_INVALID'
+        };
+      }
+
+      const dossier = this.buildVerifiedDocumentDossier(sid, localRow, sigOutcome.payload);
+      const isVoidedOrRefunded =
+        Boolean(localRow.is_revoked) ||
+        dossier?.saleStatus === 'REFUNDED' ||
+        dossier?.saleStatus === 'VOIDED';
+
+      if (isVoidedOrRefunded) {
+        return {
+          ...sigOutcome,
+          isAuthentic: false,
+          signatureVerified: true,
+          tamperCode: 'REVOKED_INVOICE',
+          reason: 'VOIDED / REFUNDED INVOICE: Cryptographic signature is genuine, and this invoice has already been refunded/voided by the store.',
+          localDatabaseMatch: true,
+          isVoidedOrRefunded: true,
+          localRecordStatus: dossier?.saleStatus || 'VOIDED',
+          dossier
+        } as any;
+      }
+
       return {
-        ...outcome,
+        ...sigOutcome,
+        signatureVerified: true,
         localDatabaseMatch: true,
-        localRecordStatus: localRow.is_revoked ? 'VOIDED' : 'VERIFIED_IN_LEDGER'
-      };
+        isVoidedOrRefunded: false,
+        localRecordStatus:
+          dossier?.saleStatus === 'PARTIALLY_REFUNDED' ? 'PARTIALLY_REFUNDED' : 'VERIFIED_IN_LEDGER',
+        dossier
+      } as any;
     }
 
     // Case 2: Scanned QR URL or full BMV1.<payload>.<sig> token
@@ -642,7 +1085,7 @@ export class TradeOperationsRepository {
           ? undefined
           : expectedPubKey,
       trustedAuthorityPublicKeys,
-      isRevoked: localMatch ? Boolean(localMatch.is_revoked) : false
+      isRevoked: false
     });
 
     // Extra anti-tamper cross-check: if the invoice exists locally, ensure its payload_sha256 matches 100%!
@@ -658,11 +1101,366 @@ export class TradeOperationsRepository {
       };
     }
 
+    const dossier = verified.isAuthentic ? this.buildVerifiedDocumentDossier(sid, localMatch, verified.payload) : null;
+    const isVoidedOrRefunded =
+      Boolean(localMatch?.is_revoked) ||
+      dossier?.saleStatus === 'REFUNDED' ||
+      dossier?.saleStatus === 'VOIDED';
+
+    if (verified.isAuthentic && isVoidedOrRefunded) {
+      return {
+        ...verified,
+        isAuthentic: false,
+        signatureVerified: true,
+        tamperCode: 'REVOKED_INVOICE',
+        reason: 'VOIDED / REFUNDED INVOICE: Cryptographic signature is genuine, and this invoice has already been refunded/voided by the store.',
+        localDatabaseMatch: Boolean(localMatch),
+        isVoidedOrRefunded: true,
+        localRecordStatus: dossier?.saleStatus || 'VOIDED',
+        dossier
+      } as any;
+    }
+
     return {
       ...verified,
+      signatureVerified: verified.isAuthentic,
       localDatabaseMatch: Boolean(localMatch),
-      localRecordStatus: localMatch ? (localMatch.is_revoked ? 'VOIDED' : 'VERIFIED_IN_LEDGER') : 'EXTERNAL_SIGNED_TOKEN'
-    };
+      isVoidedOrRefunded: false,
+      localRecordStatus: localMatch
+        ? dossier?.saleStatus === 'PARTIALLY_REFUNDED'
+          ? 'PARTIALLY_REFUNDED'
+          : 'VERIFIED_IN_LEDGER'
+        : 'EXTERNAL_SIGNED_TOKEN',
+      dossier
+    } as any;
+  }
+
+  /**
+   * Admin-Only Verified Invoice Refund & Return Workflow (invoked directly from Seal Verification).
+   * Supports both serialized units (`product_serials`) AND non-serialized line items (`sale_items`),
+   * enforces Admin role, checks no-warranty override acknowledgement when applicable, updates
+   * unit placement (`ON_DISPLAY`, `IN_STOCK`, `UNDER_REPAIR`, `RETURNED`), adjusts sellable stock
+   * ONLY for `ON_DISPLAY` / `IN_STOCK`, updates customer Khata / EMI contract balances, and syncs to peers.
+   */
+  public processAdminInvoiceRefundFromSeal(dto: {
+    saleId: string;
+    storeId?: string;
+    callerUserId: string;
+    callerName?: string;
+    callerRole: string;
+    refundMethod?: PaymentMethod | string;
+    reason: string;
+    acknowledgeNoWarrantyOverride?: boolean;
+    customTotalRefundCents?: number;
+    items: Array<{
+      saleItemId: string;
+      quantity: number;
+      disposition: 'ON_DISPLAY' | 'IN_STOCK' | 'UNDER_REPAIR' | 'RETURNED';
+      unitIds?: string[];
+    }>;
+  }) {
+    const roleUpper = String(dto.callerRole || '').toUpperCase();
+    if (!['ADMIN', 'OWNER', 'BRANCH_ADMIN'].includes(roleUpper)) {
+      throw new Error('ACCESS DENIED: Only an Administrator can authorize and process invoice refunds.');
+    }
+    if (!dto.reason || !dto.reason.trim()) {
+      throw new Error('Please enter a refund / return reason for the audit log.');
+    }
+    const requestedItems = (dto.items || []).filter((i) => Number(i.quantity || 0) > 0);
+    if (requestedItems.length === 0) {
+      throw new Error('Select at least one invoice line item to refund.');
+    }
+    const allowedDisp = ['ON_DISPLAY', 'IN_STOCK', 'UNDER_REPAIR', 'RETURNED'];
+    for (const req of requestedItems) {
+      if (!allowedDisp.includes(req.disposition)) {
+        throw new Error(`Invalid post-return placement: ${req.disposition}`);
+      }
+    }
+
+    return this.dbManager.runTransaction((db) => {
+      const sid = this.resolveStoreId(dto.storeId);
+      const uid = this.resolveUserId(dto.callerUserId, sid);
+      const now = new Date().toISOString();
+
+      const saleRow = db.prepare('SELECT * FROM sales WHERE id = ? AND store_id = ?').get(dto.saleId, sid) as any;
+      if (!saleRow) throw new Error('Verified invoice sale record not found on this terminal.');
+      if (saleRow.status === 'REFUNDED' || saleRow.status === 'VOIDED') {
+        throw new Error(`Invoice ${saleRow.invoice_number} has already been fully refunded.`);
+      }
+
+      let deliveryMeta: any = {};
+      try {
+        if (saleRow.delivery_info_json) deliveryMeta = JSON.parse(saleRow.delivery_info_json) || {};
+      } catch {
+        deliveryMeta = {};
+      }
+      const priorRefunds: any[] = Array.isArray(deliveryMeta.tradeRefunds) ? deliveryMeta.tradeRefunds : [];
+      const priorQtyByItem = new Map<string, number>();
+      for (const pr of priorRefunds) {
+        for (const pi of pr.items || []) {
+          priorQtyByItem.set(pi.saleItemId, (priorQtyByItem.get(pi.saleItemId) || 0) + Number(pi.quantity || 0));
+        }
+      }
+
+      const allSaleItems = db.prepare('SELECT * FROM sale_items WHERE sale_id = ?').all(saleRow.id) as any[];
+      const saleItemById = new Map<string, any>(allSaleItems.map((si) => [si.id, si]));
+
+      // Enforce explicit Admin No-Warranty Override acknowledgement if any selected item had 0 warranty days
+      for (const req of requestedItems) {
+        const si = saleItemById.get(req.saleItemId);
+        if (!si) throw new Error(`Invoice line item not found (${req.saleItemId}).`);
+        if (Number(si.warranty_days || 0) <= 0 && !dto.acknowledgeNoWarrantyOverride) {
+          throw new Error(
+            `NO WARRANTY ALERT: "${si.product_name}" was billed with 0 Days Warranty (No Warranty). Confirm Admin No-Warranty Exception Override to proceed.`
+          );
+        }
+      }
+
+      let calculatedRefundCents = 0;
+      const syncRefundItems: Array<{
+        saleItemId: string;
+        productId: string;
+        variantId?: string;
+        quantity: number;
+        restock: boolean;
+        disposition: string;
+        refundAmountCents: number;
+        unitIds?: string[];
+      }> = [];
+
+      for (const req of requestedItems) {
+        const si = saleItemById.get(req.saleItemId)!;
+        const soldUnitsForLine = db
+          .prepare('SELECT * FROM product_serials WHERE store_id = ? AND sale_id = ? AND product_id = ?')
+          .all(sid, saleRow.id, si.product_id) as any[];
+        const alreadyReturnedSerialCount = soldUnitsForLine.filter((u) => u.status !== 'SOLD').length;
+        const alreadyRefundedQty = Math.max(priorQtyByItem.get(si.id) || 0, alreadyReturnedSerialCount);
+        const maxRemaining = Math.max(0, Number(si.quantity || 0) - alreadyRefundedQty);
+
+        if (req.quantity > maxRemaining + 0.0001) {
+          throw new Error(
+            `Cannot refund ${req.quantity} of "${si.product_name}" — only ${maxRemaining} unit(s) remain refundable on ${saleRow.invoice_number}.`
+          );
+        }
+
+        const lineShareCents = Math.round((Number(si.total_cents || 0) / Math.max(0.0001, Number(si.quantity || 1))) * req.quantity);
+        calculatedRefundCents += lineShareCents;
+
+        const restockToSellable = req.disposition === 'ON_DISPLAY' || req.disposition === 'IN_STOCK';
+
+        // Update linked serialized units (if this line item had tracked units)
+        const currentlySoldUnits = soldUnitsForLine.filter((u) => u.status === 'SOLD');
+        const targetUnits =
+          Array.isArray(req.unitIds) && req.unitIds.length > 0
+            ? currentlySoldUnits.filter((u) => req.unitIds!.includes(u.id))
+            : currentlySoldUnits.slice(0, Math.round(req.quantity));
+
+        const updatedUnitIds: string[] = [];
+        for (const u of targetUnits) {
+          db.prepare(`
+            UPDATE product_serials
+            SET status = ?,
+                returned_at = ?,
+                return_reason = ?,
+                return_disposition = ?,
+                updated_at = ?
+            WHERE id = ?
+          `).run(req.disposition, now, dto.reason.trim(), req.disposition, now, u.id);
+          updatedUnitIds.push(u.id);
+          const freshUnit = db.prepare('SELECT * FROM product_serials WHERE id = ?').get(u.id) as any;
+          if (freshUnit) {
+            this.enqueueSyncOnDb(db, 'PRODUCT_SERIAL', u.id, SyncChangeType.UPDATE, freshUnit);
+          }
+        }
+
+        // Update inventory_levels ONLY when returning into ON_DISPLAY or IN_STOCK (never restock faulty UNDER_REPAIR / quarantined RETURNED)
+        if (restockToSellable) {
+          const invRow = db
+            .prepare('SELECT id, current_stock FROM inventory_levels WHERE store_id = ? AND product_id = ? AND variant_id IS ?')
+            .get(sid, si.product_id, si.variant_id || null) as any;
+          const nextStock = (invRow ? Number(invRow.current_stock || 0) : 0) + req.quantity;
+          if (invRow) {
+            db.prepare('UPDATE inventory_levels SET current_stock = ?, updated_at = ? WHERE id = ?').run(nextStock, now, invRow.id);
+          } else {
+            db.prepare(`
+              INSERT INTO inventory_levels (id, store_id, product_id, variant_id, current_stock, reorder_point, reorder_qty, updated_at)
+              VALUES (?, ?, ?, ?, ?, 5, 10, ?)
+            `).run(`inv_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`, sid, si.product_id, si.variant_id || null, req.quantity, now);
+          }
+          if (si.variant_id) {
+            db.prepare(`
+              UPDATE inventory_levels SET current_stock = current_stock + ?, updated_at = ?
+              WHERE store_id = ? AND product_id = ? AND variant_id IS NULL
+            `).run(req.quantity, now, sid, si.product_id);
+          }
+
+          db.prepare(`
+            INSERT INTO inventory_movements (
+              id, store_id, product_id, variant_id, type, quantity, balance_after,
+              unit_cost_cents, reference_id, reason, user_id, created_at
+            ) VALUES (?, ?, ?, ?, 'RETURN', ?, ?, ?, ?, ?, ?, ?)
+          `).run(
+            `mov_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+            sid,
+            si.product_id,
+            si.variant_id || null,
+            req.quantity,
+            nextStock,
+            si.unit_cost_cents || 0,
+            saleRow.invoice_number,
+            `Admin Refund (${saleRow.invoice_number}) -> ${req.disposition}: ${dto.reason.trim()}`,
+            uid,
+            now
+          );
+        }
+
+        syncRefundItems.push({
+          saleItemId: si.id,
+          productId: si.product_id,
+          variantId: si.variant_id || undefined,
+          quantity: req.quantity,
+          restock: restockToSellable,
+          disposition: req.disposition,
+          refundAmountCents: lineShareCents,
+          unitIds: updatedUnitIds
+        });
+      }
+
+      const finalRefundCents =
+        dto.customTotalRefundCents !== undefined && dto.customTotalRefundCents >= 0
+          ? Math.min(Number(saleRow.total_cents || 0), Math.round(dto.customTotalRefundCents))
+          : calculatedRefundCents;
+
+      const refundRecord = {
+        refundId: `ref_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
+        refundedAt: now,
+        refundedByUserId: uid,
+        refundedByName: dto.callerName || 'Administrator',
+        refundMethod: String(dto.refundMethod || 'CASH'),
+        reason: dto.reason.trim(),
+        noWarrantyOverrideUsed: Boolean(dto.acknowledgeNoWarrantyOverride),
+        totalRefundCents: finalRefundCents,
+        items: syncRefundItems
+      };
+
+      const updatedRefunds = [...priorRefunds, refundRecord];
+      const cumulativeQtyByItem = new Map<string, number>();
+      for (const r of updatedRefunds) {
+        for (const ri of r.items || []) {
+          cumulativeQtyByItem.set(ri.saleItemId, (cumulativeQtyByItem.get(ri.saleItemId) || 0) + Number(ri.quantity || 0));
+        }
+      }
+
+      const allItemsFullyRefunded = allSaleItems.every(
+        (si) => (cumulativeQtyByItem.get(si.id) || 0) >= Number(si.quantity || 0) - 0.0001
+      );
+      const nextSaleStatus = allItemsFullyRefunded ? 'REFUNDED' : 'PARTIALLY_REFUNDED';
+      const nextDeliveryJson = JSON.stringify({
+        ...deliveryMeta,
+        tradeRefunds: updatedRefunds
+      });
+
+      db.prepare('UPDATE sales SET status = ?, delivery_info_json = ?, updated_at = ? WHERE id = ?').run(
+        nextSaleStatus,
+        nextDeliveryJson,
+        now,
+        saleRow.id
+      );
+
+      // If fully refunded, mark invoice signature revoked & sync so peers also see REFUNDED status
+      if (nextSaleStatus === 'REFUNDED') {
+        db.prepare(`UPDATE invoice_signatures SET is_revoked = 1 WHERE doc_kind = 'SALE' AND ref_id = ?`).run(saleRow.id);
+        const revokedSig = db
+          .prepare(`SELECT * FROM invoice_signatures WHERE doc_kind = 'SALE' AND ref_id = ? LIMIT 1`)
+          .get(saleRow.id) as any;
+        if (revokedSig) {
+          this.enqueueSyncOnDb(db, 'INVOICE_SIGNATURE', revokedSig.id, SyncChangeType.UPDATE, {
+            id: revokedSig.id,
+            storeId: revokedSig.store_id,
+            docKind: revokedSig.doc_kind,
+            refId: revokedSig.ref_id,
+            invoiceNumber: revokedSig.invoice_number,
+            keyId: revokedSig.key_id,
+            publicKeyRawBase64Url: revokedSig.public_key_raw_b64url,
+            prevChainHash: revokedSig.prev_chain_hash,
+            chainHash: revokedSig.chain_hash,
+            payloadSha256: revokedSig.payload_sha256,
+            sealCode: revokedSig.seal_code,
+            compactToken: revokedSig.compact_token,
+            isRevoked: true,
+            signedAt: revokedSig.signed_at
+          });
+        }
+
+        // Cancel active installment contract if the entire invoice was refunded
+        const emiRow = db.prepare('SELECT * FROM installment_contracts WHERE sale_id = ? LIMIT 1').get(saleRow.id) as any;
+        if (emiRow && emiRow.status !== 'CANCELLED') {
+          db.prepare(
+            `UPDATE installment_contracts SET status = 'CANCELLED', remaining_balance_cents = 0, recovery_notes = COALESCE(recovery_notes || ' | ', '') || ?, updated_at = ? WHERE id = ?`
+          ).run(`Cancelled due to Admin full invoice refund: ${dto.reason.trim()}`, now, emiRow.id);
+        }
+      }
+
+      // Reduce customer Khata balance if sale had a customer balance
+      if (saleRow.customer_id && finalRefundCents > 0) {
+        const cust = db.prepare('SELECT current_balance_cents FROM customers WHERE id = ?').get(saleRow.customer_id) as any;
+        if (cust && Number(cust.current_balance_cents || 0) > 0) {
+          const creditReduction = Math.min(Number(cust.current_balance_cents || 0), finalRefundCents);
+          const nextCustBal = Math.max(0, Number(cust.current_balance_cents || 0) - creditReduction);
+          db.prepare('UPDATE customers SET current_balance_cents = ?, updated_at = ? WHERE id = ?').run(
+            nextCustBal,
+            now,
+            saleRow.customer_id
+          );
+          db.prepare(`
+            INSERT INTO customer_ledger (
+              id, customer_id, store_id, debit_cents, credit_cents, balance_after_cents,
+              reference_type, reference_id, notes, user_id, created_at
+            ) VALUES (?, ?, ?, 0, ?, ?, 'ADJUSTMENT', ?, ?, ?, ?)
+          `).run(
+            `cld_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+            saleRow.customer_id,
+            sid,
+            creditReduction,
+            nextCustBal,
+            saleRow.invoice_number,
+            `Admin Verified Seal Refund: ${dto.reason.trim()}`,
+            uid,
+            now
+          );
+        }
+      }
+
+      // If cash refund paid out and an open cash session exists, deduct from expected cash drawer
+      if (String(dto.refundMethod || 'CASH') === 'CASH' && finalRefundCents > 0 && saleRow.session_id) {
+        db.prepare(`
+          UPDATE cash_sessions
+          SET total_cash_out_cents = total_cash_out_cents + ?,
+              expected_cash_cents = expected_cash_cents - ?,
+              updated_at = ?
+          WHERE id = ? AND status = 'OPEN'
+        `).run(finalRefundCents, finalRefundCents, now, saleRow.session_id);
+      }
+
+      // Enqueue REFUND sync envelope (replayed on all peer terminals via InboundReplayer.replayRefund)
+      this.enqueueSyncOnDb(db, 'REFUND', saleRow.id, SyncChangeType.UPDATE, {
+        saleId: saleRow.id,
+        invoiceNumber: saleRow.invoice_number,
+        newStatus: nextSaleStatus,
+        totalRefundCents: finalRefundCents,
+        reason: dto.reason.trim(),
+        refundRecord,
+        items: syncRefundItems
+      });
+
+      return {
+        saleId: saleRow.id,
+        invoiceNumber: saleRow.invoice_number,
+        newStatus: nextSaleStatus,
+        totalRefundCents: finalRefundCents,
+        refundRecord
+      };
+    });
   }
 
   // ============================================================================

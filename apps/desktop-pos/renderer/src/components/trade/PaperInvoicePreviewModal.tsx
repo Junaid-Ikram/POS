@@ -61,7 +61,7 @@ function escHtml(v: unknown): string {
 
 function formatWarrantyLabel(days?: number): string {
   const d = Number(days || 0);
-  if (d <= 0) return '—';
+  if (d <= 0) return 'No Warranty';
   if (d % 365 === 0) {
     const yrs = d / 365;
     return `${yrs} Year${yrs > 1 ? 's' : ''}`;

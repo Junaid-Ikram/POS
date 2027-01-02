@@ -1502,7 +1502,32 @@ export class InboundReplayer {
 
     const now = new Date().toISOString();
     const newStatus = ref.newStatus || 'REFUNDED';
-    this.db.prepare('UPDATE sales SET status = ?, updated_at = ? WHERE id = ?').run(newStatus, now, saleId);
+    if (ref.refundRecord && typeof ref.refundRecord === 'object') {
+      let deliveryMeta: any = {};
+      try {
+        if (saleRow.delivery_info_json) deliveryMeta = JSON.parse(saleRow.delivery_info_json) || {};
+      } catch {
+        deliveryMeta = {};
+      }
+      const priorRefunds: any[] = Array.isArray(deliveryMeta.tradeRefunds) ? deliveryMeta.tradeRefunds : [];
+      if (!priorRefunds.some((r) => r.refundId && r.refundId === ref.refundRecord.refundId)) {
+        deliveryMeta = {
+          ...deliveryMeta,
+          tradeRefunds: [...priorRefunds, ref.refundRecord]
+        };
+      }
+      this.db
+        .prepare('UPDATE sales SET status = ?, delivery_info_json = ?, updated_at = ? WHERE id = ?')
+        .run(newStatus, JSON.stringify(deliveryMeta), now, saleId);
+    } else {
+      this.db.prepare('UPDATE sales SET status = ?, updated_at = ? WHERE id = ?').run(newStatus, now, saleId);
+    }
+
+    if (newStatus === 'REFUNDED') {
+      try {
+        this.db.prepare(`UPDATE invoice_signatures SET is_revoked = 1 WHERE doc_kind = 'SALE' AND ref_id = ?`).run(saleId);
+      } catch { /* ignore if minimal schema */ }
+    }
 
     if (!ref.isHistoricalBackfill && Array.isArray(ref.items)) {
       for (const ret of ref.items) {
